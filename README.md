@@ -17,7 +17,7 @@ Work-orchestration and session-hygiene skills around AI coding agents and extern
 | --- | --- |
 | `setup-flow` | Initialize or idempotently update `.agents/work-tracking.md`, the 4-line passive `./AGENTS.md` block, opt-in `CLAUDE.md` pointers, and workflow labels. |
 | `triage` | Classify 1 ticket or a bounded batch (`<=10` tickets in topological waves) into `needs-info`, `ready:direct` (with a 3-line plan), `ready:lite`, or `ready:design`, recording `Blocked by` edges. |
-| `backlog-audit` | Run a bounded single-repo dependency graph, open PR/WIP, conflict, and staleness audit without deep code reads; separates **Actionable Frontier**, **Active WIP (Open PR / In-Progress)**, and **Blocked Queue**. |
+| `backlog-audit` | Run a bounded single-repo dependency graph, open PR/WIP, conflict, and staleness audit without deep code reads; separates **Actionable Frontier**, **Active WIP (Open PR / In-Progress)**, and **Blocked Queue**; reports a compact summary, numbered fixes, and next steps by default (`detailed` for full queue tables). |
 | `to-tickets` | Slice a finished design spec or inline Lite plan into vertical `ready:direct` tickets in topological order without mutating existing tickets (supports `--resume`). |
 | `handoff` | Print a git-grounded session handoff snapshot directly to chat first, and optionally preview a `[REDACTED]` secret-scrubbed remote ticket comment for approval before posting. |
 

@@ -80,7 +80,7 @@ Validate every ID extracted from prose or branch/title text before display or lo
 | Signal Class | Qualifying Sources | Allowed Actions |
 | :--- | :--- | :--- |
 | **`CONFIRMED`** | Native tracker blocking/parent edges, `closingIssuesReferences` / structured PR-to-issue links (`Closes #N` in PR body), Pass 1.5-verified issue states, explicit `Blocked by` / `Parent:` / `Supersedes` prose directives matching allowlisted IDs | Drives queue placement, anomaly classification, and `Propose -> Approve -> Apply` fixes |
-| **`SUSPECTED`** | PR head branch name key match, PR title keyword/ID match, prose `Related to <ID>`, or ambiguous prose mentions outside structured directives | Surfaced in a separate `Suspected Signals` subsection for human review only; **never** drives automated closure or label swaps |
+| **`SUSPECTED`** | PR head branch name key match, PR title keyword/ID match, prose `Related to <ID>`, or ambiguous prose mentions outside structured directives | Summarized as a count in the compact report and listed in the `Suspected Signals` subsection of the Detailed View (§4.3) for human review only; **never** drives automated closure or label swaps |
 
 ---
 
@@ -117,15 +117,9 @@ Validate every ID extracted from prose or branch/title text before display or lo
 
 ## 4. Queue Classification & Report Structure
 
-### 4.1 Quantitative Health Summary
+### 4.1 Queue Predicates & Ordering
 
-Display at the top of the report:
-- Scan telemetry (`Scanned N of M open tickets` or `Scanned N+ open tickets; total unavailable`, plus `TRUNCATED / PARTIAL GRAPH` and filter prompt if truncated)
-- Open PR inspection status (`Checked K open PRs/MRs` or `unsupported`)
-- Counts by queue: Actionable Frontier, Active WIP, Blocked Queue, `needs-info`, Planning (`ready:lite` / `ready:design`), Untriaged, Epics, Open Superseded
-- Counts by anomaly class (`CONFIRMED`, `SUSPECTED`, `UNVERIFIED (REF_CAP_REACHED)`, `UNVERIFIED (TRUNCATED_GRAPH)`)
-
-### 4.2 Queue Predicates & Ordering
+Queue classification always runs in full across the scanned graph; only rendering differs between the Default Compact Report (§4.2) and the opt-in Detailed View (§4.3).
 
 | Queue | Inclusion Predicate | Ordering & Badges |
 | :--- | :--- | :--- |
@@ -134,11 +128,51 @@ Display at the top of the report:
 | **Blocked Queue** | Open ticket with `>= 1` open or `UNVERIFIED` `Blocked by` edge | List blocking IDs + status; attach **`WIP`** badge if the item also has an open linked PR or active `in-progress`/`in-review` state |
 | **Secondary Queues** | `needs-info`, `ready:lite`, `ready:design`, untriaged items, open `epic` containers, open superseded tickets | Group compactly by queue; highlight `STATE_CONFLICT` and anomalies |
 
+### 4.2 Default Compact Report
+
+Emit the following three sections in fixed order immediately after the Run Context Header:
+
+1. **Backlog Summary** (aim for `<= 8` lines):
+   - **Coverage line:** `Scanned N of M open tickets` (or `Scanned N+ open tickets; total unavailable`) `· Checked K open PRs/MRs`. Append `TRUNCATED / PARTIAL GRAPH` and the §1.5 scoping filter prompt only when truncated. Print `Open PR inspection: unsupported on current tooling` only when unsupported.
+   - **Queue counts line:** `Frontier X · Active WIP X · Blocked X · needs-info X · Planning X (lite a / design b) · Untriaged X`; append `· Epics X` and `· Open Superseded X` only when their count is `> 0`.
+   - **Frontier highlight:** `Top Frontier:` followed by up to 3 `#ID title` items in Actionable Frontier order, or `Frontier: empty`. All other queues show counts only.
+   - **Unverified line (only when count `> 0`):** counts of `UNVERIFIED (REF_CAP_REACHED)` and `UNVERIFIED (TRUNCATED_GRAPH)`.
+
+2. **Issues Found & Proposed Fixes:**
+   - Omit zero-count anomaly classes. If there are zero `CONFIRMED` anomalies, print `No anomalies detected.`
+   - Otherwise, print one numbered line per detected anomaly class:
+     `<n>. <Class> (<count>): <IDs, max 5, then +K more> — Fix: <one-line fix from §5.1 and apply method, e.g. comment -> close>`
+   - Summarize `SUSPECTED` signals in one line: `Suspected signals: K (review-only; ask for details)`. Never number `SUSPECTED` signals as fixes.
+   - When one or more fix groups are listed, end with: `Reply with fix numbers to apply (e.g. 1,3), all, or none.` Omit this prompt when there are no fixes.
+
+3. **Recommended Next Steps:**
+   - Emit `<= 5` numbered, prioritized actions, omitting any item that does not apply:
+     1. Apply the fixes from section 2.
+     2. If truncated, rerun with a `label`, `milestone`, or `assignee` filter.
+     3. Implement the top Frontier ticket `#ID` (or slice series).
+     4. Plan specific `ready:lite` / `ready:design` IDs, quoting the configured `Lite Planner` / `Full Planner` hints verbatim.
+     5. Triage untriaged or answered `needs-info` IDs using harness-neutral guidance: `run triage (/kinasr-skills:triage or /triage) on #A, #B`.
+   - Keep wording harness-neutral and never auto-invoke other skills.
+
+### 4.3 Detailed View (Opt-In)
+
+Trigger the Detailed View when invocation arguments contain `detailed`, `verbose`, or `full`, or when the user asks after the compact report (for the full report or for a specific queue or anomaly class).
+
+- **Rendering Only:** Re-render the already-computed §4.1 analysis without re-fetching, trigger no writes, and still route any fixes through §5.
+- **Contents:**
+  - Full **Quantitative Health Summary** including zero-count rows: counts by queue and by anomaly class (`CONFIRMED`, `SUSPECTED`, `UNVERIFIED (REF_CAP_REACHED)`, `UNVERIFIED (TRUNCATED_GRAPH)`).
+  - Per-queue item tables: Actionable Frontier; Active WIP (`CONFIRMED` WIP items, with `SUSPECTED` PR matches listed separately); Blocked Queue (with blocking IDs/status and `WIP` badge); Secondary Queues (grouped).
+  - Per-item anomaly breakdown.
+  - `Suspected Signals` subsection.
+  - Unverified Warnings list.
+
 ---
 
 ## 5. Fix Proposals, Apply Ordering & Provenance Schemas
 
 ### 5.1 Concrete Fix Proposal Templates
+
+Proposals are first presented as the numbered anomaly groups in §4.2 section 2. When the user selects groups by number, `all`, or `none`, show exact mutation previews for the selected groups (label swaps, body diffs, comment text, and a winner prompt for `link sync` groups) and wait for one final confirmation before running `Apply`. `SUSPECTED` signals are never numbered as fixes.
 
 - **`STATE_CONFLICT`:** Normalize labels -> keep user-confirmed readiness label, remove conflicting readiness label(s).
 - **`link sync` (Drift):** Prompt user to select winner (`native -> prose` or `prose -> native`); preview exact native link add/remove or exact body line diff.
