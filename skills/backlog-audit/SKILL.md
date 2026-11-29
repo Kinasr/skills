@@ -20,7 +20,7 @@ Audit a single repository's open backlog dependency graph, PR/WIP signals, label
    - Read `.agents/work-tracking.md` (`Schema: 1`) directly if it exists (`<source>` = `.agents/work-tracking.md`).
    - If missing, inspect `git remote -v` and authenticated `gh` / `glab` CLIs:
      - If multiple GitHub/GitLab remotes exist (e.g., `origin` vs. `upstream`), prompt the user to disambiguate before selecting `<remote>`.
-     - On a single matched repository (`<source>` = `inferred (<remote>)`), infer defaults: `native_deps=false` (unless native blocking queries probe available), `Workflow States` (`needs-info, ready:direct, ready:lite, ready:design`), `Excluded Active/Terminal States` (`in-progress, in-review, done, closed`), `Ticket Types` (`bug, feature, enhancement, chore, docs, epic` with `epic` Frontier exclusion), `Priority Labels` (`none`), `Passive WIP Signal` (`open linked PRs`), `Max Backlog Scan` (`150`), `Stale Days` (`30`), and `Linking Rule` (`Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`).
+     - On a single matched repository (`<source>` = `inferred (<remote>)`), infer defaults: `native_deps=false` (unless native blocking queries probe available), `Workflow States` (`needs-info, ready:direct, ready:lite, ready:design`), `Excluded Active/Terminal States` (`in-progress, in-review, done, closed`), `Ticket Types` (`bug, feature, enhancement, chore, docs, epic` with `epic` Frontier exclusion), `Priority Labels` (`none`), `Passive WIP Signal` (`open linked PRs`), `Max Backlog Scan` (`150`), `Stale Days` (`30`), `Lite Planner` (`host built-in plan mode`), `Full Planner` (`Elephant-Goldfish Model (EGM) design workflow`), and `Linking Rule` (`Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`).
    - If neither `.agents/work-tracking.md` nor an authenticated remote resolves (`<source>` = `none`), emit the Run Context Header with `Config: none`, halt, and instruct the user to run `setup-flow` (`/kinasr-skills:setup-flow` or `/setup-flow`).
 2. **Emit Run Context Header:**
    Print the 1-line Run Context Header upfront before running discovery or reporting results:
@@ -54,17 +54,17 @@ Using the rules in `./references/audit-rules.md` (Sections 2–4):
 
 1. Parse prose dependencies outside fenced code blocks (`Blocked by:?`, `Parent:?`, `Supersedes:?`) and separate `CONFIRMED` signals (native links, `closingIssuesReferences` / `Closes #N`, verified states) from `SUSPECTED` signals (branch/title/prose heuristics).
 2. Flag all 8 anomaly classes: cycles, closed blockers, verified dangling IDs, native-vs-prose drift, closeable `epic` containers (`>= 1` verified child, all closed), open tickets targeted by `Supersedes <ID>`, `STATE_CONFLICT`, and stale items past `Stale Days` (including stalled `in-progress`/`in-review`, exempting epics with open non-stale children, routing code staleness to `triage`).
-3. Output the **Quantitative Health Summary** followed by split backlog views:
-   - **Actionable Frontier:** `ready:direct`, not in `Excluded Active/Terminal States`, unblocked, no confirmed open PR, non-`epic` (ordered `bug` first, then `Priority Labels`, then oldest `updated_at`).
-   - **Active WIP (Open PR / In-Progress):** confirmed open linked PR or active `in-progress`/`in-review` state (separately listing `SUSPECTED` PR matches).
-   - **Blocked Queue:** items with open or unverified `Blocked by` dependencies (showing a `WIP` badge when also paired with an open PR or active WIP state).
-   - **Secondary Queues:** `needs-info`, `ready:lite` / `ready:design`, untriaged items, open `epic` containers, and open superseded tickets.
+3. Classify all items across **Actionable Frontier** (unblocked `ready:direct`, non-`epic`, no active/terminal state or confirmed PR), **Active WIP (Open PR / In-Progress)**, **Blocked Queue** (`WIP`-badged when paired with WIP), and **Secondary Queues** (`needs-info`, `ready:lite` / `ready:design`, untriaged, `epic`, open superseded) per `./references/audit-rules.md` (§4.1), then emit the **Default Compact Report** (§4.2):
+   - **Backlog Summary:** coverage/PR line (plus `TRUNCATED / PARTIAL GRAPH` and filter prompt only when truncated), queue counts line, up to 3 top Actionable Frontier `#ID title` items, and non-zero unverified counts.
+   - **Issues Found & Proposed Fixes:** non-zero `CONFIRMED` anomaly classes as numbered fix groups (`<n>. <Class> (<count>)`), one-line `SUSPECTED` count only when `> 0`, and selection prompt (`1,3`, `all`, or `none`).
+   - **Recommended Next Steps:** up to 5 prioritized, harness-neutral next actions based on the findings (never auto-invoking other skills).
+   - **Detailed View (Opt-In, §4.3):** emit the full Quantitative Health Summary, per-queue item tables, per-item anomaly breakdown, `Suspected Signals`, and Unverified Warnings only when arguments contain `detailed`, `verbose`, or `full`, or when the user asks afterward (re-rendering without re-fetching).
 
 ## 5. Propose -> Approve -> Apply & Execution Receipt
 
 Follow `./references/audit-rules.md` (Section 5) for all mutating fixes:
 
-1. **Propose:** Present concrete, sanitized fix proposals (`STATE_CONFLICT` normalization, `link sync` with user-selected winner, `closed blockers` removal, `stale` ping/re-triage comment, `open superseded` close with rationale, verified closeable `epic` close with rationale) and pause for explicit user approval. Never apply destructive actions on `SUSPECTED`-only signals.
+1. **Propose (Numbered Groups -> Choices -> Exact Preview -> Confirm):** Present detected anomaly classes as numbered fix groups in Section 2 (`cycle` edge removal, `closed blockers` removal, `dangling ID` removal, `link sync`, verified closeable `epic` close with rationale, `open superseded` close with rationale, `STATE_CONFLICT` normalization, `stale` ping/re-triage comment). `none` ends with no writes. After the user picks group numbers or `all`, first ask required choices (`link sync` winner, `STATE_CONFLICT` label to keep, `cycle` edge to drop), then show exact sanitized mutation previews for the selected groups and pause for final confirmation before `Apply`. Never number or apply destructive actions on `SUSPECTED`-only signals.
 2. **Pre-Apply Re-Verification & Ordering:**
    - Re-verify each approved target immediately before mutation; if state, labels, or body changed since preview, mark `SKIPPED (STATE_DRIFT)` and skip.
    - Execute label swaps via combined single-call add+remove where supported, falling back to `add-new -> remove-old`.
