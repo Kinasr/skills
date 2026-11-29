@@ -94,7 +94,7 @@ Validate every ID extracted from prose or branch/title text before display or lo
    - Action: Propose removing the closed blocker reference (native unlink and/or exact body diff).
 3. **Verified Dangling IDs:**
    - Syntactically valid `Blocked by`, `Parent:`, or `Supersedes` reference ID that was explicitly queried in Pass 1.5 and confirmed not to exist (404 / empty result).
-   - Unqueried IDs due to `REF_CAP_REACHED` or `TRUNCATED_GRAPH` are excluded from this class and listed under Unverified Warnings.
+   - Unqueried IDs due to `REF_CAP_REACHED` or `TRUNCATED_GRAPH` are excluded from this class and counted in the compact report's Unverified line (§4.2), with the full list in the Detailed View's Unverified Warnings (§4.3).
 4. **Native-vs-Prose Drift:**
    - Applicable when `native_deps=true`: the set of native `Blocked by` or `Parent` edges differs from the prose `Blocked by:` / `Parent:` edges extracted from the ticket body.
    - Action: Propose `link sync` after asking the user to select the winning source of truth (`native -> prose` or `prose -> native`).
@@ -133,16 +133,16 @@ Queue classification always runs in full across the scanned graph; only renderin
 Emit the following three sections in fixed order immediately after the Run Context Header:
 
 1. **Backlog Summary** (aim for `<= 8` lines):
-   - **Coverage line:** `Scanned N of M open tickets` (or `Scanned N+ open tickets; total unavailable`) `· Checked K open PRs/MRs`. Append `TRUNCATED / PARTIAL GRAPH` and the §1.5 scoping filter prompt only when truncated. Print `Open PR inspection: unsupported on current tooling` only when unsupported.
+   - **Coverage line:** `Scanned N of M open tickets` (or `Scanned N+ open tickets; total unavailable`) `· Checked K open PRs/MRs`. Append `TRUNCATED / PARTIAL GRAPH` and the §1.5 scoping filter prompt only when truncated. When open PR inspection is unsupported, replace `· Checked K open PRs/MRs` with `· Open PR inspection: unsupported on current tooling`.
    - **Queue counts line:** `Frontier X · Active WIP X · Blocked X · needs-info X · Planning X (lite a / design b) · Untriaged X`; append `· Epics X` and `· Open Superseded X` only when their count is `> 0`.
    - **Frontier highlight:** `Top Frontier:` followed by up to 3 `#ID title` items in Actionable Frontier order, or `Frontier: empty`. All other queues show counts only.
    - **Unverified line (only when count `> 0`):** counts of `UNVERIFIED (REF_CAP_REACHED)` and `UNVERIFIED (TRUNCATED_GRAPH)`.
 
 2. **Issues Found & Proposed Fixes:**
-   - Omit zero-count anomaly classes. If there are zero `CONFIRMED` anomalies, print `No anomalies detected.`
+   - Omit zero-count anomaly classes. If there are zero `CONFIRMED` anomalies, print `No anomalies detected.` (followed by the `SUSPECTED` line only when `K > 0`).
    - Otherwise, print one numbered line per detected anomaly class:
      `<n>. <Class> (<count>): <IDs, max 5, then +K more> — Fix: <one-line fix from §5.1 and apply method, e.g. comment -> close>`
-   - Summarize `SUSPECTED` signals in one line: `Suspected signals: K (review-only; ask for details)`. Never number `SUSPECTED` signals as fixes.
+   - When `K > 0`, summarize `SUSPECTED` signals in one line: `Suspected signals: K (review-only; ask for details)`; omit the line when `K = 0`. Never number `SUSPECTED` signals as fixes.
    - When one or more fix groups are listed, end with: `Reply with fix numbers to apply (e.g. 1,3), all, or none.` Omit this prompt when there are no fixes.
 
 3. **Recommended Next Steps:**
@@ -151,14 +151,15 @@ Emit the following three sections in fixed order immediately after the Run Conte
      2. If truncated, rerun with a `label`, `milestone`, or `assignee` filter.
      3. Implement the top Frontier ticket `#ID` (or slice series).
      4. Plan specific `ready:lite` / `ready:design` IDs, quoting the configured `Lite Planner` / `Full Planner` hints verbatim.
-     5. Triage untriaged or answered `needs-info` IDs using harness-neutral guidance: `run triage (/kinasr-skills:triage or /triage) on #A, #B`.
+     5. Triage untriaged IDs, plus `needs-info` IDs updated within `Stale Days` (possible replies; `backlog-audit` does not read comments), using harness-neutral guidance: `run triage (/kinasr-skills:triage or /triage) on #A, #B`.
    - Keep wording harness-neutral and never auto-invoke other skills.
 
 ### 4.3 Detailed View (Opt-In)
 
 Trigger the Detailed View when invocation arguments contain `detailed`, `verbose`, or `full`, or when the user asks after the compact report (for the full report or for a specific queue or anomaly class).
 
-- **Rendering Only:** Re-render the already-computed §4.1 analysis without re-fetching, trigger no writes, and still route any fixes through §5.
+- **Rendering Only:** A follow-up request re-renders the already-computed §4.1 analysis without re-fetching; a direct `detailed`/`verbose`/`full` invocation runs the normal §1–§3 discovery once. Neither path triggers writes, and fixes still route through §5.
+- **Placement:** On a direct invocation, emit the Detailed View contents in place of §4.2 section 1, then still emit §4.2 sections 2 (numbered fix groups and selection prompt) and 3 (Recommended Next Steps).
 - **Contents:**
   - Full **Quantitative Health Summary** including zero-count rows: counts by queue and by anomaly class (`CONFIRMED`, `SUSPECTED`, `UNVERIFIED (REF_CAP_REACHED)`, `UNVERIFIED (TRUNCATED_GRAPH)`).
   - Per-queue item tables: Actionable Frontier; Active WIP (`CONFIRMED` WIP items, with `SUSPECTED` PR matches listed separately); Blocked Queue (with blocking IDs/status and `WIP` badge); Secondary Queues (grouped).
@@ -172,11 +173,13 @@ Trigger the Detailed View when invocation arguments contain `detailed`, `verbose
 
 ### 5.1 Concrete Fix Proposal Templates
 
-Proposals are first presented as the numbered anomaly groups in §4.2 section 2. When the user selects groups by number, `all`, or `none`, show exact mutation previews for the selected groups (label swaps, body diffs, comment text, and a winner prompt for `link sync` groups) and wait for one final confirmation before running `Apply`. `SUSPECTED` signals are never numbered as fixes.
+Proposals are first presented as the numbered anomaly groups in §4.2 section 2. Selecting `none` ends the run with no writes. When the user selects groups by number or `all`: (1) first ask any required choices for the selected groups (the winner for `link sync`, the readiness label to keep for `STATE_CONFLICT`, the edge to drop for `cycle`); (2) then show exact mutation previews for the selected groups (label swaps, native link changes, body diffs, comment text); (3) wait for one final confirmation before running `Apply`. `SUSPECTED` signals are never numbered as fixes.
 
 - **`STATE_CONFLICT`:** Normalize labels -> keep user-confirmed readiness label, remove conflicting readiness label(s).
 - **`link sync` (Drift):** Prompt user to select winner (`native -> prose` or `prose -> native`); preview exact native link add/remove or exact body line diff.
 - **`closed blockers`:** Remove closed `<blocker-ID>` from native blocking links and/or prose `Blocked by` line via exact previewed diff.
+- **`cycle`:** Ask the user which `Blocked by` edge to drop to break each cycle; preview the exact native unlink and/or prose `Blocked by` line diff. Never choose the edge automatically.
+- **`dangling ID`:** Remove the verified-nonexistent `<ID>` from the native link and/or prose `Blocked by` / `Parent:` / `Supersedes` line via exact previewed diff (verified dangling IDs only; never `UNVERIFIED`).
 - **`stale`:** Propose a non-destructive ping/re-triage comment (recommending `triage` for code-level re-evaluation); close only if the user explicitly asks to close.
 - **`open superseded` / Closeable `epic`:** Propose `comment -> close` with explicit rationale citing the superseding ticket `<Y>` or verified closed children.
 
