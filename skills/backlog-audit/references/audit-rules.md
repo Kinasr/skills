@@ -64,7 +64,7 @@ Validate every ID extracted from prose or branch/title text before display or lo
 
 - **Default numeric IDs (GitHub / GitLab):** Strip an optional single leading `#` and accept only `^\d+$`. Explicitly **reject** cross-repo forms such as `owner/repo#N` or full cross-repo URLs (log as out-of-scope external ref without querying).
 - **Default project-key IDs (Jira / Linear / custom):** Accept `^[A-Z][A-Z0-9]+-\d+$`.
-- **Custom `ID Pattern`:** When `.agents/work-tracking.md` defines `ID Pattern`, validate extracted IDs against that exact pattern in place of or alongside the defaults.
+- **Custom `ID Pattern`:** When the resolved config (`<config-path>`) defines `ID Pattern`, validate extracted IDs against that exact pattern in place of or alongside the defaults.
 
 ### 2.2 Prose Grammar (Outside Fenced Code Blocks)
 

@@ -20,9 +20,10 @@ Evaluate a single ticket or a small batch (`<= 10`) to assign mutually exclusive
 
 1. **Inspect Git & Config State:**
    - Resolve the workspace branch (`<branch>`, `detached@<short-sha>`, `<unborn-HEAD>`, or `<no-git>`).
-   - Read `.agents/work-tracking.md` (`Schema: 1`) directly by path if present (`Tracker`, `Tooling` with `tool`/`target`/`native_deps`, `Untriaged Signal`, `Workflow States`, `Excluded Active/Terminal States`, `Ticket Types`, `Priority Labels`, `Passive WIP Signal`, `Lite Planner`, `Full Planner`, `Specs Path`, `Linking Rule`, optional `ID Pattern`, `Max Backlog Scan`, `Stale Days`).
+   - Resolve the work-tracking config by path: `.agents/work-tracking.md` if present, else `.claude/work-tracking.md` (Claude-only mode). Use the resolved path as `<config-path>` and `Config: <config-path>`. Read `Schema: 1` fields (`Tracker`, `Tooling` with `tool`/`target`/`native_deps`, `Untriaged Signal`, `Workflow States`, `Excluded Active/Terminal States`, `Ticket Types`, `Priority Labels`, `Passive WIP Signal`, `Lite Planner`, `Full Planner`, `Specs Path`, `Linking Rule`, optional `ID Pattern`, `Max Backlog Scan`, `Stale Days`).
+   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`. Print this warning line immediately after the Run Context Header.
 2. **Zero-Config Fallback (`gh`/`glab`):**
-   - If `.agents/work-tracking.md` is absent, inspect `git remote -v` and authenticated `gh`/`glab` CLIs.
+   - If no config file resolves, inspect `git remote -v` and authenticated `gh`/`glab` CLIs.
    - If multiple GitHub/GitLab remotes exist (such as `origin` and `upstream`), prompt the user to disambiguate which remote to target before proceeding.
    - On a matched single (or disambiguated) remote, infer defaults:
      - `Tracker`: `github` or `gitlab`; `native_deps`: `false` unless native blocking endpoints probe available (`true` if verified).
@@ -33,11 +34,11 @@ Evaluate a single ticket or a small batch (`<= 10`) to assign mutually exclusive
      - `Lite Planner`: `host built-in plan mode`; `Full Planner`: `Elephant-Goldfish Model (EGM) design workflow`; `Specs Path`: `docs/designs/`.
      - `Linking Rule`: `Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`.
 3. **Unconfigured Halt:**
-   - If neither `.agents/work-tracking.md` nor an authenticated `gh`/`glab` remote resolves, print:
+   - If no config file resolves and no authenticated `gh`/`glab` remote resolves, print:
      `triage | Config: none | Branch: <branch-or-fallback>`
      State the missing config/auth condition and **halt**, directing the user to initialize tracking with harness-neutral wording: `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`.
 4. **Emit Run Context Header:**
-   `triage | Config: <.agents/work-tracking.md | inferred (<remote>)> | Branch: <branch-or-fallback>`
+   `triage | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (<remote>)> | Branch: <branch-or-fallback>`
 5. **CLI/MCP Auth & Label Probe:**
    - Verify configured CLI/MCP installation, authentication, and target repo/board binding. Disclose unsupported capabilities (such as PR linkage or native dependency APIs on `custom` trackers).
    - Probe target-repo existence of the workflow labels (`needs-info`, `ready:direct`, `ready:lite`, `ready:design`) and configured `Ticket Types` / `Priority Labels`. If required workflow labels are missing, preview their creation for approval (or warn on insufficient permissions) before proposing ticket label mutations.
@@ -52,7 +53,7 @@ Apply every rule below across both Single Mode and Batch Mode (`./references/bat
 - **Syntactic Reference-ID Allowlists:** Validate every ticket or blocker ID extracted from arguments or ticket prose before querying or writing:
   - Strip at most one leading `#` before testing `^\d+$`.
   - Reject cross-repository references matching `owner/repo#N` (or `<namespace>/<repo>#N`).
-  - Allow issue keys matching `^[A-Z][A-Z0-9]+-\d+$` or the custom `ID Pattern` configured in `.agents/work-tracking.md`.
+  - Allow issue keys matching `^[A-Z][A-Z0-9]+-\d+$` or the custom `ID Pattern` configured in the resolved config (`<config-path>`).
   - Discard any token failing validation.
 - **Safe Argument Passing:** Pass all dynamic strings (titles, IDs, queries, labels, bodies, comments) using option terminators (`--`), stdin, `--body-file`, or structured JSON API payloads on every CLI and MCP read, search, and write call.
 - **Preview Sanitization:** Strip or escape ANSI escape sequences, non-printable ASCII control characters (preserving standard newlines/tabs), and unsafe HTML/script sequences from external text before rendering dry-run previews or tables.
@@ -79,8 +80,8 @@ Triage Readiness is mutually exclusive (`needs-info`, `ready:direct`, `ready:lit
 | --- | --- | --- |
 | `needs-info` | Missing reproduction steps, missing critical constraints, or contradictory/unanswered blocking acceptance criteria unresolvable from the codebase or ticket thread. | Numbered list of concise, blocking clarifying questions. |
 | `ready:direct` | Unambiguous acceptance criteria, localized single-PR scope, and zero open architectural, schema, or security trade-offs. | **3-line plan:** (1) target files/symbols, (2) core behavior change, (3) verification check. |
-| `ready:lite` | Clear problem with small, bounded trade-offs across 1–2 components needing brief scoping before slicing or implementation. | Print the configured `Lite Planner` hint from `.agents/work-tracking.md` (or inferred default) **verbatim**. |
-| `ready:design` | Cross-cutting architecture, data/schema migrations, security boundaries, or multi-PR slicing required. | Print the configured `Full Planner` hint from `.agents/work-tracking.md` (or inferred default) **verbatim**. |
+| `ready:lite` | Clear problem with small, bounded trade-offs across 1–2 components needing brief scoping before slicing or implementation. | Print the configured `Lite Planner` hint from the resolved config (`<config-path>`) (or inferred default) **verbatim**. |
+| `ready:design` | Cross-cutting architecture, data/schema migrations, security boundaries, or multi-PR slicing required. | Print the configured `Full Planner` hint from the resolved config (`<config-path>`) (or inferred default) **verbatim**. |
 
 ---
 

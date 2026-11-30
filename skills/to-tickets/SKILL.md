@@ -15,13 +15,14 @@ Use `./references/slice-rules.md` for heading anchor normalization, `epic`/origi
 
 1. **Resolve Git Context:** Inspect branch (`git rev-parse --abbrev-ref HEAD`) and working-tree status. Fall back to `detached@<short-sha>`, `<unborn-HEAD>`, or `<no-git>`.
 2. **Resolve Config or Remote:**
-   - Read `.agents/work-tracking.md` (`Schema: 1`) directly if present (`Config: .agents/work-tracking.md`).
+   - Resolve the work-tracking config by path: `.agents/work-tracking.md` (`Schema: 1`) if present, else `.claude/work-tracking.md` (Claude-only mode). Use the resolved path as `<config-path>` and `Config: <config-path>`.
+   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`. Print this warning line immediately after the Run Context Header.
    - Otherwise inspect `git remote -v` + authenticated `gh`/`glab`:
      - If multiple GitHub/GitLab remotes exist (`origin`, `upstream`, etc.), ask the user which remote to target before proceeding.
      - If one remote matches, infer defaults (`Config: inferred (<remote>)`): `native_deps=false` unless native blocking APIs probe available, `Excluded Active/Terminal States` (`in-progress, in-review, done, closed`), `Workflow States` (`needs-info, ready:direct, ready:lite, ready:design`), `Ticket Types` (`bug, feature, enhancement, chore, docs, epic`), `Specs Path` (`docs/designs/`), `Linking Rule` (`Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`), `Max Backlog Scan` (`150`).
-   - If neither `.agents/work-tracking.md` nor an inferred remote resolves, set `Config: none`.
+   - If no config file resolves and no inferred remote resolves, set `Config: none`.
 3. **Print Run Context Header (before any halt or proposal):**
-   `to-tickets | Config: <.agents/work-tracking.md | inferred (<remote>) | none> | Branch: <branch-or-fallback>`
+   `to-tickets | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (<remote>) | none> | Branch: <branch-or-fallback>`
    - If `Config: none`, **halt** immediately after emitting the header and instruct the user: `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`.
 4. **Probe CLI/MCP & Labels:** Verify tracker CLI/MCP auth and repo/board binding. Probe target-repo labels (`ready:direct`, `epic`, configured `Ticket Types`) and note any missing labels (to preview for creation) or unsupported native operations.
 
@@ -31,7 +32,7 @@ Use `./references/slice-rules.md` for heading anchor normalization, `epic`/origi
 - **Syntactic ID Allowlists:** Validate every prose-extracted or user-supplied reference ID before any lookup or link write:
   - Numeric/hash IDs: strip leading `#`, require `^\d+$`, and **reject** cross-repo `owner/repo#N` references.
   - Keyed IDs: `^[A-Z][A-Z0-9]+-\d+$`.
-  - Custom `ID Pattern` from `.agents/work-tracking.md` overrides/extends the allowlist when configured.
+  - Custom `ID Pattern` from the resolved config (`<config-path>`) overrides/extends the allowlist when configured.
 - **Safe Argument Passing & Preview Sanitization:** Pass all dynamic query strings, keywords, titles, bodies, and IDs via option terminators (`--`), stdin, `--body-file`, or structured JSON API payloads across all CLI and MCP read, search, and write calls. Strip control characters, ANSI escape sequences, and unsafe HTML from previews.
 
 ## 3. Input Validation

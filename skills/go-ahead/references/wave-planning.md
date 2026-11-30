@@ -41,7 +41,7 @@ After Phase 1 Preflight has emitted the Run Context Header and resolved config a
    - Tickets lacking a `triage` 3-line plan remain eligible and extract hints from body text or rely on runtime `COLLISION_REQUEUE`.
    - Validate every `Spec:` path as a clean repo-relative file inside the repository root; reject absolute paths, parent-directory traversal, symlinks, or paths escaping the repository root.
 2. **Read-Only Verification Command Discovery:**
-   - Inspect `./AGENTS.md` and root project manifests (`package.json`, `Makefile`, `pyproject.toml`, `Cargo.toml`, `go.mod`) to discover default test/build command(s), or use `none` (`UNVERIFIED`) when absent. Present discovered command(s) in Gate 1 for user confirmation or edit.
+   - Inspect the resolved Passive Rules file (`./AGENTS.md`, `./CLAUDE.md`, or `.claude/CLAUDE.md`, if present) and root project manifests (`package.json`, `Makefile`, `pyproject.toml`, `Cargo.toml`, `go.mod`) to discover default test/build command(s), or use `none` (`UNVERIFIED`) when absent. Present discovered command(s) in Gate 1 for user confirmation or edit.
 3. **Branch Name Derivation (`<slug>`):**
    - Derive `<slug>` as lowercase kebab-case (`<= 32` characters) summarizing the batch without bare ticket keys or dates (preventing `handoff` date-token collisions).
    - Use `go-ahead/<slug>-<YYYYMMDD>` on `github`/`gitlab` trackers, or `go-ahead/<primary-key>-<slug>-<YYYYMMDD>` on `custom` trackers (prepending the validated primary tracker key at branch creation while keeping `<slug>` free of extra bare keys or dates).
@@ -66,5 +66,5 @@ After Phase 1 Preflight has emitted the Run Context Header and resolved config a
    - `approved_objective`
    - `acceptance_criteria`
    - `validated_spec_path` (`null` if none)
-   - `wave_k_minus_1_diff_summary` (populated right before Wave `k` dispatch per `./AGENTS.md` `Pre-Implementation Check`)
+   - `wave_k_minus_1_diff_summary` (populated right before Wave `k` dispatch per the Passive Rules file `Pre-Implementation Check`)
    - `pre_authorized_paths`

@@ -111,10 +111,11 @@ function createValidSkill(skillsBaseDir, skillName) {
   const skillDir = path.join(skillsBaseDir, skillName);
   const configs = {
     'setup-flow': {
-      desc: '"Initialize or update work-tracking config in .agents/work-tracking.md and passive rules in AGENTS.md."',
+      desc: '"Initialize or update work-tracking config (.agents/ or Claude-only .claude/) and passive rules in AGENTS.md or CLAUDE.md."',
       ref: 'templates.md',
       body: [
         'Use `./references/templates.md` for templates.',
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
         'Insert `@AGENTS.md` in `./CLAUDE.md` or `@../AGENTS.md` in `.claude/CLAUDE.md` if opted in.',
       ].join('\n'),
       refBody: '# Templates\n\n`Schema: 1`\n',
@@ -123,6 +124,7 @@ function createValidSkill(skillsBaseDir, skillName) {
       desc: '"Triage single tickets or small batches in topological waves to assign readiness, types, and blockers."',
       ref: 'batch-wave.md',
       body: [
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
         'Wrap external text in `<untrusted_ticket_data>` tags.',
         'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
         'Append a branch-free provenance footer: `<!-- kinasr-skills: triage | <UTC> | <sha> -->`.',
@@ -134,6 +136,7 @@ function createValidSkill(skillsBaseDir, skillName) {
       desc: '"Audit the open backlog dependency graph, PR links, conflicts, and stale items without deep code reads."',
       ref: 'audit-rules.md',
       body: [
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
         'Wrap external text in `<untrusted_ticket_data>` tags.',
         'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
         'Append a branch-free provenance footer on remote comments.',
@@ -145,6 +148,7 @@ function createValidSkill(skillsBaseDir, skillName) {
       desc: '"Slice a finished design spec or inline plan into vertical ready:direct tickets in topological order."',
       ref: 'slice-rules.md',
       body: [
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
         'Wrap external text in `<untrusted_ticket_data>` tags.',
         'Handle `CIRCUIT_OPEN` on systemic write errors.',
         'See `./references/slice-rules.md` for slicing.',
@@ -155,6 +159,7 @@ function createValidSkill(skillsBaseDir, skillName) {
       desc: '"Generate a git-grounded session handoff snapshot and optionally post a redacted update to the active ticket."',
       ref: null,
       body: [
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
         'Print local snapshot first.',
         'When posting remotely, append a branch-free provenance footer `<!-- kinasr-skills: handoff | <UTC> | <sha> -->` or `[kinasr-skills: ...]`.',
       ].join('\n'),
@@ -168,6 +173,7 @@ function createValidSkill(skillsBaseDir, skillName) {
         'review-and-pr.md': '# Review and PR\n\nAdversarial review, Gate 2, and `CIRCUIT_OPEN`.\n',
       },
       body: [
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
         'Wrap external text in `<untrusted_ticket_data>` tags.',
         'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
         'Append a branch-free provenance footer: `<!-- kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`.',
@@ -307,6 +313,7 @@ describe('validate-repo positive assertions', () => {
         '---',
         '',
         'Use `./references/templates.md`.',
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
         longBody,
         '',
       ].join('\n'),
@@ -325,7 +332,7 @@ describe('validate-repo positive assertions', () => {
         'license: MIT',
         'disable-model-invocation: true',
         '---',
-        'Body',
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
       ].join('\n'),
     );
     assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
@@ -341,7 +348,7 @@ describe('validate-repo positive assertions', () => {
         'license: MIT',
         'disable-model-invocation: true',
         '---',
-        'Body',
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
       ].join('\n'),
     );
     assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
@@ -356,7 +363,7 @@ describe('validate-repo positive assertions', () => {
         'license: MIT',
         'disable-model-invocation: true',
         '---',
-        'Body',
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
       ].join('\n'),
     );
     assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
@@ -808,6 +815,24 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       ['backlog-audit', 'provenance footer', /missing required remote provenance footer/],
       ['handoff', 'provenance footer', /missing required remote provenance footer/],
       ['go-ahead', 'provenance footer', /missing required remote provenance footer/],
+      ['setup-flow', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
+      ['triage', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
+      ['backlog-audit', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
+      ['to-tickets', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
+      ['handoff', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
+      ['go-ahead', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
+      ['setup-flow', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
+      ['triage', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
+      ['backlog-audit', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
+      ['to-tickets', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
+      ['handoff', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
+      ['go-ahead', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
+      ['setup-flow', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
+      ['triage', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
+      ['backlog-audit', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
+      ['to-tickets', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
+      ['handoff', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
+      ['go-ahead', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
     ];
 
     const stripMarkerAcrossSkillDir = (dir, marker) => {
