@@ -16,7 +16,8 @@ Git-grounded session handoff utility. Prints a plain-text Markdown handoff snaps
 `handoff` is **exempt** from halting when tracking is unconfigured.
 
 1. **Resolve configuration source:**
-   - Read `.agents/work-tracking.md` directly if present (`Config: .agents/work-tracking.md`).
+   - Resolve the work-tracking config by path: `.agents/work-tracking.md` if present, else `.claude/work-tracking.md` (Claude-only mode). Use the resolved path as `<config-path>` and `Config: <config-path>`.
+   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`.
    - Otherwise inspect `git remote -v` and authenticated `gh`/`glab` (`Config: inferred (<remote>)`). If multiple remotes exist and a remote post is later requested, prompt the user to disambiguate; never block local snapshot output.
    - If neither resolves, fall back to `Config: none (local-only)`.
 2. **Inspect live git state & UTC time:**
@@ -79,7 +80,7 @@ Print the plain-text Markdown snapshot directly in chat **without** an Execution
 
 ## 4. Optional Remote Ticket Post (`Propose -> Approve -> Apply`)
 
-Only proceed with a remote post if `.agents/work-tracking.md` or an inferred `gh`/`glab` remote is active and a target ticket resolves:
+Only proceed with a remote post if a resolved config file or an inferred `gh`/`glab` remote is active and a target ticket resolves:
 
 1. **Active ticket resolution (strict precedence):**
    1. Explicit ticket argument provided by the user.

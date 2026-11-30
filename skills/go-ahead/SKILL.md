@@ -7,10 +7,10 @@ disable-model-invocation: true
 
 # `go-ahead` — Parallel Execution Orchestrator
 
-Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topological, overlap-aware waves, verify each wave at a Wave Integration Gate, run one fresh-context read-only Adversarial PR Review pass, and open one combined pull request using `./AGENTS.md` `Closing Rule`.
+Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topological, overlap-aware waves, verify each wave at a Wave Integration Gate, run one fresh-context read-only Adversarial PR Review pass, and open one combined pull request using the Passive Rules file's `Closing Rule`.
 
 **Hard Boundaries:**
-- Never prescribe worker coding practices, TDD workflows, commit-message styles, or PR body formatting templates beyond `./AGENTS.md` `Closing Rule`.
+- Never prescribe worker coding practices, TDD workflows, commit-message styles, or PR body formatting templates beyond the Passive Rules file's `Closing Rule`.
 - Never auto-merge pull requests to the default branch or mutate `in-progress` tracker labels mid-run.
 - Never auto-invoke other skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`); emit harness-neutral commands when another skill is needed.
 - Hosts without fresh-context subagents must halt before reading any repository source code and emit the top-1 `ready:direct` fallback (`./references/wave-planning.md`).
@@ -19,8 +19,9 @@ Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topolo
 
 ## 1. Run Context Header & Preflight
 
-1. **Resolve Config or Inferred Remote:**
-   - Read `.agents/work-tracking.md` (`Schema: 1`) directly if present (`Config: .agents/work-tracking.md`).
+1. **Resolve Config, Passive Rules, or Inferred Remote:**
+   - Resolve the work-tracking config by path: `.agents/work-tracking.md` (`Schema: 1`) if present, else `.claude/work-tracking.md` (Claude-only mode). Use the resolved path as `<config-path>` and `Config: <config-path>`.
+   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`.
    - Otherwise inspect `git remote -v` and authenticated `gh`/`glab`:
      - If multiple remotes match, ask the user to disambiguate before proceeding.
      - If one remote matches (`Config: inferred (<remote>)`), infer defaults:
@@ -30,10 +31,11 @@ Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topolo
        - `Ticket Types`: `bug, feature, enhancement, chore, docs, epic`; `Priority Labels`: `none`.
        - `Passive WIP Signal`: `open linked PRs`; `Specs Path`: `docs/designs/`.
        - `Linking Rule`: `Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`; `Max Backlog Scan`: `150`.
-   - If neither resolves, set `Config: none`.
+   - If no config file resolves and no inferred remote resolves, set `Config: none`.
+   - **Passive Rules file:** Select the first of `./AGENTS.md`, `./CLAUDE.md`, `.claude/CLAUDE.md` containing a `## Work Tracking` section; if none has that section, select the first that exists; if none exists, use `none` (`Closing Rule` defaults to `Closes #<N>` in PR body).
 2. **Resolve Git State & Emit Run Context Header:**
    - Inspect branch (`<branch>`, `detached@<short-sha>`, `<unborn-HEAD>`, or `<no-git>`) and working tree status (`git status --porcelain`).
-   - Always print first: `go-ahead | Config: <.agents/work-tracking.md | inferred (<remote>) | none> | Branch: <branch-or-fallback>`
+   - Always print first: `go-ahead | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (<remote>) | none> | Branch: <branch-or-fallback>`
    - If `Config: none`, halt and instruct: `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`.
    - If `<no-git>`, `<unborn-HEAD>`, or dirty working tree (`git status --porcelain` non-empty), halt without modifying files or branches.
 3. **Probe Remote Auth & Target Baseline:**

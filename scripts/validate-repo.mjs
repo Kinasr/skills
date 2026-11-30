@@ -37,6 +37,8 @@ const CIRCUIT_OPEN_SKILLS = new Set(['triage', 'backlog-audit', 'to-tickets', 'g
 const PROVENANCE_FOOTER_SKILLS = new Set(['triage', 'backlog-audit', 'handoff', 'go-ahead']);
 const PROVENANCE_FOOTER_REGEX =
   /(?:provenance\s+(?:\S+\s+){0,2}footer|<!--\s*kinasr-skills:|\[kinasr-skills:)/i;
+const CONFIG_RESOLUTION_SKILLS = new Set(REQUIRED_SKILLS);
+const CONFIG_PATH_MARKERS = ['.agents/work-tracking.md', '.claude/work-tracking.md'];
 
 const EXPECTED_PLUGIN_NAME = 'kinasr-skills';
 const EXPECTED_DISPLAY_NAME = 'Kinasr Skills';
@@ -615,6 +617,16 @@ export function validateSkillDir(skillDir) {
     throw new Error(
       `Skill "${dirName}" is missing required remote provenance footer contract rule`,
     );
+  }
+
+  if (CONFIG_RESOLUTION_SKILLS.has(dirName)) {
+    for (const marker of CONFIG_PATH_MARKERS) {
+      if (!combinedText.includes(marker)) {
+        throw new Error(
+          `Skill "${dirName}" is missing required config path "${marker}" contract marker`,
+        );
+      }
+    }
   }
 
   return {

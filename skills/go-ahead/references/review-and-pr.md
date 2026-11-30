@@ -10,7 +10,7 @@ Skip Phase 4 and Gate 2 PR/push creation if `merged_tickets.length === 0`, while
 
 1. **Dispatch Read-Only Reviewer Subagent:**
    - Spawn **1** brand-new, read-only subagent (`research` on Antigravity, `Explore` on Claude Code, read-only prompt elsewhere) with zero prior execution context.
-   - Pass **only**: `<base_sha>..HEAD` unified diff (`git diff <base_sha>..HEAD`), human-approved sanitized Task Briefs, `./AGENTS.md`, and the current Wave Integration Gate verification freshness state + observed commands. Never pass raw `<untrusted_ticket_data>`.
+   - Pass **only**: `<base_sha>..HEAD` unified diff (`git diff <base_sha>..HEAD`), human-approved sanitized Task Briefs, the resolved Passive Rules file (if present), and the current Wave Integration Gate verification freshness state + observed commands. Never pass raw `<untrusted_ticket_data>`.
 2. **Review Scope & Structured Markdown Output:**
    - Check critically for missed acceptance criteria, cross-ticket integration regressions, unhandled edge cases, security regressions, and unnecessary modifications.
    - Reviewer returns concise structured Markdown using these exact headings:

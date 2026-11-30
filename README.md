@@ -15,7 +15,7 @@ Work-orchestration and session-hygiene skills around AI coding agents and extern
 
 | Skill | Purpose |
 | --- | --- |
-| `setup-flow` | Initialize or idempotently update `.agents/work-tracking.md`, the 4-line passive `./AGENTS.md` block, opt-in `CLAUDE.md` pointers, and workflow labels. |
+| `setup-flow` | Initialize or idempotently update `.agents/work-tracking.md` + `./AGENTS.md` (default) or Claude-only `.claude/work-tracking.md` + `CLAUDE.md`, opt-in imports, and workflow labels. |
 | `triage` | Classify 1 ticket or a bounded batch (`<=10` tickets in topological waves) into `needs-info`, `ready:direct` (with a 3-line plan), `ready:lite`, or `ready:design`, recording `Blocked by` edges. |
 | `backlog-audit` | Run a bounded single-repo dependency graph, open PR/WIP, conflict, and staleness audit without deep code reads; separates **Actionable Frontier**, **Active WIP (Open PR / In-Progress)**, and **Blocked Queue**; reports a compact summary, numbered fixes, and next steps by default (`detailed` for full queue tables). |
 | `to-tickets` | Slice a finished design spec or inline Lite plan into vertical `ready:direct` tickets in topological order without mutating existing tickets (supports `--resume`). |
@@ -24,7 +24,7 @@ Work-orchestration and session-hygiene skills around AI coding agents and extern
 
 ### Pairing with Planners
 
-By default, `kinasr-skills` pairs smoothly with [EGM (Elephant-Goldfish Model)](https://github.com/google/elephant-goldfish-model) for full design (`ready:design`) and your host's built-in plan mode for light design (`ready:lite`). You can swap `Lite Planner` and `Full Planner` in `.agents/work-tracking.md` to any free-text workflow hint—`triage` prints those configured hints verbatim and never hardcodes or auto-invokes planner slash commands.
+By default, `kinasr-skills` pairs smoothly with [EGM (Elephant-Goldfish Model)](https://github.com/google/elephant-goldfish-model) for full design (`ready:design`) and your host's built-in plan mode for light design (`ready:lite`). You can swap `Lite Planner` and `Full Planner` in your work-tracking config to any free-text workflow hint—`triage` prints those configured hints verbatim and never hardcodes or auto-invokes planner slash commands.
 
 ---
 
@@ -98,7 +98,7 @@ npx skills add Kinasr/skills --skill go-ahead
 
 ## Repository Configuration
 
-To avoid loading tracker schemas on every coding turn, configuration is split between a compact always-on block in `./AGENTS.md` and an on-demand file in `.agents/work-tracking.md`.
+To avoid loading tracker schemas on every coding turn, configuration is split between a compact always-on block (`./AGENTS.md` by default, or `CLAUDE.md` in Claude-only mode) and an on-demand file (`.agents/work-tracking.md` or `.claude/work-tracking.md`).
 
 ### Always-On Passive Rules (`./AGENTS.md`)
 
@@ -113,9 +113,18 @@ A standalone 4-line block (heading plus 3 rules):
 
 ### Opt-In `CLAUDE.md` Pointer
 
-Claude Code ignores `AGENTS.md` whenever `CLAUDE.md` exists unless explicitly imported. During onboarding, `setup-flow` probes for existing `./CLAUDE.md` and `.claude/CLAUDE.md` files—and **only when one already exists and you opt in**—proposes prepending `@AGENTS.md` (in `./CLAUDE.md`) or `@../AGENTS.md` (in `.claude/CLAUDE.md`) without creating a new `CLAUDE.md`.
+In the default multi-agent mode, Claude Code ignores `AGENTS.md` whenever `CLAUDE.md` exists unless explicitly imported. During onboarding, `setup-flow` probes for existing `./CLAUDE.md` and `.claude/CLAUDE.md` files—and **only when one already exists and you opt in**—proposes prepending `@AGENTS.md` (in `./CLAUDE.md`) or `@../AGENTS.md` (in `.claude/CLAUDE.md`) without creating a new `CLAUDE.md`.
 
-### On-Demand Skill Configuration (`.agents/work-tracking.md`)
+### Claude-Only Mode (`CLAUDE.md` + `.claude/work-tracking.md`)
+
+If you use Claude Code exclusively, choose `claude-only` during `setup-flow`:
+
+- **Passive rules target:** `setup-flow` writes or merges the 4-line `## Work Tracking` block into an existing `./CLAUDE.md` first, else an existing `.claude/CLAUDE.md`, or creates `./CLAUDE.md` if neither exists (with `- **Config:** \`.claude/work-tracking.md\``), without creating `./AGENTS.md` or `.agents/`.
+- **Legacy archive location:** Detected legacy tracking files archive to `.claude/archive/` instead of `.agents/archive/`.
+- **Config precedence & `CONFIG_CONFLICT`:** All skills check `.agents/work-tracking.md` first and fall back to `.claude/work-tracking.md`. If both exist, `.agents/work-tracking.md` wins and skills emit one `CONFIG_CONFLICT` warning pointing to `setup-flow`.
+- **Switching modes:** Re-running `setup-flow` to switch between `multi-agent` and `claude-only` prefills the new config from your existing values and offers to remove the stale counterpart config and `## Work Tracking` section.
+
+### On-Demand Skill Configuration (`.agents/work-tracking.md` or `.claude/work-tracking.md`)
 
 Read strictly on demand by the 6 skills (`Schema: 1`):
 
@@ -144,11 +153,11 @@ Schema: 1
 
 ### Zero-Config Fallback (`gh` / `glab`)
 
-When `.agents/work-tracking.md` is absent, skills inspect `git remote -v` and authenticated `gh`/`glab` CLIs:
+When no config file resolves (`.agents/work-tracking.md` and `.claude/work-tracking.md` are both absent), skills inspect `git remote -v` and authenticated `gh`/`glab` CLIs:
 
 - If multiple GitHub or GitLab remotes exist (e.g., `origin` and `upstream`), the skill prompts you to disambiguate before continuing.
 - On a matched repository, standard defaults are inferred (`native_deps=false` unless native blocking queries probe available, `Excluded Active/Terminal States` `in-progress, in-review, done, closed`, `epic` exclusion from the Actionable Frontier, `Passive WIP Signal` `open linked PRs`, `needs-info`/`ready:*` workflow labels, and `docs/designs/`), and target-repo workflow labels are probed during Preflight.
-- If neither `.agents/work-tracking.md` nor a remote matches, tracking skills halt and instruct you to run `setup-flow`—except `handoff`, which runs local-only without a tracker.
+- If neither a config file nor a remote matches, tracking skills halt and instruct you to run `setup-flow`—except `handoff`, which runs local-only without a tracker.
 
 ---
 
