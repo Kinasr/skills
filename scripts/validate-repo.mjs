@@ -627,6 +627,11 @@ export function validateSkillDir(skillDir) {
         );
       }
     }
+    if (!combinedText.includes('CONFIG_CONFLICT')) {
+      throw new Error(
+        `Skill "${dirName}" is missing required "CONFIG_CONFLICT" contract marker`,
+      );
+    }
   }
 
   return {

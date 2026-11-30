@@ -100,7 +100,7 @@ npx skills add Kinasr/skills --skill go-ahead
 
 To avoid loading tracker schemas on every coding turn, configuration is split between a compact always-on block (`./AGENTS.md` by default, or `CLAUDE.md` in Claude-only mode) and an on-demand file (`.agents/work-tracking.md` or `.claude/work-tracking.md`).
 
-### Always-On Passive Rules (`./AGENTS.md`)
+### Always-On Passive Rules (`./AGENTS.md` or `CLAUDE.md`)
 
 A standalone 4-line block (heading plus 3 rules):
 
@@ -111,6 +111,8 @@ A standalone 4-line block (heading plus 3 rules):
 - **Config:** `.agents/work-tracking.md`
 ```
 
+In Claude-only mode, the same 4-line block is written to `CLAUDE.md` with `- **Config:** .claude/work-tracking.md`.
+
 ### Opt-In `CLAUDE.md` Pointer
 
 In the default multi-agent mode, Claude Code ignores `AGENTS.md` whenever `CLAUDE.md` exists unless explicitly imported. During onboarding, `setup-flow` probes for existing `./CLAUDE.md` and `.claude/CLAUDE.md` files—and **only when one already exists and you opt in**—proposes prepending `@AGENTS.md` (in `./CLAUDE.md`) or `@../AGENTS.md` (in `.claude/CLAUDE.md`) without creating a new `CLAUDE.md`.
@@ -119,7 +121,7 @@ In the default multi-agent mode, Claude Code ignores `AGENTS.md` whenever `CLAUD
 
 If you use Claude Code exclusively, choose `claude-only` during `setup-flow`:
 
-- **Passive rules target:** `setup-flow` writes or merges the 4-line `## Work Tracking` block into an existing `./CLAUDE.md` first, else an existing `.claude/CLAUDE.md`, or creates `./CLAUDE.md` if neither exists (with `- **Config:** \`.claude/work-tracking.md\``), without creating `./AGENTS.md` or `.agents/`.
+- **Passive rules target:** `setup-flow` prefers the `CLAUDE.md` (`./CLAUDE.md` or `.claude/CLAUDE.md`) that already contains `## Work Tracking` (preferring `./CLAUDE.md` and offering to remove a duplicate section from `.claude/CLAUDE.md` if both contain it), else an existing `./CLAUDE.md`, else an existing `.claude/CLAUDE.md`, or creates `./CLAUDE.md` if neither exists (with `- **Config:** .claude/work-tracking.md`), without creating `./AGENTS.md` or `.agents/`.
 - **Legacy archive location:** Detected legacy tracking files archive to `.claude/archive/` instead of `.agents/archive/`.
 - **Config precedence & `CONFIG_CONFLICT`:** All skills check `.agents/work-tracking.md` first and fall back to `.claude/work-tracking.md`. If both exist, `.agents/work-tracking.md` wins and skills emit one `CONFIG_CONFLICT` warning pointing to `setup-flow`.
 - **Switching modes:** Re-running `setup-flow` to switch between `multi-agent` and `claude-only` prefills the new config from your existing values and offers to remove the stale counterpart config and `## Work Tracking` section.

@@ -21,7 +21,7 @@ Evaluate a single ticket or a small batch (`<= 10`) to assign mutually exclusive
 1. **Inspect Git & Config State:**
    - Resolve the workspace branch (`<branch>`, `detached@<short-sha>`, `<unborn-HEAD>`, or `<no-git>`).
    - Resolve the work-tracking config by path: `.agents/work-tracking.md` if present, else `.claude/work-tracking.md` (Claude-only mode). Use the resolved path as `<config-path>` and `Config: <config-path>`. Read `Schema: 1` fields (`Tracker`, `Tooling` with `tool`/`target`/`native_deps`, `Untriaged Signal`, `Workflow States`, `Excluded Active/Terminal States`, `Ticket Types`, `Priority Labels`, `Passive WIP Signal`, `Lite Planner`, `Full Planner`, `Specs Path`, `Linking Rule`, optional `ID Pattern`, `Max Backlog Scan`, `Stale Days`).
-   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`.
+   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`. Print this warning line immediately after the Run Context Header.
 2. **Zero-Config Fallback (`gh`/`glab`):**
    - If no config file resolves, inspect `git remote -v` and authenticated `gh`/`glab` CLIs.
    - If multiple GitHub/GitLab remotes exist (such as `origin` and `upstream`), prompt the user to disambiguate which remote to target before proceeding.

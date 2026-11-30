@@ -21,7 +21,7 @@ Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topolo
 
 1. **Resolve Config, Passive Rules, or Inferred Remote:**
    - Resolve the work-tracking config by path: `.agents/work-tracking.md` (`Schema: 1`) if present, else `.claude/work-tracking.md` (Claude-only mode). Use the resolved path as `<config-path>` and `Config: <config-path>`.
-   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`.
+   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`. Print this warning line immediately after the Run Context Header.
    - Otherwise inspect `git remote -v` and authenticated `gh`/`glab`:
      - If multiple remotes match, ask the user to disambiguate before proceeding.
      - If one remote matches (`Config: inferred (<remote>)`), infer defaults:
@@ -32,7 +32,7 @@ Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topolo
        - `Passive WIP Signal`: `open linked PRs`; `Specs Path`: `docs/designs/`.
        - `Linking Rule`: `Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`; `Max Backlog Scan`: `150`.
    - If no config file resolves and no inferred remote resolves, set `Config: none`.
-   - **Passive Rules file:** Select the first of `./AGENTS.md`, `./CLAUDE.md`, `.claude/CLAUDE.md` containing a `## Work Tracking` section; if none has that section, select the first that exists; if none exists, use `none` (`Closing Rule` defaults to `Closes #<N>` in PR body).
+   - **Passive Rules file:** Select the first of `./AGENTS.md`, `./CLAUDE.md`, `.claude/CLAUDE.md` containing a `## Work Tracking` section; if none has that section, select the first that exists; if none exists, use `none` (`Closing Rule` defaults to `Closes #<N>` in PR body and `Pre-Implementation Check` defaults to: `ready:direct` means scope-ready only; verify all `Blocked by` items are closed and check merged upstream diffs before coding).
 2. **Resolve Git State & Emit Run Context Header:**
    - Inspect branch (`<branch>`, `detached@<short-sha>`, `<unborn-HEAD>`, or `<no-git>`) and working tree status (`git status --porcelain`).
    - Always print first: `go-ahead | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (<remote>) | none> | Branch: <branch-or-fallback>`

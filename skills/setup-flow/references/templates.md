@@ -63,7 +63,7 @@ When updating the mode's existing config file (`.agents/work-tracking.md` or `.c
 | Layout mode | Target file |
 | --- | --- |
 | `multi-agent` (default) | `./AGENTS.md` |
-| `claude-only` | Existing `./CLAUDE.md`; else existing `.claude/CLAUDE.md`; else create `./CLAUDE.md` |
+| `claude-only` | Existing `./CLAUDE.md` or `.claude/CLAUDE.md` that already contains `## Work Tracking` (if both do, prefer `./CLAUDE.md` and propose removing the duplicate section from `.claude/CLAUDE.md`); else existing `./CLAUDE.md`; else existing `.claude/CLAUDE.md`; else create `./CLAUDE.md` |
 
 Always-on passive rules for coding turns. Keep this block strictly at these 4 lines (heading + 3 rules), setting `- **Config:**` to the mode's config path (`.agents/work-tracking.md` or `.claude/work-tracking.md`):
 
@@ -106,9 +106,9 @@ Claude Code ignores `./AGENTS.md` when `./CLAUDE.md` or `.claude/CLAUDE.md` exis
 
 When the user switches layout modes and files from the other layout already exist, prefill configuration values from the old config file and offer to clean up the stale counterpart (recommended) or keep both (which triggers `CONFIG_CONFLICT` warnings in downstream skills):
 
-- **Switching `multi-agent` -> `claude-only`:** Stale counterpart artifacts are `.agents/work-tracking.md` and the `## Work Tracking` section in `./AGENTS.md` (plus any `@AGENTS.md` / `@../AGENTS.md` import line added to `CLAUDE.md` / `.claude/CLAUDE.md`).
+- **Switching `multi-agent` -> `claude-only`:** Stale counterpart artifacts are `.agents/work-tracking.md` and the `## Work Tracking` section in `./AGENTS.md`. Only treat an `@AGENTS.md` / `@../AGENTS.md` import line in `./CLAUDE.md` or `.claude/CLAUDE.md` as stale if `./AGENTS.md` is deleted or becomes empty after cleanup; otherwise keep the import line.
 - **Switching `claude-only` -> `multi-agent`:** Stale counterpart artifacts are `.claude/work-tracking.md` and the `## Work Tracking` section in `./CLAUDE.md` or `.claude/CLAUDE.md`.
-- **Section & File Removal Rules:** Remove a stale `## Work Tracking` section from `## Work Tracking` up to (not including) the next `## ` heading or EOF, preserving all other sections. Delete a stale passive-rules file (`./AGENTS.md`, `./CLAUDE.md`, or `.claude/CLAUDE.md`) **only** if removing `## Work Tracking` leaves it empty or holding nothing but `@AGENTS.md` / `@../AGENTS.md` import lines.
+- **Section & File Removal Rules:** Remove a stale `## Work Tracking` section from `## Work Tracking` up to (not including) the next `## ` heading or EOF, preserving all other sections. Delete a stale passive-rules file (`./AGENTS.md`, `./CLAUDE.md`, or `.claude/CLAUDE.md`) **only** if removing `## Work Tracking` leaves it completely empty (whitespace only). Never delete a `./CLAUDE.md` or `.claude/CLAUDE.md` that holds an `@AGENTS.md` / `@../AGENTS.md` import when the target mode is `multi-agent`.
 
 ---
 

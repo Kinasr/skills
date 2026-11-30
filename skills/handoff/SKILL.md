@@ -17,7 +17,7 @@ Git-grounded session handoff utility. Prints a plain-text Markdown handoff snaps
 
 1. **Resolve configuration source:**
    - Resolve the work-tracking config by path: `.agents/work-tracking.md` if present, else `.claude/work-tracking.md` (Claude-only mode). Use the resolved path as `<config-path>` and `Config: <config-path>`.
-   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`.
+   - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`. Print this warning line immediately after the Run Context Header.
    - Otherwise inspect `git remote -v` and authenticated `gh`/`glab` (`Config: inferred (<remote>)`). If multiple remotes exist and a remote post is later requested, prompt the user to disambiguate; never block local snapshot output.
    - If neither resolves, fall back to `Config: none (local-only)`.
 2. **Inspect live git state & UTC time:**
