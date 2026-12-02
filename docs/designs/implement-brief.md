@@ -3,12 +3,16 @@
 * **Author:** kinasr
 * **Date:** 2026-12-02
 
-> **Superseded where it differs from [implement.md](./implement.md).** This brief records the brainstorm. The design changed four of its decisions:
+> **Superseded where it differs from [implement.md](./implement.md).** This brief records the brainstorm. The design changed these decisions:
 >
 > 1. **Failure output.** The brief always leaves a draft PR. The design adds `HOLD`: when a `SECURITY` blocker remains or the review fails, nothing is pushed and the blockers are shown in chat.
 > 2. **Blocker tracking.** The brief uses `RESOLVED` / `PERSISTS` / `NEW`, a changed-lines-only rule, and blocker identity by category, path, and acceptance criterion. The design numbers blockers `B1…Bn` per round; the next reviewer marks each prior one `RESOLVED` or `PERSISTS` by judgment, and blockers count anywhere in the diff.
 > 3. **Fix cycles.** The brief allows up to 3 fix pushes. The design allows at most 2 local fix passes and pushes once, only the reviewed commit.
 > 4. **Branch collision.** The brief adds a `-2` suffix. The design halts and prints the cleanup command.
+> 5. **Sensitive paths.** The brief needs a fresh yes for every sensitive-path edit. The design pre-approves the sensitive paths declared at the gate and stops only on undeclared ones (design Alternative 11).
+> 6. **Merge method.** The brief says squash by default. The design fixes squash in v1, with no option.
+> 7. **Non-maintainer comments.** The brief flags them in the summary. The design leaves them out by default and lists them at the gate for opt-in.
+> 8. **Merge provenance.** The design's `--merge` accepts any same-repo PR on an `implement/<id>-*` branch, including one the user opened by hand after a `HOLD` run.
 
 ## Overview
 

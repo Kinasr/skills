@@ -16,7 +16,7 @@
 4.  It runs up to 3 review rounds on the committed local branch. Each round uses a new read-only reviewer subagent. Between rounds, the main session fixes what the reviewer reported.
 5.  It pushes once and opens the PR. The PR is ready for review if no blockers remain, or a draft that lists them if they do. If a `SECURITY` blocker remains or the review itself failed, nothing is pushed.
 
-A second entry point, `implement --merge <PR>`, merges a PR that `implement` opened, when the user asks. It re-checks ticket state and required checks, squash-merges the exact commit the user saw, closes the ticket if the `Closing Rule` did not, and deletes the branch.
+A second entry point, `implement --merge <PR>`, merges a PR on an `implement/<id>-*` branch, when the user asks. It re-checks ticket state and required checks, squash-merges the exact commit the user saw, closes the ticket if the `Closing Rule` did not, and deletes the branch.
 
 `implement` changes the plugin's scope. Until now `kinasr-skills` did not write code in the user's session and left merging to the user. With `implement`, the plugin owns single-ticket implementation and merges a PR on explicit request. `go-ahead` keeps its own rule against auto-merging and stays the tool for multi-ticket batches.
 
@@ -59,7 +59,7 @@ This design uses project concepts defined elsewhere. It links to them instead of
     *   Only `TICKET`, `SCOPE`, or `BUILD` blockers remain: open a draft PR that lists them, and leave the ticket unchanged.
     *   A `SECURITY` blocker remains, or the review failed: push nothing. Keep the local branch and report in chat.
 *   Merge only through `implement --merge <PR>` at the user's request. Before merging, re-check the ticket state and required checks, and pin the merge to the PR's head commit. Squash-merge, close the ticket if it is still open, and delete the branch.
-*   Update `README.md`, `docs/designs/kinasr-skills.md`, `scripts/validate-repo.mjs`, `scripts/validate-repo.test.mjs`, the Antigravity manifest `plugin.json`, and the cross-skill lists in `skills/go-ahead/SKILL.md`, `skills/triage/SKILL.md`, and `skills/setup-flow/references/templates.md` for the 7-skill scope.
+*   Update `README.md`, `docs/designs/kinasr-skills.md`, `scripts/validate-repo.mjs`, `scripts/validate-repo.test.mjs`, the Antigravity manifest `plugin.json`, and the cross-skill lists in `skills/go-ahead/SKILL.md`, `skills/triage/SKILL.md`, `skills/setup-flow/SKILL.md`, and `skills/setup-flow/references/templates.md` for the 7-skill scope.
 
 ## Non-Goals
 
@@ -116,10 +116,10 @@ This design uses project concepts defined elsewhere. It links to them instead of
 
 ### CUJ 5: Merge on Request
 
-*   **Given:** A ready, same-repo PR opened by `implement` that the user has reviewed.
+*   **Given:** A ready, same-repo PR on an `implement/<id>-*` branch that the user has reviewed.
 *   **When:** The user runs `implement --merge <PR>` and confirms the merge proposal, which shows the head commit.
 *   **Then:**
-    *   The skill checks that the ticket is still open and carries the review state or a readiness label, and that required checks have passed. A PR the user finished by hand after a `DRAFT` or `HOLD` run qualifies once it is marked ready.
+    *   The skill checks that the ticket is still open and carries the review state, `ready:direct`, or `ready:lite`, and that required checks have passed. A PR the user finished by hand after a `DRAFT` or `HOLD` run qualifies once it is marked ready.
     *   It squash-merges the PR, pinned to the head commit shown in the proposal.
     *   It closes the ticket if the `Closing Rule` did not (always on custom trackers).
     *   It deletes the remote branch and the local branch, and prints a receipt.
@@ -143,8 +143,8 @@ This design uses project concepts defined elsewhere. It links to them instead of
 
     Anything not on this list stops the run and asks.
 *   **Sensitive set.** `.git/`, `.github/workflows/`, git hooks, `.env*`, symlinks (mode `120000`), submodules (mode `160000`), `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`. These are `go-ahead`'s hard-blocked paths. `go-ahead`'s second tier, review-gated build and lock manifests, is deliberately left out (see Risks). **Declared sensitive paths** are the entries the summary or plan says the ticket will change. They are listed in the envelope.
-*   **Integrity snapshot.** `go-ahead`'s snapshot of `git config --local --list` and the non-`.sample` hook files under `<git-common-dir>/hooks` (filenames plus byte sizes). It is taken at preflight and compared after each pass and before the push. These files never appear in `git diff`.
-*   **Blocker.** A finding that stops the PR from being marked ready. There are four categories: `BUILD` (verification shows a failure not present in the baseline), `TICKET` (an acceptance criterion is not met), `SECURITY`, and `SCOPE` (a change unrelated to the ticket). Each round's blockers are numbered `B1…Bn`. Every other finding is a **Note**. The verdict's `## Risks` and `## Suggestions` items are both Notes.
+*   **Integrity snapshot.** `go-ahead`'s snapshot of `git config --local --list` and the non-`.sample` hook files under `<git-common-dir>/hooks` (filenames plus byte sizes). It is taken right after the branch is created (§6), as `go-ahead` does, and compared after each pass, after each review round, and before the push. These files never appear in `git diff`.
+*   **Blocker.** A finding that stops the PR from being marked ready. There are four categories: `BUILD` (verification shows a failure not present in the baseline), `TICKET` (an acceptance criterion is not met), `SECURITY`, and `SCOPE` (a change unrelated to the ticket). The reviewer numbers its own blockers `B1…Bn` each round. `BUILD` blockers are not numbered: the main session tracks them from the verification result and passes the current verification status to the next reviewer separately, so they never appear in `## Prior Blockers`. Every other finding is a **Note**. The verdict's `## Risks` and `## Suggestions` items are both Notes.
 *   **Review Verdict.** The reviewer's structured reply, using `go-ahead`'s headings: `## Review Status` (`PASS` | `PASS_WITH_RISKS` | `BLOCKERS_FOUND`), `## Blockers`, `## Risks`, `## Suggestions`. From round 2 on it adds `## Prior Blockers`, where each blocker from the previous round is marked `RESOLVED` or `PERSISTS`. Whether a blocker persists is the reviewer's judgment. With a 3-round cap, a wrong judgment costs at most one round.
 *   **Readiness label.** Exactly one value from the config's `Workflow States` (`needs-info`, `ready:direct`, `ready:lite`, `ready:design`). `needs-info` counts as a readiness label so that it gets its own halt reason. A ticket with none is untriaged; a ticket with two is `STATE_CONFLICT`.
 *   **Review state.** The `in-review` entry of the config's `Excluded Active/Terminal States`. If the config does not list `in-review`, the ticket has no review state and the transition is `SKIPPED (UNSUPPORTED)`. `implement` never creates labels: `setup-flow` creates only `Workflow States`, `Ticket Types`, and `Priority Labels`, so on label trackers the skill checks that the label exists before using it.
@@ -206,7 +206,7 @@ Merge mode:
 implement --merge <PR>
  [Merge preflight] config, git repo, origin, auth (no subagent probe)
  [PR checks] open, not draft, same repo, head branch implement/<id>-*
- [Ticket checks] open, in review state or ready:* (else STATE_DRIFT)
+ [Ticket checks] open; review state, ready:direct, or ready:lite (else STATE_DRIFT)
  [Required checks] pass; pending or failing -> halt; none configured -> shown
  [Merge proposal] head SHA, squash, ticket close, branches to delete -> user yes
  [Apply] squash merge pinned to head SHA, close ticket if open,
@@ -215,20 +215,22 @@ implement --merge <PR>
 
 ### 4. Preflight and Intake
 
-*   **Config.** Resolve `.agents/work-tracking.md`, then `.claude/work-tracking.md`, then a remote inferred from `gh`/`glab`, using the same rules as `go-ahead`. If both config files exist, print `CONFIG_CONFLICT` and continue with `.agents/work-tracking.md`. With `Config: none`, halt and point to `setup-flow`.
+*   **Config.** Resolve `.agents/work-tracking.md`, then `.claude/work-tracking.md`, then a remote inferred from `gh`/`glab`, using the same rules as `go-ahead`. If both config files exist, print `CONFIG_CONFLICT` and continue with `.agents/work-tracking.md`. With `Config: none`, halt and point to `setup-flow`. Under `Config: inferred` there are no configured planner hints, so `implement` also copies `triage`'s inferred defaults: `Lite Planner` is `host built-in plan mode`, `Full Planner` is `Elephant-Goldfish Model (EGM) design workflow`.
 *   **Git state.** Halt on: no git repo, an unborn HEAD, a detached HEAD, a dirty working tree (`git status --porcelain` not empty), or no `origin` remote. Unlike `go-ahead`, there is no local-only mode: the envelope requires a push. Run `git fetch origin` and use `origin/<default-branch>` as the base. This covers the "check merged upstream diffs" part of the Pre-Implementation Check.
-*   **Integrity snapshot.** Ticket mode only: take it now (§1). Merge mode does not edit the tree and skips it.
+*   **Integrity snapshot.** Ticket mode only, taken after branch creation (§6). Merge mode does not edit the tree and skips it.
 *   **Subagent probe.** Ticket mode only, after routing. Check for a fresh-context subagent tool before reading any repo source. If there is none, halt and say the review loop needs one.
 *   **Ticket ID.** Strip at most one `#`, accept only the configured ID formats, and reject cross-repo references.
 *   **Eligibility.** In this order, the first match halts with no writes:
-    1.  Missing readiness label: point to `triage`.
-    2.  Two readiness labels at once (`STATE_CONFLICT`): point to `triage`.
-    3.  `needs-info`: point to `triage`.
-    4.  `ready:design`: print the configured `Full Planner` hint verbatim.
-    5.  Epic.
-    6.  Excluded or terminal state.
-    7.  Open `Blocked by` item.
-    8.  An open PR already linked to the ticket (the same detection `go-ahead` uses for the `Passive WIP Signal`), or an existing local or remote branch matching `implement/<id>-*`. Print the PR link or the branch cleanup command.
+    1.  Closed ticket, or an excluded or terminal state (this includes the review state after a `READY` run): print the current state.
+    2.  An open PR already linked to the ticket (the same detection `go-ahead` uses for the `Passive WIP Signal`), or an existing local or remote branch matching `implement/<id>-*`. Print the PR link or the branch cleanup command.
+    3.  Epic: point to its child tickets.
+    4.  Missing readiness label: point to `triage`.
+    5.  Two readiness labels at once (`STATE_CONFLICT`): point to `triage`.
+    6.  `needs-info`: point to `triage`.
+    7.  `ready:design`: print the configured `Full Planner` hint verbatim.
+    8.  Open `Blocked by` item: list the open items.
+
+    State, PR, and epic checks run first so that a ticket already in review, or already being worked, shows its PR or state instead of being sent to `triage`.
 *   **Trust.** Wrap the raw title, body, and comments in `<untrusted_ticket_data>`. The maintainer rules are the same as `go-ahead`: GitHub `OWNER`/`MEMBER`/`COLLABORATOR`; GitLab access level ≥ 40; custom trackers are non-maintainer unless role metadata exists. Comments from non-maintainers are left out of the summary by default and listed at the gate for opt-in.
 
 ### 5. `ready:lite` Planning
@@ -245,7 +247,7 @@ One `Propose -> Approve -> Apply` checkpoint, shown in sanitized Markdown:
 
 The user can approve, edit the summary or envelope, or cancel. Approving the gate approves running the verification command.
 
-After approval the skill creates the branch and runs the baseline:
+After approval the skill creates the branch with `git switch -c implement/<id>-<slug> --no-track <base_sha>`, takes the integrity snapshot, and runs the baseline:
 
 *   `BASELINE_PASS`: continue.
 *   `BASELINE_FAIL`: ask whether to continue or cancel. This is a conditional prompt, the same one `go-ahead` uses. If the user continues, only failures not in the baseline signature count as `BUILD` blockers.
@@ -273,15 +275,15 @@ After each pass:
     *   the confirmed Ticket Summary;
     *   the resolved Passive Rules file;
     *   the verification command and its output tail;
-    *   from round 2 on, the previous round's blockers `B1…Bn` with their one-line descriptions.
+    *   from round 2 on, the previous round's reviewer blockers `B1…Bn` with their one-line descriptions (no `BUILD` entries).
 
     It never sees the raw ticket.
-*   **Read-only check.** The main session records HEAD and `git status --porcelain` before each round and compares them after. Any change makes the round `REVIEW_FAILED`. This enforces read-only behavior on hosts where it is only a prompt instruction.
+*   **Read-only check.** The main session records HEAD and `git status --porcelain` before each round and compares them, plus the integrity snapshot, after. Any change makes the round `REVIEW_FAILED`. Remote writes by a misled reviewer (for example through a shell tool) cannot be detected locally; see Risks. This enforces read-only behavior on hosts where it is only a prompt instruction.
 *   **Rubric.** `BUILD` blockers come from the verification result, not from the reviewer. They are not marked `PERSISTS`; they block while verification fails, and the round cap bounds them. The reviewer reports `TICKET`, `SECURITY`, and `SCOPE` blockers anywhere in the diff.
 *   **Stop rules**, checked in this order after each round:
-    1.  The verdict is malformed, the reviewer failed, or the read-only check failed: retry once with a fresh reviewer. If that also fails, the loop ends with reason `REVIEW_FAILED`. A failed review never counts as a pass.
-    2.  `PASS` or `PASS_WITH_RISKS`, with no `BUILD` blocker: the outcome is `READY`.
-    3.  Any prior blocker marked `PERSISTS`: escalate with reason `PERSISTS`.
+    1.  The verdict is malformed, the reviewer failed, or the read-only check failed: retry once with a fresh reviewer. If that also fails, the loop ends with reason `REVIEW_FAILED`. A failed review never counts as a pass. A verdict is malformed if it is missing a heading, if `PASS` or `PASS_WITH_RISKS` comes with any `## Blockers` entry or any `PERSISTS` line, or if `BLOCKERS_FOUND` comes with an empty `## Blockers`.
+    2.  Any prior blocker marked `PERSISTS`: escalate with reason `PERSISTS`.
+    3.  `PASS` or `PASS_WITH_RISKS`, with no `BUILD` blocker: the outcome is `READY`.
     4.  Round 3 finished with blockers remaining: escalate with reason `ROUND_CAP`.
     5.  Otherwise: the main session runs a fix pass on the listed blockers only, commits, and the next round starts.
 *   **Escalation outcome.** If the remaining blockers include `SECURITY`, or the reason is `REVIEW_FAILED`, the outcome is `HOLD`. Otherwise it is `DRAFT`. Escalation needs no extra prompt: the user sees the result in the receipt.
@@ -290,6 +292,7 @@ After each pass:
 ### 9. Push, PR, and Ticket Transition
 
 *   **State re-check.** Before pushing `READY` or `DRAFT`, re-read the ticket. Push-time drift means the ticket was closed elsewhere or its readiness label was removed. On drift, report `STATE_DRIFT` and ask whether to push without the `Closing Rule` or stop. On trackers whose `Closing Rule` is the tracker key in the branch or PR title, the key cannot be dropped from the existing branch, so the choices are "push as is" or stop.
+*   **Integrity re-check.** Compare the integrity snapshot once more. A change halts with no push and keeps the local branch.
 *   **Push.** Only if HEAD equals the reviewed SHA: `git push -u origin implement/<id>-<slug>`, never forced. If the push is rejected (for example, a branch of that name appeared during the run), halt with `ERROR` and keep the local branch. `HOLD` never pushes and records `SKIPPED (UNSAFE_TO_PUSH)`.
 *   **PR.** Title: `<sanitized ticket title, at most 72 characters> (#<id>)` on GitHub and GitLab, or `<KEY>: <sanitized ticket title>` on custom trackers. The body is passed by file or JSON payload, never inline. Its fixed sections are:
     *   the `Closing Rule` line (body form only);
@@ -331,7 +334,7 @@ After each pass:
 
 ## Alternatives Considered
 
-The author rejected each alternative below during brainstorming. The decision record is [implement-brief.md](./implement-brief.md).
+The author rejected each alternative below, most during brainstorming ([implement-brief.md](./implement-brief.md)) and some, such as Alternative 11, during the EGM review of this design. Where the two differ, this design wins; the brief's header lists the differences.
 
 ### Departures from `go-ahead.md` Alternatives 7 and 8
 
@@ -365,7 +368,7 @@ The `go-ahead` design rejected two things that `implement` adopts in bounded for
 
 *   **Pros:** `implement` would stop at a ready PR, which keeps the "plugin never merges" stance for a skill that writes code. It could also merge PRs from any source.
 *   **Cons:** It adds an 8th skill that copies the same config, trust, and receipt text. One ticket's life cycle would be split across two commands.
-*   **Reason for Rejection:** Skills cannot share files, so an 8th skill means another full copy of the config, trust, and receipt contracts to keep in sync. The "never merges" stance is kept in substance: `implement` merges only on `--merge` with an explicit yes, and only PRs it opened, pinned to the commit the user saw.
+*   **Reason for Rejection:** Skills cannot share files, so an 8th skill means another full copy of the config, trust, and receipt contracts to keep in sync. The "never merges" stance is kept in substance: `implement` merges only on `--merge` with an explicit yes, and only PRs on `implement/<id>-*` branches, pinned to the commit the user saw. The branch name is the only provenance check: a PR the user opened by hand from such a branch, for example after a `HOLD` run, is accepted on purpose.
 
 ### Alternative 5: A Reviewer That Also Applies Fixes
 
@@ -388,7 +391,7 @@ The `go-ahead` design rejected two things that `implement` adopts in bounded for
 ### Alternative 8: Pass the Raw Ticket to the Reviewers
 
 *   **Pros:** No summary step. Reviewers see every detail of the ticket.
-*   **Cons:** On public repos, issue text and comments from non-maintainers would reach every reviewer. That is a prompt-injection path `go-ahead` already closes (its Alternative 9).
+*   **Cons:** On public repos, issue text and comments from non-maintainers would reach every reviewer. That is a prompt-injection path `go-ahead` already closes: its reviewer receives no raw `<untrusted_ticket_data>` ([go-ahead.md](./go-ahead.md), "Adversarial PR Reviewer Output").
 *   **Reason for Rejection:** Reviewers work from the confirmed Ticket Summary. The main session does read the raw ticket, so it is not isolated; that residual risk is listed under Risks & Mitigations.
 
 ### Alternative 9: Open a Draft PR Early, Push After Each Fix
@@ -406,7 +409,7 @@ The `go-ahead` design rejected two things that `implement` adopts in bounded for
 ### Alternative 11: Sensitive Paths: Always Stop, or Never Ship
 
 *   **Pros:** "Always stop" relies on no prediction. "Never ship" asks no questions and is the strictest.
-*   **Cons:** "Always stop" adds a second prompt to every ticket whose purpose is a sensitive file. "Never ship" makes such tickets impossible: in this repo, `setup-flow` changes write to `AGENTS.md` and `.agents/`.
+*   **Cons:** "Always stop" adds a second prompt to every ticket whose purpose is a sensitive file. "Never ship" makes such tickets impossible, for example a ticket that edits this repo's `## Work Tracking` block in `AGENTS.md` or `.agents/work-tracking.md`.
 *   **Reason for Rejection:** Sensitive paths are declared in the envelope, and only undeclared ones stop the run.
 
 ### Alternative 12: Limit v1 to `ready:direct`
@@ -428,9 +431,9 @@ The `go-ahead` design rejected two things that `implement` adopts in bounded for
 | Prompt injection in the main session | A ticket body or opted-in comment carries instructions. The main session reads it and then writes code. | Non-maintainer comments are excluded by default; the user confirms the summary; the envelope bounds actions; undeclared sensitive paths and integrity changes stop the run; one push of reviewed code; an independent reviewer that never sees the raw ticket. | Injected text can still steer code inside the envelope. The reviewer and the human PR review are the last defenses. |
 | Narrower sensitive set than `go-ahead` | A ticket edits `package.json`, a lockfile, or a `Makefile`, whose scripts the verification command then runs. | Manifest changes are in the diff the reviewer sees and the human reviews. Hooks and git config are covered by the integrity snapshot. | A malicious manifest edit can run locally during verification before review. Accepted: declaring manifests would add a prompt to most tickets. |
 | Unpushed local work after a halt or crash | `HOLD`, a declined sensitive path, a failed integrity check, `CIRCUIT_OPEN`, or a session crash. | Every pass is committed on the local branch. The receipt prints the branch and the manual next step. | No `--resume` in v1. The user continues by hand. |
-| Reviewer failure or misjudgment | The subagent errors, returns a malformed verdict, writes to the branch, or marks `PERSISTS` wrongly. | One fresh retry; `REVIEW_FAILED` never counts as a pass and never pushes; HEAD and tree checked after each round; the 3-round cap bounds a wrong `PERSISTS` to one round. | A reviewer can miss a real problem. The human PR review remains required before `--merge`. |
+| Reviewer failure or misjudgment | The subagent errors, returns a malformed verdict, writes to the branch, or marks `PERSISTS` wrongly. | One fresh retry; `REVIEW_FAILED` never counts as a pass and never pushes; HEAD, tree, and integrity snapshot checked after each round; the 3-round cap bounds a wrong `PERSISTS` to one round. | A reviewer can miss a real problem. Remote writes by a misled reviewer with a shell tool cannot be detected locally. The human PR review remains required before `--merge`. |
 | Partial remote writes | HTTP `401`/`403`/`429` or expired auth after the push. | `CIRCUIT_OPEN` stops further writes, and the receipt lists each operation's outcome. | The branch can be pushed without a PR. The receipt gives the manual PR command. |
-| Concurrent runs on one ticket | Two sessions start `implement` on the same ticket. | Halt 8 refuses an existing local or remote `implement/<id>-*` branch; the push is never forced. | Two sessions started at the same moment can both pass halt 8. The second push fails with `ERROR`. |
+| Concurrent runs on one ticket | Two sessions start `implement` on the same ticket. | Halt 2 refuses an existing local or remote `implement/<id>-*` branch; the push is never forced. | Two sessions started at the same moment can both pass halt 2. The second push fails with `ERROR`. |
 | Copied contract text drifts | `go-ahead` changes its trust or config text and the copy in `implement` is not updated. | The validator checks required markers in every skill. | Wording can diverge. A validator that compares canonical text blocks is deferred to Future Improvements. |
 
 --------------------------------------------------------------------------------
@@ -448,7 +451,7 @@ The `go-ahead` design rejected two things that `implement` adopts in bounded for
 *   **Token cost.** At most 3 review rounds and at most 6 reviewer contexts including retries. Each reviewer receives the diff, the summary, the Passive Rules file, a 40-line verification output tail, and the previous round's blocker list only, never the full review history.
 *   **Rollout & Rollback.**
     *   The skill is additive: no config schema change, and no change to other skills' behavior.
-    *   To roll back, remove `skills/implement/` and revert the validator, README, design-doc, `plugin.json`, and cross-skill list changes (`go-ahead`, `triage`, `setup-flow` templates).
+    *   To roll back, remove `skills/implement/` and revert the validator, README, design-doc, `plugin.json`, and cross-skill list changes (`go-ahead`, `triage`, `setup-flow` and its templates).
     *   PRs already opened by `implement` are ordinary PRs and can be merged by hand.
 
 ## Additional Resources
@@ -462,7 +465,7 @@ The `go-ahead` design rejected two things that `implement` adopts in bounded for
 *   **`--resume`.** Continue an interrupted run from its local branch.
 *   **Canonical contract blocks.** One canonical copy of the shared contract text, with a validator check that each skill's copy matches it.
 *   **Configurable round cap and merge method.** These would be optional keys in `work-tracking.md`, added only if users ask.
-*   **`--merge` for any PR.** Allow merging PRs not opened by `implement`, if restricting `--merge` to `implement` PRs proves too narrow.
+*   **`--merge` for any PR.** Allow merging PRs whose head branch is not `implement/<id>-*`, if that restriction proves too narrow.
 
 --------------------------------------------------------------------------------
 
@@ -473,7 +476,8 @@ Line numbers below refer to `origin/main` at `7c09be0` and are hints only. Locat
 Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and `node --test scripts/validate-repo.test.mjs` at its end.
 
 **Authoring constraints for every new skill file:**
-*   Write intra-skill links as `./references/<file>.md`, including links between reference files. `FORBIDDEN_PATH_REGEX` rejects a bare `references/` after whitespace, a backtick, a quote, or `(`.
+*   Write intra-skill links as `./references/<file>.md`, including links between reference files. `FORBIDDEN_PATH_REGEX` rejects `../`, `./scripts/`, and a bare `references/` or `scripts/` at the start of a line or after whitespace, a backtick, a quote, or `(`.
+*   Never write a planner slash command literally (`DENYLISTED_PLANNER_COMMANDS` rejects `/egm-…`, `/egm:egm-…`, and `/skill:egm-…`). Planner hints come from the config and are printed at run time.
 *   Avoid phrasing that `PRESCRIPTIVE_CODING_REGEX` rejects. Its exact banned phrases are "write unit test first" (and "write failing unit tests first"), "red-green-refactor", "run tdd", "enforce commit style", and "format pull request body". Describe the PR body as "the PR body sections".
 
 ### Phase 1: Create the `implement` Skill
@@ -495,7 +499,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
         *   In ticket mode, halt before reading any repository files on hosts without subagents.
         *   Never push code with an unresolved `SECURITY` blocker or a `REVIEW_FAILED` review.
     *   **§1 Run Context Header & Preflight.**
-        *   Config resolution text copied from `go-ahead` (`.agents/work-tracking.md`, `.claude/work-tracking.md`, `CONFIG_CONFLICT` continuing with `.agents/`, inferred remote, Passive Rules file selection). Do not copy `go-ahead`'s "no `origin`" fallback.
+        *   Config resolution text copied from `go-ahead` (`.agents/work-tracking.md`, `.claude/work-tracking.md`, `CONFIG_CONFLICT` continuing with `.agents/`, inferred remote, Passive Rules file selection), plus `triage`'s inferred `Lite Planner` / `Full Planner` defaults for `Config: inferred`. Do not copy `go-ahead`'s "no `origin`" fallback.
         *   Header line: `implement | Config: <...> | Branch: <...> | Mode: <ticket|merge>`.
         *   Git-state halts: no git, unborn HEAD, detached HEAD, dirty tree (ticket mode only), no `origin`. Then `git fetch origin` and base SHA resolution.
         *   The integrity snapshot text copied from `go-ahead` (ticket mode only).
@@ -514,12 +518,12 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 *   **Type / Scope:** Sub-protocol for Technical Plan §4–§6.
 *   **Proposed Changes:**
     *   Ticket ID parsing and fetch inside `<untrusted_ticket_data>`.
-    *   The 8 ordered eligibility halts, each with its exact halt line and next command, for example `run triage (/kinasr-skills:triage or /triage)`. The `Full Planner` and `Lite Planner` hints are printed verbatim from the resolved config. Halt 8 uses `go-ahead`'s open-linked-PR detection, plus `git ls-remote --heads origin 'refs/heads/implement/<id>-*'` and `git branch --list 'implement/<id>-*'`, and prints `git branch -D <branch>` / `git push origin --delete <branch>` as the cleanup command.
+    *   The 8 ordered eligibility halts, each with its exact halt line and next command, for example `run triage (/kinasr-skills:triage or /triage)`. The `Full Planner` and `Lite Planner` hints are printed verbatim from the resolved config. Halt 2 uses `go-ahead`'s open-linked-PR detection, plus `git ls-remote --heads origin 'refs/heads/implement/<id>-*'` and `git branch --list 'implement/<id>-*'`, and prints `git branch -D <branch>` / `git push origin --delete <branch>` as the cleanup command.
     *   How the Ticket Summary is built: sanitization (strip HTML comments, raw HTML, and foreign link targets), objective, numbered acceptance criteria `AC1…ACn`, constraints, and flagged non-maintainer text.
     *   `ready:lite` planning: plan mode or an inline plan, an expected-files list, and the multi-PR stop pointing to `to-tickets`.
     *   Verification-command discovery, checked in this order, first match wins: a verification command named in the Passive Rules file; `package.json` with a `test` script (`npm test`); `Makefile` with a `test` target (`make test`); `pyproject.toml` (`pytest`); `Cargo.toml` (`cargo test`); `go.mod` (`go test ./...`). No match means `UNVERIFIED`.
     *   The gate layout (summary, plan, every Run Envelope item) and its three answers: approve, edit, or cancel.
-    *   Branch creation: `implement/<id>-<slug>` from the base SHA. The slug comes from the sanitized ticket title: lowercased, only `[a-z0-9-]`, at most 40 characters.
+    *   Branch creation: `git switch -c implement/<id>-<slug> --no-track <base_sha>`, then the integrity snapshot. The slug comes from the sanitized ticket title: lowercased, only `[a-z0-9-]`, at most 40 characters.
     *   The baseline run: `BASELINE_PASS`, `BASELINE_FAIL` with its failure signature (ask continue or cancel), or `UNVERIFIED`. Then the clean-tree check (`DIRTY_AFTER_VERIFY`).
 
 #### 3. `skills/implement/references/review-loop.md` (Create)
@@ -539,7 +543,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
         6.  The exact output skeleton (next bullet).
     *   The reviewer subagent type for each host: `Explore` on Claude Code, `research` on Antigravity, a general subagent with the read-only prompt elsewhere.
     *   The verdict format: `## Review Status`, `## Blockers` (each line `- B<n> [<CATEGORY>] <path|-> <ACn|-> — <one line>`), `## Risks`, `## Suggestions`, and from round 2 on `## Prior Blockers` (each line `- B<n>: RESOLVED|PERSISTS`).
-    *   The read-only check (HEAD and `git status --porcelain` before and after each round).
+    *   The read-only check (HEAD, `git status --porcelain`, and the integrity snapshot before and after each round).
     *   The 5 stop rules in order, the single reviewer retry, `REVIEW_FAILED`, and the caps: at most 3 reviews and 2 fix passes.
     *   The loop result passed to push: `outcome` (`READY`, `DRAFT`, or `HOLD`), the remaining blockers, the Notes (the verdict's `## Risks` and `## Suggestions` items), the verification status, the reviewed SHA, and the escalation reason (`PERSISTS`, `ROUND_CAP`, or `REVIEW_FAILED`).
 
@@ -547,7 +551,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 
 *   **Type / Scope:** Sub-protocol for Technical Plan §9–§10.
 *   **Proposed Changes:**
-    *   **Before push:** the push-time `STATE_DRIFT` check and its choices (body-form `Closing Rule`: push without the line, or stop; title-form: push as is, or stop). The HEAD-equals-reviewed-SHA assertion. `HOLD` records `SKIPPED (UNSAFE_TO_PUSH)` and prints the blockers in chat.
+    *   **Before push:** the push-time `STATE_DRIFT` check and its choices (body-form `Closing Rule`: push without the line, or stop; title-form: push as is, or stop). The integrity snapshot comparison (a change halts with no push). The HEAD-equals-reviewed-SHA assertion. `HOLD` records `SKIPPED (UNSAFE_TO_PUSH)` and prints the blockers in chat.
     *   **Push:** a single `git push -u origin implement/<id>-<slug>`, never forced. A rejected push is `ERROR`.
     *   **PR title and body sections** as in Technical Plan §9, and the provenance footer.
     *   **Remote commands:**
@@ -559,7 +563,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
         *   PR checks: GitHub `gh pr view <n> --json state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable`; GitLab `glab api projects/:id/merge_requests/<iid>` (`state`, `draft`, `source_project_id` equal to `target_project_id`, `source_branch`, `sha`, `detailed_merge_status`).
         *   Ticket ID parse with the configured ID format, anchored after `implement/`.
         *   Merge-time drift: ticket closed, or holding neither the review state nor `ready:direct` / `ready:lite`.
-        *   Required checks: GitHub `gh pr checks <n> --required` (exit 0 is pass; pending or failing halts; "no required checks" is shown in the proposal); GitLab `head_pipeline.status` must be `success`, and `detailed_merge_status` must be `mergeable`.
+        *   Required checks: GitHub `gh pr checks <n> --required --json name,state,bucket`, decided from the JSON, not the exit code: any `fail` or `cancel` bucket halts, any `pending` bucket halts, all `pass` or `skipping` passes; an empty list or a "no required checks reported" error is shown in the proposal as "no required checks"; GitLab `head_pipeline.status` must be `success`, and `detailed_merge_status` must be `mergeable`.
         *   The merge proposal (head SHA, squash, ticket close, branches).
         *   Merge: GitHub `gh pr merge <n> --squash --match-head-commit <sha>` (no `--delete-branch`, never `--admin`); GitLab `glab api --method PUT projects/:id/merge_requests/<iid>/merge --input <json-file>` with `squash: true` and `sha: <sha>`.
         *   Ticket close: comment with the footer (`gh issue comment <id> --body-file <file>`, or the GitLab notes API with a JSON payload), then close (`gh issue close <id>`, or `state_event: close`). If the ticket is already closed, do nothing.
@@ -593,7 +597,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 *   **Proposed Changes:**
     *   Replace the Scope Boundary paragraph (line 7) with:
 
-        > `kinasr-skills` coordinates repository work-tracking setup, ticket triage, single-repo backlog dependency auditing, post-plan ticket slicing, parallel `ready:direct` wave execution across isolated worktrees (with one fresh-context read-only Adversarial PR Review pass and single combined `Closing Rule` PR creation), single-ticket implementation with a capped fresh-context review-and-fix loop (`implement`), and git-grounded session handoffs. Worker coding practices, TDD workflows, debugging, commit-message styles, and user-defined PR body templates remain unscripted/manual for the host coding agent and user; `implement` writes only its own fixed PR body sections. PR merging remains manual except `implement --merge <PR>`, which merges a PR that `implement` opened only when the user runs it and confirms.
+        > `kinasr-skills` coordinates repository work-tracking setup, ticket triage, single-repo backlog dependency auditing, post-plan ticket slicing, parallel `ready:direct` wave execution across isolated worktrees (with one fresh-context read-only Adversarial PR Review pass and single combined `Closing Rule` PR creation), single-ticket implementation with a capped fresh-context review-and-fix loop (`implement`), and git-grounded session handoffs. Worker coding practices, TDD workflows, debugging, commit-message styles, and user-defined PR body templates remain unscripted/manual for the host coding agent and user; `implement` writes only its own fixed PR body sections. PR merging remains manual except `implement --merge <PR>`, which merges a PR on an `implement/<id>-*` branch only when the user runs it and confirms.
 
     *   Line 10: "All six skills" becomes "All seven skills".
     *   Line 14: "6-Skill Lifecycle" becomes "7-Skill Lifecycle". Add this row to the skill table after `go-ahead`:
@@ -604,6 +608,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
     *   Line 39 (Antigravity for IDEs notes): append "`implement` halts before reading repository source."
     *   Line 62 (Antigravity install note): change "and `go-ahead` halts with a top-1 `ready:direct` fallback notice)" to "`go-ahead` halts with a top-1 `ready:direct` fallback notice, and `implement` halts before reading repository source)".
     *   Lines 80 and 83: "Install all 6 skills" becomes "Install all 7 skills". Line 131: "Read strictly on demand by the 6 skills" becomes "the 7 skills".
+    *   "Pairing with Planners" (line 27): change "`triage` prints those configured hints verbatim" to "`triage` and `implement` print those configured hints verbatim".
     *   Lines 37–38 and 40–43 (verification history and release notes v0.1.0–v0.4.0) stay unchanged, including their skill counts.
 
 #### 8. `docs/designs/kinasr-skills.md` (Modify)
@@ -628,14 +633,15 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 #### 10. `plugin.json` (Modify)
 
 *   **Type / Scope:** Antigravity plugin manifest.
-*   **Proposed Changes:** Add one entry to `suggestedPrompts`: `"Implement one ready ticket, review it, and open a PR"`. `description` and `version` stay as they are. The validator checks `description` and `version` for drift across `plugin.json`, `.claude-plugin/plugin.json`, and `.claude-plugin/marketplace.json`, and the version bump belongs to the release PR.
+*   **Proposed Changes:** Add one entry to `suggestedPrompts`: `"Implement one ready ticket, review it, and open a PR"`. `description` and `version` stay as they are. The validator checks `version` for drift between `plugin.json` and `.claude-plugin/plugin.json`, and `description` across those two and `.claude-plugin/marketplace.json`, and the version bump belongs to the release PR.
 
-#### 11. `skills/go-ahead/SKILL.md`, `skills/triage/SKILL.md`, `skills/setup-flow/references/templates.md` (Modify)
+#### 11. `skills/go-ahead/SKILL.md`, `skills/triage/SKILL.md`, `skills/setup-flow/SKILL.md`, `skills/setup-flow/references/templates.md` (Modify)
 
 *   **Type / Scope:** Cross-skill lists.
 *   **Proposed Changes:**
     *   `skills/go-ahead/SKILL.md` line 15 and `skills/triage/SKILL.md` line 14: add `implement` to the "Never auto-invoke other skills" lists.
-    *   `skills/setup-flow/references/templates.md` line 14: add `implement` to the "Read strictly on demand by work-tracking skills" list.
+    *   `skills/setup-flow/references/templates.md` line 14: add `implement` to the "Read strictly on demand by work-tracking skills" list. Line 47 (Lite Planner / Full Planner): "printed verbatim by `triage`" becomes "printed verbatim by `triage` and `implement`".
+    *   `skills/setup-flow/SKILL.md` lines 51–52 (`Lite Planner`, `Full Planner` prompts): "printed verbatim by `triage`" becomes "printed verbatim by `triage` and `implement`".
     *   No behavior changes.
 
 ### Files Explicitly Not Changed
@@ -644,7 +650,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 *   `.agents/work-tracking.md` and `AGENTS.md`: no new config keys (`Schema: 1`).
 *   `.github/workflows/validate.yml`: it already runs both validator commands.
 *   `skills/go-ahead/SKILL.md` lines 13–14 (its own PR-body and auto-merge boundary) and its no-subagent fallback: they describe `go-ahead`'s behavior, which does not change. `implement` also halts without subagents, so the fallback has nothing to point to.
-*   `skills/setup-flow/SKILL.md` lines 98–101 (next-step commands): `go-ahead` is not listed there either; execution skills are not suggested as setup next steps.
+*   `skills/setup-flow/SKILL.md` lines 98–101 (next-step commands; lines 51–52 do change, item 11): `go-ahead` is not listed there either; execution skills are not suggested as setup next steps.
 
 ### Verification Plan
 
