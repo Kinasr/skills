@@ -48,7 +48,7 @@ This design uses project concepts defined elsewhere. It links to them instead of
     *   `ready:direct` tickets start right away.
     *   `ready:lite` tickets are planned first, and the plan is approved at the same gate.
     *   `ready:design`, `needs-info`, untriaged tickets, epics, tickets in excluded states, and tickets with open `Blocked by` items are refused with a named reason and the command to run instead.
-*   **Single gate.** Ask the user once before any write. The gate shows the Ticket Summary and the Run Envelope (§1). Anything outside the envelope needs a separate yes. The only conditional extra prompts are a multiple-remote disambiguation during config resolution (copied from `go-ahead`), a failing baseline, a `DIRTY_AFTER_VERIFY` halt after the baseline, an undeclared sensitive path, and ticket drift before push.
+*   **Single gate.** Ask the user once before any write. The gate shows the Ticket Summary and the Run Envelope (§1). Anything outside the envelope needs a separate yes. The only conditional extra prompts are a multiple-remote disambiguation during config resolution (copied from `go-ahead`), a failing baseline, an undeclared sensitive path, and ticket drift before push.
 *   Give every reviewer the confirmed Ticket Summary, never the raw ticket thread.
 *   Run at most 3 fresh-context, read-only review rounds and at most 2 fix passes:
     *   The main session runs the verification command and passes its output to the reviewer. A failing verification is a `BUILD` blocker on its own (only new failures count when the baseline already failed).
@@ -144,9 +144,9 @@ This design uses project concepts defined elsewhere. It links to them instead of
     Anything not on this list stops the run and asks.
 *   **Sensitive set.** `.git/`, `.github/workflows/`, git hooks, `.env*`, symlinks (mode `120000`), submodules (mode `160000`), `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`. These are `go-ahead`'s hard-blocked paths. `go-ahead`'s second tier, review-gated build and lock manifests, is deliberately left out (see Risks). **Declared sensitive paths** are the entries the summary or plan says the ticket will change. They are listed in the envelope.
 *   **Integrity snapshot.** `go-ahead`'s snapshot of `git config --local --list` and the non-`.sample` hook files under `<git-common-dir>/hooks` (filenames plus byte sizes). It is taken after the branch is created and the baseline has run (§6), as `go-ahead` does, so files the baseline writes are part of the snapshot. It is compared after each pass, after each review round, and before the push. These files never appear in `git diff`.
-*   **Blocker.** A finding that stops the PR from being marked ready. There are four categories: `BUILD` (verification shows a failure not present in the baseline), `TICKET` (an acceptance criterion is not met), `SECURITY`, and `SCOPE` (a change unrelated to the ticket). The reviewer numbers its own blockers `B1…Bn` each round. `BUILD` blockers are not numbered: the main session tracks them from the verification result and passes the current verification status to the next reviewer separately, so they never appear in `## Prior Blockers`. Every other finding is a **Note**. The verdict's `## Risks` and `## Suggestions` items are both Notes.
+*   **Blocker.** A finding that stops the PR from being marked ready. There are four categories: `BUILD` (verification shows a failure not present in the baseline), `TICKET` (an acceptance criterion is not met), `SECURITY`, and `SCOPE` (a change unrelated to the ticket). The reviewer numbers its own blockers `R<r>-B<n>` (for example `R2-B1`), scoped to the round so IDs never repeat across rounds. `BUILD` blockers are not numbered: the main session tracks them from the verification result and passes the current verification status to the next reviewer separately, so they never appear in `## Prior Blockers`. Every other finding is a **Note**. The verdict's `## Risks` and `## Suggestions` items are both Notes.
 *   **Remaining blockers.** After a round: the current `## Blockers`, plus every prior blocker marked `PERSISTS` (keeping its original category, so a persisting `SECURITY` blocker stays `SECURITY`), plus a `BUILD` blocker while verification fails beyond the baseline. The `HOLD` decision, the draft PR's blocker list, and the next fix pass all use this set.
-*   **Review Verdict.** The reviewer's structured reply, using `go-ahead`'s headings: `## Review Status` (`PASS` | `PASS_WITH_RISKS` | `BLOCKERS_FOUND`), `## Blockers`, `## Risks`, `## Suggestions`. From round 2 on it adds `## Prior Blockers`, where each blocker from the previous round is marked `RESOLVED` or `PERSISTS`. Whether a blocker persists is the reviewer's judgment. With a 3-round cap, a wrong judgment costs at most one round.
+*   **Review Verdict.** The reviewer's structured reply, using `go-ahead`'s headings: `## Review Status` (`PASS` | `PASS_WITH_RISKS` | `BLOCKERS_FOUND`), `## Blockers`, `## Risks`, `## Suggestions`. From round 2 on it adds `## Prior Blockers`, where each blocker from the previous round is marked `RESOLVED` or `PERSISTS`. Whether a blocker persists is the reviewer's judgment. A wrong `PERSISTS` ends the loop early as `DRAFT` or `HOLD`, which leaves the decision to the human; it never produces a false `READY`.
 *   **Readiness label.** Exactly one value from the config's `Workflow States` (`needs-info`, `ready:direct`, `ready:lite`, `ready:design`). `needs-info` counts as a readiness label so that it gets its own halt reason. A ticket with none is untriaged; a ticket with two is `STATE_CONFLICT`.
 *   **Review state.** The `in-review` entry of the config's `Excluded Active/Terminal States`. If the config does not list `in-review`, the ticket has no review state and the transition is `SKIPPED (UNSUPPORTED)`. `implement` never creates labels: `setup-flow` creates only `Workflow States`, `Ticket Types`, and `Priority Labels`, so on label trackers the skill checks that the label exists before using it.
 *   **Failure signature.** Defined here. `go-ahead` uses the term without defining it; `implement` fixes it as the set of failing test or check names parsed from the verification output, or the last non-empty error line if no names can be parsed. Two signatures are compared as sets.
@@ -185,12 +185,12 @@ implement <id>
  [Implement pass] -> commit, tree must be clean
      |
  +-> [Verify] run verification (main session); tree still clean
- |   [Sensitive + integrity check] git diff --name-status --raw <base>..HEAD
+ |   [Sensitive + integrity check] git diff --raw --no-abbrev -z <base>..HEAD
  |       undeclared sensitive path -> ask; no -> halt, keep local branch
  |       integrity snapshot changed -> halt, keep local branch
  |   [Review round r] fresh read-only reviewer on <base>..HEAD
- |       HEAD or tree changed during review -> REVIEW_FAILED
- |       malformed / failed -> one fresh retry, then REVIEW_FAILED
+ |       HEAD, tree, or integrity changed during review -> REVIEWER_WRITE -> HOLD
+ |       malformed / tool error -> one fresh retry, then REVIEW_FAILED
  |   any prior blocker PERSISTS ------------------------------> escalate
  |   PASS / PASS_WITH_RISKS and no BUILD blocker ------------> READY
  |   r == 3 with blockers -------------------------------------> escalate
@@ -208,7 +208,8 @@ Merge mode:
 ```text
 implement --merge <PR>
  [Merge preflight] config, git repo, origin, auth (no subagent probe)
- [PR checks] open, not draft, same repo, head branch implement/<id>-*
+ [PR checks] open, not draft, same repo, head branch implement/<id>-*,
+             mergeable (mergeStateStatus / detailed_merge_status)
  [Ticket checks] open; review state, ready:direct, or ready:lite (else STATE_DRIFT)
  [Required checks] pass; pending or failing -> halt; none configured -> shown
  [Merge proposal] head SHA, squash, ticket close, branches to delete -> user yes
@@ -253,10 +254,10 @@ The user can approve, edit the summary or envelope, or cancel. Approving the gat
 After approval the skill creates the branch with `git switch -c implement/<id>-<slug> --no-track <base_sha>` and runs the baseline:
 
 *   `BASELINE_PASS`: continue.
-*   `BASELINE_FAIL`: ask whether to continue or cancel. This is a conditional prompt, the same one `go-ahead` uses. If the user continues, only failures not in the baseline signature count as `BUILD` blockers.
+*   `BASELINE_FAIL`: ask whether to continue or cancel. This is a conditional prompt, the same one `go-ahead` uses. On cancel, the branch has no commits, so the skill switches back to the starting branch and deletes it; a re-run then passes halt 2. If the user continues, only failures not in the baseline signature count as `BUILD` blockers.
 *   `UNVERIFIED` (no command): continue. The PR body carries `UNVERIFIED`, and the review still runs.
 
-The tree must be clean after the baseline. If verification leaves files that are not ignored, the run halts with `DIRTY_AFTER_VERIFY` and asks the user to ignore or clean them. Then the skill takes the integrity snapshot.
+The tree must be clean after the baseline. If verification leaves files that are not ignored, the run halts with `DIRTY_AFTER_VERIFY`. The halt ends the run: it lists the files and prints the cleanup command for the empty branch (`git switch <start-branch>` then `git branch -D implement/<id>-<slug>`), since the dirty tree may block an automatic switch. The user ignores or cleans the files and re-runs. Otherwise the skill takes the integrity snapshot.
 
 ### 7. Implement Pass, Commits, and Checks
 
@@ -266,8 +267,8 @@ The main session implements the ticket from the confirmed summary. No coding pra
 
 After each pass:
 
-*   Run the verification command and keep its output for the reviewer. Then check `git status --porcelain` again: if verification left files that are not ignored, halt with `DIRTY_AFTER_VERIFY`, so build artifacts never reach the next commit.
-*   List changed paths and modes with `git diff --name-status --raw <base_sha>..HEAD`, to catch new symlinks and submodules.
+*   Run the verification command and keep its output for the reviewer. Then check `git status --porcelain` again: if verification left files that are not ignored, halt with `DIRTY_AFTER_VERIFY` (the run ends and the committed branch is kept), so build artifacts never reach the next commit.
+*   List changed paths and modes with `git diff --raw --no-abbrev -z <base_sha>..HEAD` and read the new-mode field, to catch new symlinks (`120000`) and submodules (`160000`). `--name-status` must not be added: it overrides `--raw` and drops the modes.
 *   If a changed path is in the sensitive set but was not declared, ask for a yes to that path. If the user says no, the run halts. Nothing is pushed, the local branch is kept, and the receipt says how to continue by hand.
 *   Compare the integrity snapshot. On any change, halt without pushing and tell the user to inspect `.git/config` and `.git/hooks`.
 
@@ -278,23 +279,23 @@ After each pass:
     *   the confirmed Ticket Summary;
     *   the resolved Passive Rules file;
     *   the verification command and its output tail;
-    *   from round 2 on, the previous round's reviewer blockers `B1…Bn` with their one-line descriptions (no `BUILD` entries).
+    *   from round 2 on, the reviewer blockers still open from earlier rounds (`R<r>-B<n>`) with their one-line descriptions (no `BUILD` entries).
 
     It never sees the raw ticket.
-*   **Read-only check.** The main session records HEAD and `git status --porcelain` before each round and compares them, plus the integrity snapshot, after. Any change makes the round `REVIEW_FAILED`. Remote writes by a misled reviewer (for example through a shell tool) cannot be detected locally; see Risks. This enforces read-only behavior on hosts where it is only a prompt instruction.
+*   **Read-only check.** The main session records HEAD and `git status --porcelain` before each round and compares them, plus the integrity snapshot, after. Any change ends the loop at once with reason `REVIEWER_WRITE` and outcome `HOLD`: no retry (a second reviewer would see a tree the first one changed), no push, the local branch kept, and the user told to inspect HEAD, the tree, `.git/config`, and `.git/hooks`. Remote writes by a misled reviewer (for example through a shell tool) cannot be detected locally; see Risks. This enforces read-only behavior on hosts where it is only a prompt instruction.
 *   **Rubric.** `BUILD` blockers come from the verification result, not from the reviewer. They are not marked `PERSISTS`; they block while verification fails, and the round cap bounds them. The reviewer reports `TICKET`, `SECURITY`, and `SCOPE` blockers anywhere in the diff.
 *   **Stop rules**, checked in this order after each round:
-    1.  The verdict is malformed, the reviewer failed, or the read-only check failed: retry once with a fresh reviewer. If that also fails, the loop ends with reason `REVIEW_FAILED`. A failed review never counts as a pass. A verdict is malformed if it is missing a heading, if `PASS` or `PASS_WITH_RISKS` comes with any `## Blockers` entry or any `PERSISTS` line, or if `BLOCKERS_FOUND` comes with an empty `## Blockers` and no `PERSISTS` line. A reviewer need not repeat a persisting blocker under `## Blockers`.
+    1.  The read-only check failed: end with `REVIEWER_WRITE` (above). The verdict is malformed or the reviewer tool failed: retry once with a fresh reviewer. If that also fails, the loop ends with reason `REVIEW_FAILED`. A failed review never counts as a pass. A verdict is malformed if it is missing a heading, if `## Prior Blockers` (round 2 on) does not mark every prior blocker it was given exactly once, if `PASS` or `PASS_WITH_RISKS` comes with any `## Blockers` entry or any `PERSISTS` line, or if `BLOCKERS_FOUND` comes with an empty `## Blockers` and no `PERSISTS` line. A reviewer need not repeat a persisting blocker under `## Blockers`.
     2.  Any prior blocker marked `PERSISTS`: escalate with reason `PERSISTS`.
     3.  `PASS` or `PASS_WITH_RISKS`, with no `BUILD` blocker: the outcome is `READY`.
     4.  Round 3 finished with blockers remaining: escalate with reason `ROUND_CAP`.
     5.  Otherwise: the main session runs a fix pass on the remaining blockers only (including a current `BUILD` failure), commits, and the next round starts.
-*   **Escalation outcome.** If the remaining blockers (§1) include `SECURITY`, or the reason is `REVIEW_FAILED`, the outcome is `HOLD`. Otherwise it is `DRAFT`. Escalation needs no extra prompt: the user sees the result in the receipt.
+*   **Escalation outcome.** If the remaining blockers (§1) include `SECURITY`, or the reason is `REVIEW_FAILED` or `REVIEWER_WRITE`, the outcome is `HOLD`. Otherwise it is `DRAFT`. Escalation needs no extra prompt: the user sees the result in the receipt.
 *   **Caps.** At most 3 review rounds and at most 2 fix passes between them. The initial implement pass is not counted. With one retry per round, at most 6 reviewer contexts run.
 
 ### 9. Push, PR, and Ticket Transition
 
-*   **State re-check.** Before pushing `READY` or `DRAFT`, re-read the ticket. Push-time drift means the ticket was closed elsewhere or its readiness label was removed. On drift, report `STATE_DRIFT` and ask whether to push without the `Closing Rule` or stop. On trackers whose `Closing Rule` is the tracker key in the branch or PR title, the key cannot be dropped from the existing branch, so the choices are "push as is" or stop.
+*   **State re-check.** Before pushing `READY` or `DRAFT`, re-read the ticket. Push-time drift means the ticket was closed elsewhere or its readiness label was removed. On drift, report `STATE_DRIFT` and ask whether to push without the `Closing Rule` or stop. On trackers whose `Closing Rule` is the tracker key in the branch or PR title, the key cannot be dropped from the existing branch, so the choices are "push as is" or stop. If the user pushes past drift, the ticket transition is recorded as `SKIPPED (STATE_DRIFT)`.
 *   **Integrity re-check.** Compare the integrity snapshot once more. A change halts with no push and keeps the local branch.
 *   **Push.** Only if HEAD equals the reviewed SHA: `git push -u origin implement/<id>-<slug>`, never forced. If the push is rejected (for example, a branch of that name appeared during the run), halt with `ERROR` and keep the local branch. `HOLD` never pushes and records `SKIPPED (UNSAFE_TO_PUSH)`.
 *   **PR.** Title: `<sanitized ticket title, at most 72 characters> (#<id>)` on GitHub and GitLab, or `<KEY>: <sanitized ticket title>` on custom trackers. The body is passed by file or JSON payload, never inline. Its fixed sections are:
@@ -322,8 +323,8 @@ After each pass:
 *   **Proposal.** Show the head SHA, the merge method (squash), the ticket close action, and the branches to delete. Wait for an explicit yes.
 *   **Apply.**
     *   Squash-merge the PR, pinned to the head SHA shown in the proposal. If the head moved, the merge fails and nothing else runs.
-    *   Re-read the ticket. If it is still open (always the case on custom trackers), post a comment that links the PR and carries the provenance footer, then close it. If the tracker cannot close tickets, record `SKIPPED (UNSUPPORTED)` and print the manual step.
-    *   Delete the remote branch.
+    *   Check whether the merge closes the ticket: on GitHub, read the PR's `closingIssuesReferences`; if it lists the ticket, the host closes it asynchronously, so re-read once after a short wait and do nothing more. Otherwise re-read the ticket. If it is still open (always the case on custom trackers), post a comment that links the PR and carries the provenance footer, then close it. If the tracker cannot close tickets, record `SKIPPED (UNSUPPORTED)` and print the manual step.
+    *   Delete the remote branch. If the host already deleted it (for example GitHub's automatic head-branch deletion), record it as already deleted, not `ERROR`.
     *   Delete the local branch only if its tip equals the merged head SHA. If it is checked out and the tree is clean, switch to the default branch first. Otherwise skip it and print the delete command.
     *   Print the receipt.
 *   **Never** pass any admin-override or bypass flag to the merge command.
@@ -434,7 +435,7 @@ The `go-ahead` design rejected two things that `implement` adopts in bounded for
 | Prompt injection in the main session | A ticket body or opted-in comment carries instructions. The main session reads it and then writes code. | Non-maintainer comments are excluded by default; the user confirms the summary; the envelope bounds actions; undeclared sensitive paths and integrity changes stop the run; one push of reviewed code; an independent reviewer that never sees the raw ticket. | Injected text can still steer code inside the envelope. The reviewer and the human PR review are the last defenses. |
 | Narrower sensitive set than `go-ahead` | A ticket edits `package.json`, a lockfile, or a `Makefile`, whose scripts the verification command then runs. | Manifest changes are in the diff the reviewer sees and the human reviews. Hooks and git config are covered by the integrity snapshot. | A malicious manifest edit can run locally during verification before review. Accepted: declaring manifests would add a prompt to most tickets. |
 | Unpushed local work after a halt or crash | `HOLD`, a declined sensitive path, a failed integrity check, `CIRCUIT_OPEN`, or a session crash. | Every pass is committed on the local branch. The receipt prints the branch and the manual next step. | No `--resume` in v1. The user continues by hand. |
-| Reviewer failure or misjudgment | The subagent errors, returns a malformed verdict, writes to the branch, or marks `PERSISTS` wrongly. | One fresh retry; `REVIEW_FAILED` never counts as a pass and never pushes; HEAD, tree, and integrity snapshot checked after each round; the 3-round cap bounds a wrong `PERSISTS` to one round. | A reviewer can miss a real problem. Remote writes by a misled reviewer with a shell tool cannot be detected locally. The human PR review remains required before `--merge`. |
+| Reviewer failure or misjudgment | The subagent errors, returns a malformed verdict, writes to the branch, or marks `PERSISTS` wrongly. | One fresh retry; `REVIEW_FAILED` never counts as a pass and never pushes; HEAD, tree, and integrity snapshot checked after each round; a wrong `PERSISTS` ends the run as `DRAFT` or `HOLD` for the human to judge. | A reviewer can miss a real problem. Remote writes by a misled reviewer with a shell tool cannot be detected locally. The human PR review remains required before `--merge`. |
 | Partial remote writes | HTTP `401`/`403`/`429` or expired auth after the push. | `CIRCUIT_OPEN` stops further writes, and the receipt lists each operation's outcome. | The branch can be pushed without a PR. The receipt gives the manual PR command. |
 | Concurrent runs on one ticket | Two sessions start `implement` on the same ticket. | Halt 2 refuses an existing local or remote `implement/<id>-*` branch; the push is never forced. | Two sessions started at the same moment can both pass halt 2. The second push fails with `ERROR`. |
 | Copied contract text drifts | `go-ahead` changes its trust or config text and the copy in `implement` is not updated. | The validator checks required markers in every skill. | Wording can diverge. A validator that compares canonical text blocks is deferred to Future Improvements. |
@@ -505,7 +506,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
         *   Config resolution text copied from `go-ahead` (`.agents/work-tracking.md`, `.claude/work-tracking.md`, `CONFIG_CONFLICT` continuing with `.agents/`, inferred remote, Passive Rules file selection), plus `triage`'s inferred `Lite Planner` / `Full Planner` defaults for `Config: inferred`. Do not copy `go-ahead`'s "no `origin`" fallback.
         *   Header line: `implement | Config: <...> | Branch: <...> | Mode: <ticket|merge>`.
         *   Git-state halts: no git and no `origin` in both modes; unborn HEAD, detached HEAD, and dirty tree in ticket mode only. Then `git fetch origin` and base SHA resolution.
-        *   The integrity snapshot text copied from `go-ahead` (ticket mode only).
+        *   The integrity snapshot text copied from `go-ahead` (ticket mode only), stating that it is taken after branch creation, the baseline, and the clean-tree check (§6), not at preflight.
         *   Routing: `--merge <PR>` goes to `./references/push-and-merge.md` with no subagent probe. Otherwise run the subagent probe, then go to `./references/intake-and-gate.md`.
     *   **§2 Safety Contract.**
         *   `<untrusted_ticket_data>` framing and the maintainer allowlists, copied from `go-ahead`.
@@ -535,7 +536,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 *   **Proposed Changes:**
     *   The implement-pass instruction: work from the confirmed summary only.
     *   The commit invariant: every pass ends with a local commit of all changes (message style not prescribed), then `git status --porcelain` must be empty.
-    *   After each pass: run the verification command and keep the last 40 lines of its output plus its failure signature; repeat the clean-tree check (`DIRTY_AFTER_VERIFY`); run `git diff --name-status --raw <base_sha>..HEAD` for the sensitive-path and mode check; compare the integrity snapshot. Undeclared sensitive paths pause the run for user confirmation; integrity changes halt.
+    *   After each pass: run the verification command and keep the last 40 lines of its output plus its failure signature; repeat the clean-tree check (`DIRTY_AFTER_VERIFY`); run `git diff --raw --no-abbrev -z <base_sha>..HEAD` and read each entry's new mode for the sensitive-path and mode check; compare the integrity snapshot. Undeclared sensitive paths pause the run for user confirmation; integrity changes halt.
     *   `BUILD` rule: with `BASELINE_PASS`, any failure is a `BUILD` blocker; with `BASELINE_FAIL`, only failures not in the baseline signature are.
     *   The reviewer prompt template. It must contain these clauses, in this order:
         1.  Role: an independent, read-only reviewer of one ticket's diff. Do not edit files, run git write commands, or call tracker or PR tools.
@@ -545,10 +546,10 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
         5.  Category definitions: `TICKET` (an `ACn` is not met), `SECURITY` (a vulnerability the diff introduces or exposes), `SCOPE` (a change unrelated to the summary). Everything else goes to `## Risks` or `## Suggestions`. Any security concern, however minor, is a `SECURITY` blocker and never a Risk or Suggestion, because Notes go into the PR body.
         6.  The exact output skeleton (next bullet).
     *   The reviewer subagent type for each host: `Explore` on Claude Code, `research` on Antigravity, a general subagent with the read-only prompt elsewhere.
-    *   The verdict format: `## Review Status`, `## Blockers` (each line `- B<n> [<CATEGORY>] <path|-> <ACn|-> — <one line>`), `## Risks`, `## Suggestions`, and from round 2 on `## Prior Blockers` (each line `- B<n>: RESOLVED|PERSISTS`).
+    *   The verdict format: `## Review Status`, `## Blockers` (each line `- R<r>-B<n> [<CATEGORY>] <path|-> <ACn|-> — <one line>`), `## Risks`, `## Suggestions`, and from round 2 on `## Prior Blockers` (each line `- R<r>-B<n>: RESOLVED|PERSISTS`).
     *   The read-only check (HEAD, `git status --porcelain`, and the integrity snapshot before and after each round).
-    *   The 5 stop rules in order, the single reviewer retry, `REVIEW_FAILED`, and the caps: at most 3 reviews and 2 fix passes.
-    *   The loop result passed to push: `outcome` (`READY`, `DRAFT`, or `HOLD`), the remaining blockers, the Notes (the verdict's `## Risks` and `## Suggestions` items), the verification status, the reviewed SHA, and the escalation reason (`PERSISTS`, `ROUND_CAP`, or `REVIEW_FAILED`).
+    *   The 5 stop rules in order, the single reviewer retry (tool errors and malformed verdicts only), `REVIEW_FAILED`, `REVIEWER_WRITE`, and the caps: at most 3 reviews and 2 fix passes.
+    *   The loop result passed to push: `outcome` (`READY`, `DRAFT`, or `HOLD`), the remaining blockers, the Notes (the verdict's `## Risks` and `## Suggestions` items), the verification status, the reviewed SHA, and the escalation reason (`PERSISTS`, `ROUND_CAP`, `REVIEW_FAILED`, or `REVIEWER_WRITE`).
 
 #### 4. `skills/implement/references/push-and-merge.md` (Create)
 
@@ -569,8 +570,8 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
         *   Required checks: GitHub `gh pr checks <n> --required --json name,state,bucket`, decided from the JSON, not the exit code: any `fail` or `cancel` bucket halts, any `pending` bucket halts, all `pass` or `skipping` passes; an empty list or a "no required checks reported" error is shown in the proposal as "no required checks"; GitLab `head_pipeline.status` must be `success`, and `detailed_merge_status` must be `mergeable`; a null `head_pipeline` is shown in the proposal as "no required checks", like GitHub's empty list.
         *   The merge proposal (head SHA, squash, ticket close, branches).
         *   Merge: GitHub `gh pr merge <n> --squash --match-head-commit <sha>` (no `--delete-branch`, never `--admin`); GitLab `glab api --method PUT projects/:id/merge_requests/<iid>/merge --input <json-file>` with `squash: true` and `sha: <sha>`.
-        *   Ticket close: comment with the footer (`gh issue comment <id> --body-file <file>`, or the GitLab notes API with a JSON payload), then close (`gh issue close <id>`, or `state_event: close`). If the ticket is already closed, do nothing.
-        *   Branch cleanup: `git push origin --delete <branch>`; then the local delete rule from Technical Plan §10 (`git switch <default>` only on a clean tree, `git branch -D <branch>` only when its tip equals the merged head SHA).
+        *   Ticket close: comment with the footer (`gh issue comment <id> --body-file <file>`, or the GitLab notes API with a JSON payload), then close (`gh issue close <id>`, or `state_event: close`). If the ticket is already closed, or GitHub's `gh pr view <n> --json closingIssuesReferences` lists it, do nothing.
+        *   Branch cleanup: `git push origin --delete <branch>` (a "remote ref does not exist" error counts as already deleted); then the local delete rule from Technical Plan §10 (`git switch <default>` only on a clean tree, `git branch -D <branch>` only when its tip equals the merged head SHA).
         *   No supported CLI: halt with `MERGE_UNSUPPORTED`.
     *   **`CIRCUIT_OPEN` and the receipt:** the receipt table with columns `target_id`, `operation`, `outcome`, `URL/path`, `error/resume detail`, and outcome tokens `APPLIED`, `SKIPPED (STATE_DRIFT)`, `SKIPPED (CIRCUIT_OPEN)`, `SKIPPED (UNSAFE_TO_PUSH)`, `SKIPPED (UNSUPPORTED)`, `SKIPPED (MANUAL)`, and `ERROR`.
 
