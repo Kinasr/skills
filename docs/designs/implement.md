@@ -119,7 +119,7 @@ This design uses project concepts defined elsewhere. It links to them instead of
 *   **Given:** A ready, same-repo PR opened by `implement` that the user has reviewed.
 *   **When:** The user runs `implement --merge <PR>` and confirms the merge proposal, which shows the head commit.
 *   **Then:**
-    *   The skill checks that the ticket is still open and in `in-review`, and that required checks have passed.
+    *   The skill checks that the ticket is still open and carries the review state or a readiness label, and that required checks have passed. A PR the user finished by hand after a `DRAFT` or `HOLD` run qualifies once it is marked ready.
     *   It squash-merges the PR, pinned to the head commit shown in the proposal.
     *   It closes the ticket if the `Closing Rule` did not (always on custom trackers).
     *   It deletes the remote branch and the local branch, and prints a receipt.
@@ -139,14 +139,15 @@ This design uses project concepts defined elsewhere. It links to them instead of
     *   at most 2 local fix passes;
     *   one push of the reviewed commit to that branch;
     *   one PR to `<default-branch>`, ready or draft depending on the result;
-    *   on a ready result only, one ticket transition: remove the readiness label and add `in-review`.
+    *   on a ready result only, one ticket transition: remove the readiness label and add the review state.
 
     Anything not on this list stops the run and asks.
 *   **Sensitive set.** `.git/`, `.github/workflows/`, git hooks, `.env*`, symlinks (mode `120000`), submodules (mode `160000`), `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`. These are `go-ahead`'s hard-blocked paths. `go-ahead`'s second tier, review-gated build and lock manifests, is deliberately left out (see Risks). **Declared sensitive paths** are the entries the summary or plan says the ticket will change. They are listed in the envelope.
 *   **Integrity snapshot.** `go-ahead`'s snapshot of `git config --local --list` and the non-`.sample` hook files under `<git-common-dir>/hooks`. It is taken at preflight and compared after each pass and before the push. These files never appear in `git diff`.
 *   **Blocker.** A finding that stops the PR from being marked ready. There are four categories: `BUILD` (verification shows a failure not present in the baseline), `TICKET` (an acceptance criterion is not met), `SECURITY`, and `SCOPE` (a change unrelated to the ticket). Each round's blockers are numbered `B1…Bn`. Every other finding is a **Note**. The verdict's `## Risks` and `## Suggestions` items are both Notes.
 *   **Review Verdict.** The reviewer's structured reply, using `go-ahead`'s headings: `## Review Status` (`PASS` | `PASS_WITH_RISKS` | `BLOCKERS_FOUND`), `## Blockers`, `## Risks`, `## Suggestions`. From round 2 on it adds `## Prior Blockers`, where each blocker from the previous round is marked `RESOLVED` or `PERSISTS`. Whether a blocker persists is the reviewer's judgment. With a 3-round cap, a wrong judgment costs at most one round.
-*   **Failure signature.** `go-ahead`'s term: the set of failing test or check names parsed from the verification output, or the last non-empty error line if no names can be parsed. Two signatures are compared as sets.
+*   **Review state.** The `in-review` entry of the config's `Excluded Active/Terminal States`. If the config does not list `in-review`, the ticket has no review state and the transition is `SKIPPED (UNSUPPORTED)`. `implement` never creates labels: `setup-flow` creates only `Workflow States`, `Ticket Types`, and `Priority Labels`, so on label trackers the skill checks that the label exists before using it.
+*   **Failure signature.** Defined here. `go-ahead` uses the term without defining it; `implement` fixes it as the set of failing test or check names parsed from the verification output, or the last non-empty error line if no names can be parsed. Two signatures are compared as sets.
 *   **Baseline.** The verification command run once on the new branch before any edit. The tree is identical to the base at that point. It records `BASELINE_PASS`, `BASELINE_FAIL` with its failure signature, or `UNVERIFIED`.
 *   **Reviewed SHA.** The HEAD commit a review round examined. The push is allowed only when HEAD equals the last reviewed SHA.
 
@@ -204,7 +205,7 @@ Merge mode:
 implement --merge <PR>
  [Merge preflight] config, git repo, origin, auth (no subagent probe)
  [PR checks] open, not draft, same repo, head branch implement/<id>-*
- [Ticket checks] open and in in-review (else STATE_DRIFT)
+ [Ticket checks] open, in review state or ready:* (else STATE_DRIFT)
  [Required checks] pass; pending or failing -> halt; none configured -> shown
  [Merge proposal] head SHA, squash, ticket close, branches to delete -> user yes
  [Apply] squash merge pinned to head SHA, close ticket if open,
@@ -298,7 +299,7 @@ After each pass:
     *   a hidden provenance footer whose SHA is the reviewed SHA.
 
     A run that ended `READY` with a failing baseline and no new failures opens a ready PR. The status line makes the inherited failure visible.
-*   **Ticket transition.** On `READY` only: remove the readiness label and add `in-review`. On custom trackers this means setting the ticket's state field. If the tooling cannot do it, record `SKIPPED (UNSUPPORTED)` and print the manual step. `DRAFT` and `HOLD` leave the ticket unchanged.
+*   **Ticket transition.** On `READY` only: remove the readiness label and add the review state. On label trackers, first check that the review-state label exists. If the config has no review state, the label is missing, or the tooling cannot change it, record `SKIPPED (UNSUPPORTED)` and print the manual step (for a missing label, the `gh label create` or `glab label create` command first). On custom trackers this means setting the ticket's state field. `DRAFT` and `HOLD` leave the ticket unchanged; `--merge` still accepts them later (§10).
 *   **Hosts without a PR CLI.** If the git host has no supported CLI, push, then record `SKIPPED (MANUAL)` for the PR and print the prepared title and body.
 *   **`CIRCUIT_OPEN`.** On HTTP `401`, `403`, `429`, or expired auth, stop all remote writes and mark the rest `SKIPPED (CIRCUIT_OPEN)`.
 *   **Receipt.** End with `go-ahead`'s execution receipt table (`target_id`, `operation`, `outcome`, `URL/path`, `error/resume detail`).
@@ -308,7 +309,7 @@ After each pass:
 *   **Preflight.** Config, git repo, `origin`, and auth. There is no subagent probe and no clean-tree requirement.
 *   **Input.** A PR number or URL in the configured repo. The PR must be open, not a draft, and from the same repository (not a fork). Its head branch must match `implement/<id>-*`. The ticket ID is parsed with the configured ID format, anchored right after `implement/`, so keys like `PROJ-42` parse unambiguously. Otherwise, halt and say why.
 *   **Checks**, each shown in the merge proposal:
-    *   Merge-time drift: the ticket is closed, or it is no longer in `in-review`. Either one halts with `STATE_DRIFT`.
+    *   Merge-time drift: the ticket is closed, or it carries neither the review state nor a `ready:direct` / `ready:lite` label. Either one halts with `STATE_DRIFT`. A readiness label is accepted so that a `DRAFT` or `HOLD` run the user finished and pushed by hand can still be merged here; the proposal shows which label the ticket holds.
     *   Required checks: pending or failing checks halt. If the repo has no required checks, the proposal says so and the user decides at the yes.
     *   The PR is mergeable: no conflicts and no failing branch protection.
 *   **Proposal.** Show the head SHA, the merge method (squash), the ticket close action, and the branches to delete. Wait for an explicit yes.
@@ -470,7 +471,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 
 **Authoring constraints for every new skill file:**
 *   Write intra-skill links as `./references/<file>.md`, including links between reference files. `FORBIDDEN_PATH_REGEX` rejects a bare `references/` after whitespace, a backtick, a quote, or `(`.
-*   Avoid phrasing that `PRESCRIPTIVE_CODING_REGEX` rejects, such as "format the pull request body". Describe the PR body as "the PR body sections".
+*   Avoid phrasing that `PRESCRIPTIVE_CODING_REGEX` rejects. Its exact banned phrases are "write unit test first" (and "write failing unit tests first"), "red-green-refactor", "run tdd", "enforce commit style", and "format pull request body". Describe the PR body as "the PR body sections".
 
 ### Phase 1: Create the `implement` Skill
 
@@ -550,11 +551,11 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
         *   GitHub: `gh pr create --base <default> --head <branch> --title <title> --body-file <file>`, adding `--draft` for `DRAFT`.
         *   GitLab: `glab api --method POST projects/:id/merge_requests --input <json-file>` with `source_branch`, `target_branch`, `title` (prefixed `Draft: ` for `DRAFT`), and `description`. `glab mr create` takes the description inline, which breaks the safe I/O rule.
         *   No supported CLI: `SKIPPED (MANUAL)` with the prepared title and body.
-    *   **Ticket transition on `READY`:** GitHub `gh issue edit <id> --add-label in-review --remove-label <readiness-label>`; GitLab `glab api --method PUT projects/:id/issues/<iid>` with `add_labels` and `remove_labels`; custom trackers set the state through the configured tooling, or `SKIPPED (UNSUPPORTED)`.
+    *   **Ticket transition on `READY`:** GitHub `gh issue edit <id> --add-label <review-state> --remove-label <readiness-label>`; GitLab `glab api --method PUT projects/:id/issues/<iid>` with `add_labels` and `remove_labels`; custom trackers set the state through the configured tooling, or `SKIPPED (UNSUPPORTED)`. Label existence check first: GitHub `gh label list --search <review-state> --json name` (exact name match); GitLab `glab api projects/:id/labels/<review-state>`. Missing label: `SKIPPED (UNSUPPORTED)` with the create command and the edit command as manual steps.
     *   **Merge mode:**
         *   PR checks: GitHub `gh pr view <n> --json state,isDraft,isCrossRepository,headRefName,headRefOid,mergeable`; GitLab `glab api projects/:id/merge_requests/<iid>` (`state`, `draft`, `source_project_id` equal to `target_project_id`, `source_branch`, `sha`, `detailed_merge_status`).
         *   Ticket ID parse with the configured ID format, anchored after `implement/`.
-        *   Merge-time drift: ticket closed, or not in `in-review`.
+        *   Merge-time drift: ticket closed, or holding neither the review state nor `ready:direct` / `ready:lite`.
         *   Required checks: GitHub `gh pr checks <n> --required` (exit 0 is pass; pending or failing halts; "no required checks" is shown in the proposal); GitLab `head_pipeline.status` must be `success`, and `detailed_merge_status` must be `mergeable`.
         *   The merge proposal (head SHA, squash, ticket close, branches).
         *   Merge: GitHub `gh pr merge <n> --squash --match-head-commit <sha>` (no `--delete-branch`, never `--admin`); GitLab `glab api --method PUT projects/:id/merge_requests/<iid>/merge --input <json-file>` with `squash: true` and `sha: <sha>`.
@@ -600,7 +601,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
     *   Line 39 (Antigravity for IDEs notes): append "`implement` halts before reading repository source."
     *   Line 62 (Antigravity install note): change "and `go-ahead` halts with a top-1 `ready:direct` fallback notice)" to "`go-ahead` halts with a top-1 `ready:direct` fallback notice, and `implement` halts before reading repository source)".
     *   Lines 80 and 83: "Install all 6 skills" becomes "Install all 7 skills". Line 131: "Read strictly on demand by the 6 skills" becomes "the 7 skills".
-    *   Lines 37–43 (verification history and release notes v0.1.0–v0.4.0) stay unchanged, including their skill counts.
+    *   Lines 37–38 and 40–43 (verification history and release notes v0.1.0–v0.4.0) stay unchanged, including their skill counts.
 
 #### 8. `docs/designs/kinasr-skills.md` (Modify)
 
@@ -664,5 +665,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
     | CUJ 5b | `--merge` on the draft PR from CUJ 3a | Refused, no writes |
     | CUJ 5c | `--merge` with a failing or pending required check | Halt, no merge |
     | CUJ 5d | `--merge` after the ticket was closed elsewhere | `STATE_DRIFT` halt |
+    | CUJ 5e | `--merge` on the CUJ 3a PR after the user fixed it and marked it ready (ticket still `ready:direct`) | Merge proposal shows `ready:direct`, merge proceeds |
+    | Extra 3 | `READY` run on a repo without an `in-review` label | PR opened, transition `SKIPPED (UNSUPPORTED)` with create and edit commands |
 
 *   **Not covered by smoke checks:** `REVIEW_FAILED` and `CIRCUIT_OPEN` are hard to trigger on demand. They are covered by reading the reference text against Technical Plan §8 and §9 during PR review.
