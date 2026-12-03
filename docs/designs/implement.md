@@ -529,7 +529,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
     *   `ready:lite` planning: plan mode or an inline plan, an expected-files list, and the multi-PR stop pointing to `to-tickets`.
     *   Verification-command discovery, checked in this order, first match wins: a verification command named in the Passive Rules file; `package.json` with a `test` script (`npm test`); `Makefile` with a `test` target (`make test`); `pyproject.toml` (`pytest`); `Cargo.toml` (`cargo test`); `go.mod` (`go test ./...`). No match means `UNVERIFIED`.
     *   The gate layout (summary, plan, every Run Envelope item) and its three answers: approve, edit, or cancel.
-    *   Branch creation: `git switch -c implement/<id>-<slug> --no-track <base_sha>`, then the baseline, the clean-tree check, and the integrity snapshot. The slug comes from the sanitized ticket title: lowercased, only `[a-z0-9-]`, at most 40 characters, with leading and trailing hyphens trimmed. An empty result becomes `ticket`.
+    *   Branch creation: `git switch -c implement/<id>-<slug> --no-track <base_sha>`, then the baseline, the clean-tree check, and the integrity snapshot. The slug comes from the sanitized ticket title: lowercased, only `[a-z0-9-]`, at most 40 characters, with leading and trailing hyphens trimmed, computed by a shell pipeline rather than by the model counting. An empty result becomes `ticket`. Merge mode accepts any slug length (smoke checks showed models miscount).
     *   The baseline run: `BASELINE_PASS`, `BASELINE_FAIL` with its failure signature (ask continue or cancel), or `UNVERIFIED`. Then the clean-tree check (`DIRTY_AFTER_VERIFY`).
 
 #### 3. `skills/implement/references/review-loop.md` (Create)
