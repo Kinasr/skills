@@ -8,7 +8,7 @@
 
 ## Overview
 
-`Kinasr/skills` is a public, MIT-licensed plugin toolkit (`kinasr-skills`) targeting AI coding agents across Antigravity and Claude Code on macOS, Windows, and Linux. It ships five user-invoked skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`) that coordinate repository tracking setup, ticket triage, single-repo dependency graph checks, post-plan slicing, and git-grounded session handoff snapshots around external planners—defaulting to [EGM (Elephant-Goldfish Model)](https://github.com/google/elephant-goldfish-model) for full design (`ready:design`) and the host's built-in plan mode for light design (`ready:lite`)—without controlling code implementation.
+`Kinasr/skills` is a public, MIT-licensed plugin toolkit (`kinasr-skills`) targeting AI coding agents across Antigravity and Claude Code on macOS, Windows, and Linux. It ships five user-invoked skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`) that coordinate repository tracking setup, ticket triage, single-repo dependency graph checks, post-plan slicing, and git-grounded session handoff snapshots around external planners—defaulting to [EGM (Elephant-Goldfish Model)](https://github.com/google/elephant-goldfish-model) for full design (`ready:design`) and EGM Lite for light design (`ready:lite`)—without controlling code implementation.
 
 Each onboarded repository keeps a standalone compact `## Work Tracking` passive block (`Closing Rule`, `Pre-Implementation Check`, optional config pointer) in root `./AGENTS.md` while storing skill-only tracker configuration in on-demand `.agents/work-tracking.md`. Otherwise unconfigured GitHub/GitLab repositories infer tracker defaults via `git remote -v` and `gh`/`glab`, and every mutating skill enforces `Propose -> Approve -> Apply`.
 
@@ -319,7 +319,6 @@ None. (CI runtime, standalone `./AGENTS.md` + on-demand `.agents/work-tracking.m
 * **Additional Harness Packaging ([#2](https://github.com/Kinasr/skills/issues/2)):** Add Codex CLI, Cursor, and generic `npx skills add` manifests, `openai.yaml` sidecars, fresh-turn isolation flags, and post-release multi-harness runtime verification.
 * **Strict YAML & Skill Size Linting ([#3](https://github.com/Kinasr/skills/issues/3)):** Add full or strict-subset YAML frontmatter parsing and optional `SKILL.md` line/size budgeting to `scripts/validate-repo.mjs`.
 * **Automated Scenario Fixtures:** Add optional `test_scenarios.yaml` behavioral prompts for end-to-end skill regression checks across harnesses.
-* **First-Class EGM Lite Binding:** Add verified default `.agents/work-tracking.md` configuration examples for `/egm-lite`.
 * **Optional Bundle Splitting:** Split unrelated future personal utilities into a separate plugin manifest if their scope diverges from work orchestration.
 
 ---

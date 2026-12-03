@@ -26,7 +26,7 @@ Schema: 1
 - **Ticket Types:** bug, feature, enhancement, chore, docs, epic
 - **Priority Labels:** <none | priority:p0, priority:p1, priority:p2>
 - **Passive WIP Signal:** <open linked PRs | custom signal>
-- **Lite Planner:** <Host built-in plan mode>
+- **Lite Planner:** <EGM Lite workflow>
 - **Full Planner:** <EGM design workflow>
 - **Specs Path:** docs/designs/
 - **Linking Rule:** Blocked by <ID>, Parent: <ID>, Related to <ID>, Supersedes <ID>

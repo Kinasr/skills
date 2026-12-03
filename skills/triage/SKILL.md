@@ -31,7 +31,7 @@ Evaluate a single ticket or a small batch (`<= 10`) to assign mutually exclusive
      - `Workflow States`: `needs-info, ready:direct, ready:lite, ready:design`.
      - `Excluded Active/Terminal States`: `in-progress, in-review, done, closed`.
      - `Ticket Types`: `bug, feature, enhancement, chore, docs, epic`; `Priority Labels`: `none`; `Passive WIP Signal`: `open linked PRs`.
-     - `Lite Planner`: `host built-in plan mode`; `Full Planner`: `Elephant-Goldfish Model (EGM) design workflow`; `Specs Path`: `docs/designs/`.
+     - `Lite Planner`: `Elephant-Goldfish Model (EGM) Lite workflow`; `Full Planner`: `Elephant-Goldfish Model (EGM) design workflow`; `Specs Path`: `docs/designs/`.
      - `Linking Rule`: `Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`.
 3. **Unconfigured Halt:**
    - If no config file resolves and no authenticated `gh`/`glab` remote resolves, print:
