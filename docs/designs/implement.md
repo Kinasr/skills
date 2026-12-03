@@ -1,7 +1,7 @@
 # implement: Single-Ticket Implement, Review, and Merge Skill
 
 *   **Author:** kinasr
-*   **Status:** Proposed (revised after EGM review, 2026-12-02)
+*   **Status:** Accepted (implemented 2026-12-03)
 *   **Date:** 2026-12-02
 
 --------------------------------------------------------------------------------

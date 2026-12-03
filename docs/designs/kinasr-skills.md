@@ -14,6 +14,8 @@ Each onboarded repository keeps a standalone compact `## Work Tracking` passive 
 
 > **Post-v0.1.0 Scope Update (`go-ahead`):** [go-ahead.md](./go-ahead.md) extends the toolkit with a 6th user-invoked skill (`go-ahead`) for parallel `ready:direct` execution orchestration across isolated worktrees, one fresh-context read-only Adversarial PR Review pass, and single combined PR creation (`Closing Rule`, never auto-merging), while preserving the historical `v0.1.0` design and verification record below.
 
+> **Post-v0.4.0 Scope Update (`implement`):** [implement.md](./implement.md) adds a 7th user-invoked skill (`implement`) that implements one `ready:direct` or `ready:lite` ticket in the user's session, runs a capped fresh-context review-and-fix loop, opens one PR, and merges it only on an explicit `implement --merge <PR>` request. The Overview above and the historical records below stay unchanged.
+
 ## The Problem
 
 1. **Gap around planning tools:** Design workflows such as EGM shape and review specifications while coding agents implement code freely, yet target repositories lack a small, portable layer coordinating upstream issue intake, open-backlog dependency checks, post-plan slicing into parallel work, or cross-session handoff snapshots.
@@ -33,7 +35,7 @@ Each onboarded repository keeps a standalone compact `## Work Tracking` passive 
 
 ## Non-Goals
 
-* Coding, TDD, debugging, or PR-formatting skills — narrowed post-`v0.1.0` via [go-ahead.md](./go-ahead.md) to cover *only* prescriptive worker coding practices, TDD workflows, commit styles, custom PR body formatting templates, and auto-merging, rather than parallel execution orchestration, combined PR creation (`Closing Rule`), and one-pass read-only Adversarial PR Review.
+* Coding, TDD, debugging, or PR-formatting skills — narrowed post-`v0.1.0` via [go-ahead.md](./go-ahead.md) and post-`v0.4.0` via [implement.md](./implement.md) to cover *only* prescriptive worker coding practices, TDD workflows, commit styles, user-defined PR body templates, and merging without an explicit user request, rather than parallel execution orchestration, single-ticket implementation (`implement`), combined or single PR creation (`Closing Rule`), fresh-context read-only Adversarial PR Review, and user-requested merge (`implement --merge`).
 * Plugin-root `references/trackers/*.md` adapter files or custom per-tracker CLI wrapper scripts.
 * Built-in local Markdown file task tracking in v1 (deferred to [#1](https://github.com/Kinasr/skills/issues/1)).
 * Multi-harness manifests for Codex, Cursor, or generic `skills/` installers in v1 (deferred to [#2](https://github.com/Kinasr/skills/issues/2)).
