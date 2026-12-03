@@ -21,6 +21,7 @@ Check in this order. The first match halts with no writes, a named reason, and t
 6. **`needs-info`:** `HALT (NEEDS_INFO): ticket <id> needs more information before it can be implemented.` Print the triage command to re-run after the information is added.
 7. **`ready:design`:** `HALT (NEEDS_DESIGN): ticket <id> needs a full design first.` Print the configured `Full Planner` hint verbatim; never write a planner command of your own.
 8. **Open `Blocked by` item** (native links when `native_deps` is `true`, plus `Blocked by <ID>` lines outside fenced code): `HALT (BLOCKED): ticket <id> is blocked by <open IDs>.` List each open blocker.
+9. **`Pre-Implementation Check`** (from the Passive Rules file, custom or default; `SKILL.md` §1.1): run only its read-only parts here. A failed rule halts: `HALT (PRE_IMPLEMENTATION_CHECK): ticket <id> fails "<rule>".` Any part that would write (for example assigning the ticket or changing its state) or run a command is not done here: list it at the gate as an extra Run Envelope item, or halt with the same line if it cannot be done safely after approval.
 
 Only `ready:direct` and `ready:lite` tickets pass.
 
@@ -73,6 +74,7 @@ Show in sanitized Markdown, in this order:
    - at most 2 local fix passes;
    - one push of the reviewed commit to that branch;
    - one PR to `<default-branch>`, ready or draft depending on the result;
+   - any write or command required by the `Pre-Implementation Check` (§2 halt 9), run once right after approval;
    - on a ready result only, one ticket transition: remove the readiness label and add the review state (or `SKIPPED (UNSUPPORTED)` when the config has no `in-review` entry).
 
 State: `Anything outside this envelope stops the run and asks.` Ask one question with three answers: **approve**, **edit** (summary, opt-ins, verification command, or declared paths; then show the gate again), or **cancel** (no writes). Approving also approves running the verification command.

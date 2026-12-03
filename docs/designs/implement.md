@@ -185,7 +185,7 @@ implement <id>
  [Implement pass] -> commit, tree must be clean
      |
  +-> [Verify] run verification (main session); tree still clean
- |   [Sensitive + integrity check] git diff --raw --no-abbrev -z <base>..HEAD
+ |   [Sensitive + integrity check] git diff --raw --no-abbrev -z --no-renames <base>..HEAD
  |       undeclared sensitive path -> ask; no -> halt, keep local branch
  |       integrity snapshot changed -> halt, keep local branch
  |   [Review round r] fresh read-only reviewer on <base>..HEAD
@@ -268,7 +268,7 @@ The main session implements the ticket from the confirmed summary. No coding pra
 After each pass:
 
 *   Run the verification command and keep its output for the reviewer. Then check `git status --porcelain` again: if verification left files that are not ignored, halt with `DIRTY_AFTER_VERIFY` (the run ends and the committed branch is kept), so build artifacts never reach the next commit.
-*   List changed paths and modes with `git diff --raw --no-abbrev -z <base_sha>..HEAD` and read the new-mode field, to catch new symlinks (`120000`) and submodules (`160000`). `--name-status` must not be added: it overrides `--raw` and drops the modes.
+*   List changed paths and modes with `git diff --raw --no-abbrev -z --no-renames <base_sha>..HEAD` and read the new-mode field, to catch new symlinks (`120000`) and submodules (`160000`). `--name-status` must not be added: it overrides `--raw` and drops the modes.
 *   If a changed path is in the sensitive set but was not declared, ask for a yes to that path. If the user says no, the run halts. Nothing is pushed, the local branch is kept, and the receipt says how to continue by hand.
 *   Compare the integrity snapshot. On any change, halt without pushing and tell the user to inspect `.git/config` and `.git/hooks`.
 
@@ -536,7 +536,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 *   **Proposed Changes:**
     *   The implement-pass instruction: work from the confirmed summary only.
     *   The commit invariant: every pass ends with a local commit of all changes (message style not prescribed), then `git status --porcelain` must be empty.
-    *   After each pass: run the verification command and keep the last 40 lines of its output plus its failure signature; repeat the clean-tree check (`DIRTY_AFTER_VERIFY`); run `git diff --raw --no-abbrev -z <base_sha>..HEAD` and read each entry's new mode for the sensitive-path and mode check; compare the integrity snapshot. Undeclared sensitive paths pause the run for user confirmation; integrity changes halt.
+    *   After each pass: run the verification command and keep the last 40 lines of its output plus its failure signature; repeat the clean-tree check (`DIRTY_AFTER_VERIFY`); run `git diff --raw --no-abbrev -z --no-renames <base_sha>..HEAD` and read each entry's new mode for the sensitive-path and mode check; compare the integrity snapshot. Undeclared sensitive paths pause the run for user confirmation; integrity changes halt.
     *   `BUILD` rule: with `BASELINE_PASS`, any failure is a `BUILD` blocker; with `BASELINE_FAIL`, only failures not in the baseline signature are.
     *   The reviewer prompt template. It must contain these clauses, in this order:
         1.  Role: an independent, read-only reviewer of one ticket's diff. Do not edit files, run git write commands, or call tracker or PR tools.
