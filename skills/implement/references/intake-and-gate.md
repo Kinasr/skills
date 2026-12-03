@@ -82,7 +82,7 @@ State: `Anything outside this envelope stops the run and asks.` Ask one question
 ## 7. Branch, Baseline & Snapshot
 
 0. **Pre-Implementation Check writes:** run any approved halt-9 write or command once, before creating the branch. A failure halts with `HALT (PRE_IMPLEMENTATION_CHECK)` and no other writes; `CIRCUIT_OPEN` rules apply.
-1. **Slug:** from the sanitized title (`ticket` if the title is untrusted and not opted in): lowercase, keep only `[a-z0-9-]` (other characters become `-`, runs collapse), at most 40 characters, trim leading and trailing hyphens; empty becomes `ticket`.
+1. **Slug:** from the sanitized title (`ticket` if the title is untrusted and not opted in): lowercase, keep only `[a-z0-9-]` (other characters become `-`, runs collapse), cut to at most 40 characters, then trim leading and trailing hyphens; empty becomes `ticket`. Compute it with a command, never by counting characters yourself: write the title to a temp file and run `LC_ALL=C tr 'A-Z' 'a-z' < <title-file> | LC_ALL=C sed -e 's/[^a-z0-9]/-/g' -e 's/--*/-/g' | cut -c1-40 | sed -e 's/^-*//' -e 's/-*$//'`. Before creating the branch, check the result matches `^[a-z0-9-]{1,40}$` (for example `printf '%s' '<slug>' | wc -c` is at most 40); if not, recompute or use `ticket`.
 2. **Branch:** record `<start-branch>`, then `git switch -c implement/<id>-<slug> --no-track <base_sha>`.
 3. **Baseline:** run the verification command once before any edit.
    - `BASELINE_PASS`: continue.
