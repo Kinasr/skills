@@ -24,13 +24,21 @@ Take one triaged ticket to a pull request in the current session: check eligibil
 1. **Resolve Config, Passive Rules, or Inferred Remote:**
    - Use `.agents/work-tracking.md` (`Schema: 1`) if present, else `.claude/work-tracking.md` (Claude-only mode), as `Config: <config-path>`.
    - If both exist, use `.agents/work-tracking.md` and print right after the header: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`.
-   - Otherwise inspect `git remote -v` and authenticated `gh`/`glab`. If several remotes match, ask the user to pick one. If one matches, use `Config: inferred (<remote>)` with these defaults: `Tracker` `github`/`gitlab`; `Workflow States` `needs-info, ready:direct, ready:lite, ready:design`; `Excluded Active/Terminal States` `in-progress, in-review, done, closed`; `Ticket Types` `bug, feature, enhancement, chore, docs, epic`; `Passive WIP Signal` `open linked PRs`; `Linking Rule` `Blocked by <ID>`, `Parent: <ID>`; `Lite Planner` `host built-in plan mode`; `Full Planner` `Elephant-Goldfish Model (EGM) design workflow`.
-   - Else `Config: none`: halt and print `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`.
+   - Otherwise inspect `git remote -v` and authenticated `gh`/`glab`. If several remotes match, ask the user to pick one. If one matches, use `Config: inferred (<remote>)` with these defaults:
+     - `Tracker`: `github` or `gitlab`; `native_deps`: `false` unless native blocking APIs probe available.
+     - `Untriaged Signal`: missing workflow label; `Workflow States`: `needs-info, ready:direct, ready:lite, ready:design`.
+     - `Excluded Active/Terminal States`: `in-progress, in-review, done, closed`.
+     - `Ticket Types`: `bug, feature, enhancement, chore, docs, epic`; `Priority Labels`: `none`.
+     - `Passive WIP Signal`: `open linked PRs`; `Specs Path`: `docs/designs/`.
+     - `Linking Rule`: `Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`; `Max Backlog Scan`: `150`.
+     - `Lite Planner`: `host built-in plan mode`; `Full Planner`: `Elephant-Goldfish Model (EGM) design workflow`.
+   - Else set `Config: none` (the halt follows the header in step 2).
    - **Passive Rules file:** the first of `./AGENTS.md`, `./CLAUDE.md`, `.claude/CLAUDE.md` with a `## Work Tracking` section, else the first that exists, else `none` (`Closing Rule` defaults to `Closes #<N>` in the PR body; `Pre-Implementation Check` defaults to: verify all `Blocked by` items are closed and check merged upstream diffs before coding).
 2. **Git State & Header:**
    - Always print first: `implement | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (<remote>) | none> | Branch: <branch | detached@<short-sha> | <unborn-HEAD> | <no-git>> | Mode: <ticket|merge>`.
+   - If `Config: none`, halt after the header and print `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`.
    - Both modes halt on `<no-git>` or a missing `origin` remote (there is no local-only mode). Ticket mode also halts on `<unborn-HEAD>`, a detached HEAD, or a dirty tree (`git status --porcelain` not empty).
-   - Verify `gh`/`glab`/tracker auth, run `git fetch origin`, and resolve `<default-branch>` from `git symbolic-ref refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`, else ask). `base_sha` = `origin/<default-branch>`.
+   - Verify `gh`/`glab`/tracker auth, run `git fetch origin`, and resolve `<default-branch>` from `git symbolic-ref refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`, else ask). `base_sha` = `git rev-parse origin/<default-branch>`: a full commit SHA, recorded once here, shown at the gate, and used for every `<base_sha>..HEAD` range for the rest of the run. Never re-resolve it from the moving ref.
 3. **Integrity Snapshot (ticket mode only):** Snapshot `git config --local --list` and the filenames plus byte sizes of all non-`.sample` files under `<git-common-dir>/hooks` (empty list if absent). Take it only after branch creation, the baseline, and the clean-tree check (`./references/intake-and-gate.md`), never at preflight. These files never show in `git diff`.
 4. **Routing:**
    - `--merge <PR>`: no subagent probe, no clean-tree requirement; go to `./references/push-and-merge.md` (Merge Mode).

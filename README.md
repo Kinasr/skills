@@ -25,7 +25,7 @@ Work-orchestration and session-hygiene skills around AI coding agents and extern
 
 ### Pairing with Planners
 
-By default, `kinasr-skills` pairs smoothly with [EGM (Elephant-Goldfish Model)](https://github.com/google/elephant-goldfish-model) for full design (`ready:design`) and your host's built-in plan mode for light design (`ready:lite`). You can swap `Lite Planner` and `Full Planner` in your work-tracking config to any free-text workflow hint—`triage` and `implement` print those configured hints verbatim and never hardcodes or auto-invokes planner slash commands.
+By default, `kinasr-skills` pairs smoothly with [EGM (Elephant-Goldfish Model)](https://github.com/google/elephant-goldfish-model) for full design (`ready:design`) and your host's built-in plan mode for light design (`ready:lite`). You can swap `Lite Planner` and `Full Planner` in your work-tracking config to any free-text workflow hint—`triage` and `implement` print those configured hints verbatim and never hardcode or auto-invoke planner slash commands.
 
 ---
 

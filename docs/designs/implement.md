@@ -559,7 +559,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
     *   **Push:** a single `git push -u origin implement/<id>-<slug>`, never forced. A rejected push is `ERROR`.
     *   **PR title and body sections** as in Technical Plan §9, and the provenance footer.
     *   **Remote commands:**
-        *   GitHub: `gh pr create --base <default> --head <branch> --title <title> --body-file <file>`, adding `--draft` for `DRAFT`.
+        *   GitHub: `gh api repos/{owner}/{repo}/pulls --method POST --input <json-file>` with `title`, `head`, `base`, `body`, and `draft`, so the ticket-derived title never appears on a command line.
         *   GitLab: `glab api --method POST projects/:id/merge_requests --input <json-file>` with `source_branch`, `target_branch`, `title` (prefixed `Draft: ` for `DRAFT`), and `description`. `glab mr create` takes the description inline, which breaks the safe I/O rule.
         *   No supported CLI: `SKIPPED (MANUAL)` with the prepared title and body.
     *   **Ticket transition on `READY`:** GitHub `gh issue edit <id> --add-label <review-state> --remove-label <readiness-label>`; GitLab `glab api --method PUT projects/:id/issues/<iid>` with `add_labels` and `remove_labels`; custom trackers set the state through the configured tooling, or `SKIPPED (UNSUPPORTED)`. Label existence check first: GitHub `gh label list --search <review-state> --json name` (exact name match); GitLab `glab api projects/:id/labels/<review-state>`. Missing label: `SKIPPED (UNSUPPORTED)` with the create command and the edit command as manual steps.
