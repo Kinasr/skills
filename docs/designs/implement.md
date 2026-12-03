@@ -139,6 +139,7 @@ This design uses project concepts defined elsewhere. It links to them instead of
     *   at most 2 local fix passes;
     *   one push of the reviewed commit to that branch;
     *   one PR to `<default-branch>`, ready or draft depending on the result;
+    *   any write or command the `Pre-Implementation Check` requires (eligibility halt 9), run once right after approval; label or state changes are excluded;
     *   on a ready result only, one ticket transition: remove the readiness label and add the review state.
 
     Anything not on this list stops the run and asks.
@@ -173,7 +174,7 @@ implement <id>
  [Preflight] config, git state, origin, auth, subagent probe
      |  (halt here if no subagents; no repository source read yet)
  [Intake] fetch ticket in <untrusted_ticket_data>
-     |  eligibility halts 1-8 -> refuse with named reason + next command
+     |  eligibility halts 1-9 -> refuse with named reason + next command
  [ready:lite only] plan (Lite Planner hint, plan mode or inline)
      |  multi-PR plan -> stop, point to to-tickets
  [Gate] Ticket Summary + Run Envelope (+ plan) -> approve / edit / cancel
@@ -233,6 +234,7 @@ implement --merge <PR>
     6.  `needs-info`: point to `triage`.
     7.  `ready:design`: print the configured `Full Planner` hint verbatim.
     8.  Open `Blocked by` item: list the open items.
+    9.  The resolved `Pre-Implementation Check` from the Passive Rules file fails (`PRE_IMPLEMENTATION_CHECK`). Only its read-only parts run here; writes it requires become a Run Envelope item, and label or state changes are never run (they would trip `STATE_DRIFT`).
 
     State, PR, and epic checks run first so that a ticket already in review, or already being worked, shows its PR or state instead of being sent to `triage`.
 *   **Trust.** Wrap the raw title, body, and comments in `<untrusted_ticket_data>`. The maintainer rules are the same as `go-ahead`: GitHub `OWNER`/`MEMBER`/`COLLABORATOR`; GitLab access level ≥ 40; custom trackers are non-maintainer unless role metadata exists. Comments from non-maintainers are left out of the summary by default and listed at the gate for opt-in.
@@ -297,7 +299,7 @@ After each pass:
 
 *   **State re-check.** Before pushing `READY` or `DRAFT`, re-read the ticket. Push-time drift means the ticket was closed elsewhere or its readiness label was removed. On drift, report `STATE_DRIFT` and ask whether to push without the `Closing Rule` or stop. On trackers whose `Closing Rule` is the tracker key in the branch or PR title, the key cannot be dropped from the existing branch, so the choices are "push as is" or stop. If the user pushes past drift, the ticket transition is recorded as `SKIPPED (STATE_DRIFT)`.
 *   **Integrity re-check.** Compare the integrity snapshot once more. A change halts with no push and keeps the local branch.
-*   **Push.** Only if HEAD equals the reviewed SHA: `git push -u origin implement/<id>-<slug>`, never forced. If the push is rejected (for example, a branch of that name appeared during the run), halt with `ERROR` and keep the local branch. `HOLD` never pushes and records `SKIPPED (UNSAFE_TO_PUSH)`.
+*   **Push.** Only if HEAD equals the reviewed SHA: `git push -u origin implement/<id>-<slug>`, never forced. If the push is rejected (for example, a branch of that name appeared during the run), record `ERROR`, end as `HOLD` with reason `PUSH_REJECTED`, and keep the local branch. `HOLD` never pushes and records `SKIPPED (UNSAFE_TO_PUSH)`.
 *   **PR.** Title: `<sanitized ticket title, at most 72 characters> (#<id>)` on GitHub and GitLab, or `<KEY>: <sanitized ticket title>` on custom trackers. The body is passed by file or JSON payload, never inline. Its fixed sections are:
     *   the `Closing Rule` line (body form only);
     *   the Ticket Summary;
@@ -522,7 +524,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
 *   **Type / Scope:** Sub-protocol for Technical Plan §4–§6.
 *   **Proposed Changes:**
     *   Ticket ID parsing and fetch inside `<untrusted_ticket_data>`.
-    *   The 8 ordered eligibility halts, each with its exact halt line and next command, for example `run triage (/kinasr-skills:triage or /triage)`. The `Full Planner` and `Lite Planner` hints are printed verbatim from the resolved config. Halt 2 uses `go-ahead`'s open-linked-PR detection, plus `git ls-remote --heads origin 'refs/heads/implement/<id>-*'` and `git branch --list 'implement/<id>-*'`, and prints `git branch -D <branch>` / `git push origin --delete <branch>` as the cleanup command.
+    *   The 9 ordered eligibility halts, each with its exact halt line and next command, for example `run triage (/kinasr-skills:triage or /triage)`. The `Full Planner` and `Lite Planner` hints are printed verbatim from the resolved config. Halt 2 uses `go-ahead`'s open-linked-PR detection, plus `git ls-remote --heads origin 'refs/heads/implement/<id>-*'` and `git branch --list 'implement/<id>-*'`, and prints `git branch -D <branch>` / `git push origin --delete <branch>` as the cleanup command.
     *   How the Ticket Summary is built: sanitization (strip HTML comments, raw HTML, and foreign link targets), objective, numbered acceptance criteria `AC1…ACn`, constraints, and flagged non-maintainer text.
     *   `ready:lite` planning: plan mode or an inline plan, an expected-files list, and the multi-PR stop pointing to `to-tickets`.
     *   Verification-command discovery, checked in this order, first match wins: a verification command named in the Passive Rules file; `package.json` with a `test` script (`npm test`); `Makefile` with a `test` target (`make test`); `pyproject.toml` (`pytest`); `Cargo.toml` (`cargo test`); `go.mod` (`go test ./...`). No match means `UNVERIFIED`.

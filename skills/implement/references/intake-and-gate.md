@@ -21,7 +21,7 @@ Check in this order. The first match halts with no writes, a named reason, and t
 6. **`needs-info`:** `HALT (NEEDS_INFO): ticket <id> needs more information before it can be implemented.` Print the triage command to re-run after the information is added.
 7. **`ready:design`:** `HALT (NEEDS_DESIGN): ticket <id> needs a full design first.` Print the configured `Full Planner` hint verbatim; never write a planner command of your own.
 8. **Open `Blocked by` item** (native links when `native_deps` is `true`, plus `Blocked by <ID>` lines outside fenced code): `HALT (BLOCKED): ticket <id> is blocked by <open IDs>.` List each open blocker.
-9. **`Pre-Implementation Check`** (from the Passive Rules file, custom or default; `SKILL.md` §1.1): run only its read-only parts here. A failed rule halts: `HALT (PRE_IMPLEMENTATION_CHECK): ticket <id> fails "<rule>".` Any part that would write (for example assigning the ticket or changing its state) or run a command is not done here: list it at the gate as an extra Run Envelope item, or halt with the same line if it cannot be done safely after approval.
+9. **`Pre-Implementation Check`** (from the Passive Rules file, custom or default; `SKILL.md` §1.1): run only its read-only parts here. A failed rule halts: `HALT (PRE_IMPLEMENTATION_CHECK): ticket <id> fails "<rule>".` Any part that would write (for example assigning the ticket) or run a command is not done here: list it at the gate as an extra Run Envelope item, run in §7 step 0. A part that changes the ticket's labels or state (for example moving it to `in-progress`) is never run: `implement` owns the ticket transition, and such a change would trip the push-time and merge-time `STATE_DRIFT` checks. Name it at the gate as skipped, or halt with the same line if the rule cannot be met without it.
 
 Only `ready:direct` and `ready:lite` tickets pass.
 
@@ -81,6 +81,7 @@ State: `Anything outside this envelope stops the run and asks.` Ask one question
 
 ## 7. Branch, Baseline & Snapshot
 
+0. **Pre-Implementation Check writes:** run any approved halt-9 write or command once, before creating the branch. A failure halts with `HALT (PRE_IMPLEMENTATION_CHECK)` and no other writes; `CIRCUIT_OPEN` rules apply.
 1. **Slug:** from the sanitized title (`ticket` if the title is untrusted and not opted in): lowercase, keep only `[a-z0-9-]` (other characters become `-`, runs collapse), at most 40 characters, trim leading and trailing hyphens; empty becomes `ticket`.
 2. **Branch:** record `<start-branch>`, then `git switch -c implement/<id>-<slug> --no-track <base_sha>`.
 3. **Baseline:** run the verification command once before any edit.
