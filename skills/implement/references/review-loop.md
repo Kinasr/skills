@@ -8,7 +8,7 @@ Sub-protocol from the first edit to the loop result handed to `./references/push
 
 - The main session implements the ticket from the confirmed Ticket Summary (and plan, for `ready:lite`). No coding practice, test style, or commit-message format is prescribed.
 - **Commit invariant:** every implement pass and every fix pass ends with a local commit of all changes (ignored files excluded). Afterwards `git status --porcelain` must be empty. Verification, the path check, and the reviewer then all see exactly `<base_sha>..HEAD`.
-- **No-change pass:** if a pass leaves nothing to commit, never create an empty commit. An implement pass with no changes halts as `HOLD` (reason `NO_CHANGES`). A fix pass with no changes still counts against the cap; the next round reviews the same SHA.
+- **No-change pass:** if a pass leaves nothing to commit, never create an empty commit. An implement pass with no changes halts as `HOLD` (reason `NO_CHANGES`): the branch has no commits, so `git switch <start-branch>` and `git branch -D implement/<id>-<slug>`, and say so in the receipt. A fix pass with no changes still counts against the cap; the next round reviews the same SHA.
 
 ## 2. Checks After Every Pass
 
@@ -18,7 +18,7 @@ Every halt in this section ends the run as outcome `HOLD` with its reason (`DIRT
    - `BUILD` rule: with `BASELINE_PASS`, any failure is a `BUILD` blocker. With `BASELINE_FAIL`, only failures not in the baseline signature are (signatures compare as sets). `UNVERIFIED` has no `BUILD` blocker.
 2. **Clean tree again:** if verification left files that are not ignored, halt with `DIRTY_AFTER_VERIFY`. The run ends, the committed local branch is kept, and the files are listed.
 3. **Paths and modes:** run `git diff --raw --no-abbrev -z <base_sha>..HEAD` and read each entry's path and new-mode field. Do not add `--name-status`: it overrides `--raw` and drops the modes. Mode `120000` is a symlink and `160000` a submodule.
-4. **Undeclared sensitive path:** if a changed path is in the sensitive set (`SKILL.md` §2) and was not declared at the gate, ask for a yes to that path. On no, halt with `SENSITIVE_DECLINED`.
+4. **Undeclared sensitive path:** if a changed path is in the sensitive set (`SKILL.md` §2) and was not declared at the gate, ask for a yes to that path. A yes adds the path to the declared sensitive paths for the rest of the run, so later passes do not ask again. On no, halt with `SENSITIVE_DECLINED`.
 5. **Integrity:** compare the integrity snapshot. Any change halts with `INTEGRITY_CHANGED`; tell the user to inspect `.git/config` and `.git/hooks`.
 
 ## 3. Reviewer Dispatch
@@ -73,7 +73,7 @@ Every halt in this section ends the run as outcome `HOLD` with its reason (`DIRT
 Hand to `./references/push-and-merge.md`:
 
 - `outcome`: `READY`, `DRAFT`, or `HOLD`;
-- `reason`: `PERSISTS`, `ROUND_CAP`, `REVIEW_FAILED`, `REVIEWER_WRITE`, `NO_CHANGES`, `DIRTY_AFTER_VERIFY`, `SENSITIVE_DECLINED`, `INTEGRITY_CHANGED`, or none;
+- `reason`: `PERSISTS`, `ROUND_CAP`, `REVIEW_FAILED`, `REVIEWER_WRITE`, `NO_CHANGES`, `DIRTY_AFTER_VERIFY`, `SENSITIVE_DECLINED`, `INTEGRITY_CHANGED`, or none (push-time halts in `./references/push-and-merge.md` §1 add `STATE_DRIFT`, `INTEGRITY_CHANGED`, or `HEAD_MOVED`);
 - the remaining blockers;
 - the Notes (every `## Risks` and `## Suggestions` item from the last valid verdict);
 - verification status: `VERIFIED_ON_CURRENT_DIFF`, `FAILED_ON_CURRENT_DIFF` (add "baseline failure, no new failures" when that applies), or `UNVERIFIED`;
