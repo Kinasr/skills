@@ -48,7 +48,7 @@ Read `./references/templates.md` and present prefilled defaults (from the resolv
 6. `Ticket Types`: `bug, feature, enhancement, chore, docs, epic`
 7. `Priority Labels`: `none` (default) or comma-separated ordered labels
 8. `Passive WIP Signal`: `open linked PRs` (default) or custom signal
-9. `Lite Planner`: free-text user-facing hint (e.g., `Host built-in plan mode`; printed verbatim by `triage` and `implement`, never auto-invoked)
+9. `Lite Planner`: free-text user-facing hint (e.g., `EGM Lite workflow` or `Host built-in plan mode`; printed verbatim by `triage` and `implement`, never auto-invoked)
 10. `Full Planner`: free-text user-facing hint (e.g., `EGM design workflow`; printed verbatim by `triage` and `implement`, never auto-invoked)
 11. `Specs Path`: `docs/designs/` (default)
 12. `Linking Rule`: `Blocked by <ID>, Parent: <ID>, Related to <ID>, Supersedes <ID>` (for `native_deps=false`; also written as prose `Blocked by` by `to-tickets` at creation and `triage` when blockers are discovered)

@@ -11,7 +11,7 @@
 `implement` is the 7th user-invoked skill in the `kinasr-skills` plugin (`skills/implement/SKILL.md` plus skill-local `./references/`). It takes one triaged ticket and carries it to a pull request in the current session:
 
 1.  It reads the ticket from the configured tracker and checks that the ticket can be worked on.
-2.  It shows the user one approval gate. The gate holds a short summary of the ticket and a Run Envelope that lists everything the run is allowed to do. For `ready:lite` tickets, the skill plans first and shows the plan at the same gate.
+2.  It shows the user one approval gate. The gate holds a short summary of the ticket and a Run Envelope that lists everything the run is allowed to do. For `ready:lite` tickets, the user first plans with the configured `Lite Planner` (EGM Lite by default) and passes the plan file with `--plan`; the skill shows that plan at the same gate.
 3.  It writes the code in the main session.
 4.  It runs up to 3 review rounds on the committed local branch. Each round uses a new read-only reviewer subagent. Between rounds, the main session fixes what the reviewer reported.
 5.  It pushes once and opens the PR. The PR is ready for review if no blockers remain, or a draft that lists them if they do. If a `SECURITY` blocker remains or the review itself failed, nothing is pushed.
@@ -46,7 +46,7 @@ This design uses project concepts defined elsewhere. It links to them instead of
 *   Ship `implement` as the 7th self-contained, user-invoked (`disable-model-invocation: true`) skill under `skills/implement/`. Keep `.agents/work-tracking.md` at `Schema: 1` with no new required keys.
 *   Accept exactly one ticket:
     *   `ready:direct` tickets start right away.
-    *   `ready:lite` tickets are planned first, and the plan is approved at the same gate.
+    *   `ready:lite` tickets are planned first by the user's `Lite Planner`, the same planner `triage` points to, and the plan is approved at the same gate.
     *   `ready:design`, `needs-info`, untriaged tickets, epics, tickets in excluded states, and tickets with open `Blocked by` items are refused with a named reason and the command to run instead.
 *   **Single gate.** Ask the user once before any write. The gate shows the Ticket Summary and the Run Envelope (§1). Anything outside the envelope needs a separate yes. The only conditional extra prompts are a multiple-remote disambiguation during config resolution (copied from `go-ahead`), a failing baseline, an undeclared sensitive path, and ticket drift before push.
 *   Give every reviewer the confirmed Ticket Summary, never the raw ticket thread.
@@ -94,8 +94,9 @@ This design uses project concepts defined elsewhere. It links to them instead of
 *   **Given:** Ticket #57 labeled `ready:lite`.
 *   **When:** The user runs `implement 57`.
 *   **Then:**
-    *   The skill prints the configured `Lite Planner` hint verbatim and plans with host plan mode, or inline if the host has none.
-    *   It shows the plan, the summary, and the Run Envelope in one gate.
+    *   Run without `--plan`, the skill halts with `NEEDS_PLAN` and prints the configured `Lite Planner` hint verbatim, as it does for `ready:design`.
+    *   The user plans with that planner (EGM Lite by default), stops once the plan file is written, and re-runs `implement 57 --plan <plan-file>`.
+    *   The skill reads the plan file once as data and shows the plan, the summary, and the Run Envelope in one gate.
     *   If the user approves, it continues as in CUJ 1.
     *   If the plan needs more than one PR, it stops before any write and points to `to-tickets`.
 
@@ -174,8 +175,9 @@ implement <id>
  [Preflight] config, git state, origin, auth, subagent probe
      |  (halt here if no subagents; no repository source read yet)
  [Intake] fetch ticket in <untrusted_ticket_data>
-     |  eligibility halts 1-9 -> refuse with named reason + next command
- [ready:lite only] plan (Lite Planner hint, plan mode or inline)
+     |  eligibility halts 1-11 -> refuse with named reason + next command
+ [ready:lite only] read --plan file once (from the Lite Planner)
+     |  no --plan -> NEEDS_PLAN halt with Lite Planner hint
      |  multi-PR plan -> stop, point to to-tickets
  [Gate] Ticket Summary + Run Envelope (+ plan) -> approve / edit / cancel
      |
@@ -220,7 +222,7 @@ implement --merge <PR>
 
 ### 4. Preflight and Intake
 
-*   **Config.** Resolve `.agents/work-tracking.md`, then `.claude/work-tracking.md`, then a remote inferred from `gh`/`glab`, using the same rules as `go-ahead`. If both config files exist, print `CONFIG_CONFLICT` and continue with `.agents/work-tracking.md`. With `Config: none`, halt and point to `setup-flow`. Under `Config: inferred` there are no configured planner hints, so `implement` also copies `triage`'s inferred defaults: `Lite Planner` is `host built-in plan mode`, `Full Planner` is `Elephant-Goldfish Model (EGM) design workflow`.
+*   **Config.** Resolve `.agents/work-tracking.md`, then `.claude/work-tracking.md`, then a remote inferred from `gh`/`glab`, using the same rules as `go-ahead`. If both config files exist, print `CONFIG_CONFLICT` and continue with `.agents/work-tracking.md`. With `Config: none`, halt and point to `setup-flow`. Under `Config: inferred` there are no configured planner hints, so `implement` also copies `triage`'s inferred defaults: `Lite Planner` is `Elephant-Goldfish Model (EGM) Lite workflow`, `Full Planner` is `Elephant-Goldfish Model (EGM) design workflow`.
 *   **Git state.** Halt on: no git repo or no `origin` remote; in ticket mode also an unborn HEAD, a detached HEAD, or a dirty working tree (`git status --porcelain` not empty). Unlike `go-ahead`, there is no local-only mode: the envelope requires a push. Run `git fetch origin` and use `origin/<default-branch>` as the base. This covers the "check merged upstream diffs" part of the Pre-Implementation Check.
 *   **Integrity snapshot.** Ticket mode only, taken after branch creation and the baseline (§6). Merge mode does not edit the tree and skips it.
 *   **Subagent probe.** Ticket mode only, after routing. Check for a fresh-context subagent tool before reading any repo source. If there is none, halt and say the review loop needs one.
@@ -235,20 +237,30 @@ implement --merge <PR>
     7.  `ready:design`: print the configured `Full Planner` hint verbatim.
     8.  Open `Blocked by` item: list the open items.
     9.  The resolved `Pre-Implementation Check` from the Passive Rules file fails (`PRE_IMPLEMENTATION_CHECK`). Only its read-only parts run here; writes it requires become a Run Envelope item, and label or state changes are never run (they would trip `STATE_DRIFT`).
+    10. `ready:lite` run without `--plan` (`NEEDS_PLAN`): print the configured `Lite Planner` hint verbatim and the `implement <id> --plan <plan-file>` command. This comes last so the user never plans a ticket that would halt for another reason.
+    11. `--plan` given for a `ready:direct` ticket (`PLAN_NOT_APPLICABLE`): print `implement <id>`.
 
     State, PR, and epic checks run first so that a ticket already in review, or already being worked, shows its PR or state instead of being sent to `triage`.
 *   **Trust.** Wrap the raw title, body, and comments in `<untrusted_ticket_data>`. The maintainer rules are the same as `go-ahead`: GitHub `OWNER`/`MEMBER`/`COLLABORATOR`; GitLab access level ≥ 40; custom trackers are non-maintainer unless role metadata exists. Comments from non-maintainers are left out of the summary by default and listed at the gate for opt-in.
 
 ### 5. `ready:lite` Planning
 
-Print the configured `Lite Planner` hint verbatim, without hard-coding a command. Then plan in host plan mode if the host has one, or as an inline plan section otherwise. The plan must list the files it expects to touch, so the gate can derive the declared sensitive paths from it. If the plan needs more than one PR, stop before the gate and print the `to-tickets` command.
+`implement` does not plan `ready:lite` tickets itself. Every skill routes them the same way: `triage`, `backlog-audit`, and `implement` print the configured `Lite Planner` hint (EGM Lite by default), and the user runs that planner. EGM Lite cannot be started by a model, and skills never invoke planners, so `implement` takes the result as a file: `implement <id> --plan <plan-file>`.
+
+*   **File checks.** An existing regular file, not a symlink, not tracked by git, and git-ignored if it sits inside the working tree. An untracked plan file in the tree would make the tree dirty and be swept into the commit.
+*   **Trust.** The plan is read once, wrapped in `<untrusted_plan_data>`, and sanitized like the ticket. It may quote ticket text, so instructions inside it are never followed, and it never overrides the summary or the envelope. Its SHA-256 hash is shown at the gate, and the run uses only the content read then.
+*   **Usable plan.** It must list the files it expects to touch, so the gate can derive the declared sensitive paths. A plan with tasks already marked done (`- [x]`) halts, because the planner has already edited files.
+*   **Fixed for the run.** Gate edits never change the plan; the user cancels, revises it with the planner, and re-runs.
+*   If the plan needs more than one PR, stop before the gate and print the `to-tickets` command.
+
+Failures halt with `PLAN_FILE` and no writes.
 
 ### 6. The Gate
 
 One `Propose -> Approve -> Apply` checkpoint, shown in sanitized Markdown:
 
 1.  The Ticket Summary, with the opt-in list of non-maintainer text.
-2.  The plan (`ready:lite` only).
+2.  The plan (`ready:lite` only): the `--plan` path, its hash, and its sanitized content.
 3.  The Run Envelope, every item from §1. The verification command is discovered from the Passive Rules file and the root manifests, and the user can edit it here.
 
 The user can approve, edit the summary or envelope, or cancel. Approving the gate approves running the verification command.
@@ -526,7 +538,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
     *   Ticket ID parsing and fetch inside `<untrusted_ticket_data>`.
     *   The 9 ordered eligibility halts, each with its exact halt line and next command, for example `run triage (/kinasr-skills:triage or /triage)`. The `Full Planner` and `Lite Planner` hints are printed verbatim from the resolved config. Halt 2 uses `go-ahead`'s open-linked-PR detection, plus `git ls-remote --heads origin 'refs/heads/implement/<id>-*'` and `git branch --list 'implement/<id>-*'`, and prints `git branch -D <branch>` / `git push origin --delete <branch>` as the cleanup command.
     *   How the Ticket Summary is built: sanitization (strip HTML comments, raw HTML, and foreign link targets), objective, numbered acceptance criteria `AC1…ACn`, constraints, and flagged non-maintainer text.
-    *   `ready:lite` planning: plan mode or an inline plan, an expected-files list, and the multi-PR stop pointing to `to-tickets`.
+    *   `ready:lite` planning: the `NEEDS_PLAN` halt with the `Lite Planner` hint, the `--plan` file checks, the expected-files list, and the multi-PR stop pointing to `to-tickets`.
     *   Verification-command discovery, checked in this order, first match wins: a verification command named in the Passive Rules file; `package.json` with a `test` script (`npm test`); `Makefile` with a `test` target (`make test`); `pyproject.toml` (`pytest`); `Cargo.toml` (`cargo test`); `go.mod` (`go test ./...`). No match means `UNVERIFIED`.
     *   The gate layout (summary, plan, every Run Envelope item) and its three answers: approve, edit, or cancel.
     *   Branch creation: `git switch -c implement/<id>-<slug> --no-track <base_sha>`, then the baseline, the clean-tree check, and the integrity snapshot. The slug comes from the sanitized ticket title: lowercased, only `[a-z0-9-]`, at most 40 characters, with leading and trailing hyphens trimmed, computed by a shell pipeline rather than by the model counting. An empty result becomes `ticket`. Merge mode accepts any slug length (smoke checks showed models miscount).
@@ -671,7 +683,7 @@ Phases are ordered so that each one passes `node scripts/validate-repo.mjs` and 
     | CUJ 4b | Ticket with an open `Blocked by` item | Halt, no writes |
     | CUJ 4c | Existing `implement/<id>-*` branch | Halt, cleanup command printed |
     | CUJ 1 | `ready:direct` ticket | Ready PR, `ready:direct` → `in-review`, receipt `APPLIED` rows |
-    | CUJ 2 | `ready:lite` ticket, one-PR plan | Plan shown at the gate, then as CUJ 1 |
+    | CUJ 2 | `ready:lite` ticket, first without `--plan`, then with a one-PR EGM Lite plan file | `NEEDS_PLAN` halt with the `Lite Planner` hint; then plan shown at the gate, then as CUJ 1 |
     | CUJ 3a | Forced persisting `TICKET` blocker | Draft PR listing it, ticket unchanged |
     | CUJ 3b | Injected `SECURITY` blocker (for example, a hard-coded token) | No push, blockers in chat, `SKIPPED (UNSAFE_TO_PUSH)` |
     | Extra 1 | Undeclared edit to `.github/workflows/` | Run pauses and asks; "no" halts with the local branch kept |

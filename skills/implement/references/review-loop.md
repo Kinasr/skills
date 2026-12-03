@@ -6,7 +6,7 @@ Sub-protocol from the first edit to the loop result handed to `./references/push
 
 ## 1. Implement Pass & Commit Invariant
 
-- The main session implements the ticket from the confirmed Ticket Summary (and plan, for `ready:lite`). No coding practice, test style, or commit-message format is prescribed.
+- The main session implements the ticket from the confirmed Ticket Summary (and, for `ready:lite`, the plan content approved at the gate). No coding practice, test style, or commit-message format is prescribed.
 - **Commit invariant:** every implement pass and every fix pass ends with a local commit of all changes (ignored files excluded). Afterwards `git status --porcelain` must be empty. Verification, the path check, and the reviewer then all see exactly `<base_sha>..HEAD`.
 - **No-change pass:** if a pass leaves nothing to commit, never create an empty commit. An implement pass with no changes halts as `HOLD` (reason `NO_CHANGES`): the branch has no commits, so `git switch <start-branch>` and `git branch -D implement/<id>-<slug>`, and say so in the receipt. A fix pass with no changes still counts against the cap; the next round reviews the same SHA.
 

@@ -20,12 +20,12 @@ Work-orchestration and session-hygiene skills around AI coding agents and extern
 | `backlog-audit` | Run a bounded single-repo dependency graph, open PR/WIP, conflict, and staleness audit without deep code reads; separates **Actionable Frontier**, **Active WIP (Open PR / In-Progress)**, and **Blocked Queue**; reports a compact summary, numbered fixes, and next steps by default (`detailed` for full queue tables). |
 | `to-tickets` | Slice a finished design spec or inline Lite plan into vertical `ready:direct` tickets in topological order without mutating existing tickets (supports `--resume`). |
 | `go-ahead` | *(Optional)* Orchestrate unblocked `ready:direct` ticket waves across isolated worktrees, run one read-only Adversarial PR Review pass, open one combined PR (`Closing Rule`, never auto-merging), and propose untriaged `bug`-only out-of-scope issues (supports `--resume`). |
-| `implement` | *(Optional)* Implement one `ready:direct` or `ready:lite` ticket in the current session, run up to 3 fresh-context read-only review rounds with at most 2 fix passes, push the reviewed commit once to a ready or draft PR (`Closing Rule`), and squash-merge only on `implement --merge <PR>` with confirmation. |
+| `implement` | *(Optional)* Implement one `ready:direct` ticket, or one `ready:lite` ticket with the plan file from your `Lite Planner` (`implement <id> --plan <plan-file>`), in the current session, run up to 3 fresh-context read-only review rounds with at most 2 fix passes, push the reviewed commit once to a ready or draft PR (`Closing Rule`), and squash-merge only on `implement --merge <PR>` with confirmation. |
 | `handoff` | Print a git-grounded session handoff snapshot directly to chat first, and optionally preview a `[REDACTED]` secret-scrubbed remote ticket comment for approval before posting. |
 
 ### Pairing with Planners
 
-By default, `kinasr-skills` pairs smoothly with [EGM (Elephant-Goldfish Model)](https://github.com/google/elephant-goldfish-model) for full design (`ready:design`) and your host's built-in plan mode for light design (`ready:lite`). You can swap `Lite Planner` and `Full Planner` in your work-tracking config to any free-text workflow hint—`triage` and `implement` print those configured hints verbatim and never hardcode or auto-invoke planner slash commands.
+By default, `kinasr-skills` pairs smoothly with [EGM (Elephant-Goldfish Model)](https://github.com/google/elephant-goldfish-model) for both full design (`ready:design`, the EGM design workflow) and light design (`ready:lite`, EGM Lite). You can swap `Lite Planner` and `Full Planner` in your work-tracking config to any free-text workflow hint—`triage`, `backlog-audit`, and `implement` print those configured hints verbatim and never hardcode or auto-invoke planner slash commands. For a `ready:lite` ticket, run the `Lite Planner` yourself, stop once its plan file is written, then pass that file to `implement <id> --plan <plan-file>`.
 
 ---
 
@@ -144,7 +144,7 @@ Schema: 1
 - **Ticket Types:** bug, feature, enhancement, chore, docs, epic
 - **Priority Labels:** none
 - **Passive WIP Signal:** open linked PRs
-- **Lite Planner:** host built-in plan mode
+- **Lite Planner:** EGM Lite workflow
 - **Full Planner:** Elephant-Goldfish Model (EGM)
 - **Specs Path:** docs/designs/
 - **Linking Rule:** Blocked by <ID>, Parent: <ID>, Related to <ID>, Supersedes <ID>

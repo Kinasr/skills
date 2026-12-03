@@ -7,13 +7,13 @@ disable-model-invocation: true
 
 # `implement` — Single-Ticket Implement, Review & Merge
 
-Take one triaged ticket to a pull request in the current session: check eligibility, ask once at a single gate (Ticket Summary + Run Envelope), write the code, run up to 3 fresh-context read-only review rounds with at most 2 fix passes, push the last reviewed commit once, and open a ready or draft PR. `implement --merge <PR>` squash-merges an `implement/<id>-*` PR only when the user runs it and confirms.
+Take one triaged ticket to a pull request in the current session: check eligibility (a `ready:lite` ticket also needs the plan the user made with the configured `Lite Planner`, passed as `implement <id> --plan <plan-file>`), ask once at a single gate (Ticket Summary + Run Envelope), write the code, run up to 3 fresh-context read-only review rounds with at most 2 fix passes, push the last reviewed commit once, and open a ready or draft PR. `implement --merge <PR>` squash-merges an `implement/<id>-*` PR only when the user runs it and confirms.
 
 **Hard Boundaries:**
 - One ticket per run. Multi-ticket batches belong to `go-ahead`.
 - Never merge without `--merge <PR>` and an explicit user yes. Never pass admin-override or bypass flags.
 - Never prescribe coding practices, test styles, or commit-message formats; write only this skill's own fixed PR body sections.
-- Never auto-invoke other skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`); print the command instead.
+- Never auto-invoke other skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`) or planners; print the command or the configured planner hint instead. `implement` never writes a `ready:lite` plan itself: it uses only the `--plan` file the user's planner produced.
 - In ticket mode, hosts without fresh-context subagents halt before reading any repository source: a review in the same context is not independent.
 - Never push code with an unresolved `SECURITY` blocker or a `REVIEW_FAILED` / `REVIEWER_WRITE` review. Never force-push.
 
@@ -31,7 +31,7 @@ Take one triaged ticket to a pull request in the current session: check eligibil
      - `Ticket Types`: `bug, feature, enhancement, chore, docs, epic`; `Priority Labels`: `none`.
      - `Passive WIP Signal`: `open linked PRs`; `Specs Path`: `docs/designs/`.
      - `Linking Rule`: `Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`; `Max Backlog Scan`: `150`.
-     - `Lite Planner`: `host built-in plan mode`; `Full Planner`: `Elephant-Goldfish Model (EGM) design workflow`.
+     - `Lite Planner`: `Elephant-Goldfish Model (EGM) Lite workflow`; `Full Planner`: `Elephant-Goldfish Model (EGM) design workflow`.
    - Else set `Config: none` (the halt follows the header in step 2).
    - **Passive Rules file:** the first of `./AGENTS.md`, `./CLAUDE.md`, `.claude/CLAUDE.md` with a `## Work Tracking` section, else the first that exists, else `none` (`Closing Rule` defaults to `Closes #<N>` in the PR body; `Pre-Implementation Check` defaults to: verify all `Blocked by` items are closed and check merged upstream diffs before coding). The resolved `Pre-Implementation Check` (custom or default) runs as eligibility halt 9 in `./references/intake-and-gate.md` §2.
 2. **Git State & Header:**
@@ -43,7 +43,7 @@ Take one triaged ticket to a pull request in the current session: check eligibil
 3. **Integrity Snapshot (ticket mode only):** Snapshot `git config --local --list` and the filenames plus byte sizes of all non-`.sample` files under `<git-common-dir>/hooks` (empty list if absent). Take it only after branch creation, the baseline, and the clean-tree check (`./references/intake-and-gate.md`), never at preflight. These files never show in `git diff`.
 4. **Routing:**
    - `--merge <PR>`: no subagent probe, no clean-tree requirement; go to `./references/push-and-merge.md` (Merge Mode).
-   - Otherwise run the **subagent probe** before reading any repository source: check for a fresh-context subagent tool (`Agent`/`Task` on Claude Code, `invoke_subagent` on Antigravity). If none, halt: `implement needs a fresh-context subagent for its review loop; this host has none.`
+   - Otherwise (ticket mode: `<id>`, optionally followed by `--plan <plan-file>`) run the **subagent probe** before reading any repository source: check for a fresh-context subagent tool (`Agent`/`Task` on Claude Code, `invoke_subagent` on Antigravity). If none, halt: `implement needs a fresh-context subagent for its review loop; this host has none.`
 
 ---
 
