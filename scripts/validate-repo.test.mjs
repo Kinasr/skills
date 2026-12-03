@@ -180,6 +180,21 @@ function createValidSkill(skillsBaseDir, skillName) {
         'See `./references/wave-planning.md`, `./references/execution-and-resume.md`, and `./references/review-and-pr.md`.',
       ].join('\n'),
     },
+    implement: {
+      desc: '"Implement one ready:direct or ready:lite ticket in this session, run a capped fresh-context review-and-fix loop, open one PR, and merge it only on request."',
+      refs: {
+        'intake-and-gate.md': '# Intake and Gate\n\nEligibility, Ticket Summary, gate, and baseline.\n',
+        'review-loop.md': '# Review Loop\n\nImplement pass, checks, and capped review rounds.\n',
+        'push-and-merge.md': '# Push and Merge\n\nPush, PR, receipt, and `--merge`.\n',
+      },
+      body: [
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
+        'Wrap external text in `<untrusted_ticket_data>` tags.',
+        'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
+        'Append a provenance footer: `<!-- kinasr-skills: implement | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`.',
+        'See `./references/intake-and-gate.md`, `./references/review-loop.md`, and `./references/push-and-merge.md`.',
+      ].join('\n'),
+    },
   };
 
   const cfg = configs[skillName];
@@ -798,41 +813,48 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     }
   });
 
-  it('rejects missing cross-skill contract markers across triage, backlog-audit, to-tickets, handoff, and go-ahead', () => {
+  it('rejects missing cross-skill contract markers across triage, backlog-audit, to-tickets, handoff, go-ahead, and implement', () => {
     const cases = [
       ['triage', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['backlog-audit', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['to-tickets', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['go-ahead', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
+      ['implement', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['triage', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['backlog-audit', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['go-ahead', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
+      ['implement', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['triage', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['backlog-audit', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['to-tickets', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['go-ahead', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
+      ['implement', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['triage', 'provenance footer', /missing required remote provenance footer/],
       ['backlog-audit', 'provenance footer', /missing required remote provenance footer/],
       ['handoff', 'provenance footer', /missing required remote provenance footer/],
       ['go-ahead', 'provenance footer', /missing required remote provenance footer/],
+      ['implement', 'provenance footer', /missing required remote provenance footer/],
       ['setup-flow', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['triage', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['backlog-audit', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['to-tickets', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['handoff', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['go-ahead', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
+      ['implement', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['setup-flow', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['triage', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['backlog-audit', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['to-tickets', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['handoff', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['go-ahead', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
+      ['implement', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['setup-flow', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['triage', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['backlog-audit', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['to-tickets', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['handoff', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['go-ahead', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
+      ['implement', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
     ];
 
     const stripMarkerAcrossSkillDir = (dir, marker) => {
@@ -880,61 +902,65 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     }
   });
 
-  it('enforces required directory, multi-file references, and boundaries for go-ahead', () => {
-    const missingGoAheadRoot = createFullValidRepo(makeTempDir('missing-go-ahead-'));
-    fs.rmSync(path.join(missingGoAheadRoot, 'skills', 'go-ahead'), {
-      recursive: true,
-      force: true,
-    });
-    assert.throws(
-      () => validateRepo(missingGoAheadRoot),
-      /Missing required skill directory: skills\/go-ahead/,
-    );
-    assert.equal(validateRepo(missingGoAheadRoot, { allowMissingSkills: true }).ok, true);
+  const multiRefSkills = [
+    ['go-ahead', ['wave-planning.md', 'execution-and-resume.md', 'review-and-pr.md'], 'execution-and-resume.md'],
+    ['implement', ['intake-and-gate.md', 'review-loop.md', 'push-and-merge.md'], 'review-loop.md'],
+  ];
 
-    const refNames = ['wave-planning.md', 'execution-and-resume.md', 'review-and-pr.md'];
-    for (const refName of refNames) {
-      const missingRefDir = createValidSkill(makeTempDir('go-ahead-missing-ref-'), 'go-ahead');
-      fs.rmSync(path.join(missingRefDir, 'references', refName));
+  for (const [skill, refNames, subRefHost] of multiRefSkills) {
+    it(`enforces required directory, multi-file references, and boundaries for ${skill}`, () => {
+      const missingRoot = createFullValidRepo(makeTempDir(`missing-${skill}-`));
+      fs.rmSync(path.join(missingRoot, 'skills', skill), {
+        recursive: true,
+        force: true,
+      });
       assert.throws(
-        () => validateSkillDir(missingRefDir),
-        new RegExp(`Missing required file go-ahead/references/${refName.replace('.', '\\.')}`),
+        () => validateRepo(missingRoot),
+        new RegExp(`Missing required skill directory: skills/${skill}`),
       );
+      assert.equal(validateRepo(missingRoot, { allowMissingSkills: true }).ok, true);
 
-      const blankRefDir = createValidSkill(makeTempDir('go-ahead-blank-ref-'), 'go-ahead');
-      writeFile(path.join(blankRefDir, 'references', refName), '  \r\n\t ');
-      assert.throws(
-        () => validateSkillDir(blankRefDir),
-        new RegExp(`File go-ahead/references/${refName.replace('.', '\\.')} must not be empty`),
-      );
-    }
+      for (const refName of refNames) {
+        const missingRefDir = createValidSkill(makeTempDir(`${skill}-missing-ref-`), skill);
+        fs.rmSync(path.join(missingRefDir, 'references', refName));
+        assert.throws(
+          () => validateSkillDir(missingRefDir),
+          new RegExp(`Missing required file ${skill}/references/${refName.replace('.', '\\.')}`),
+        );
 
-    const targets = ['SKILL.md', ...refNames.map((name) => path.join('references', name))];
-    for (const relTarget of targets) {
-      const pathParent = makeTempDir('go-ahead-path-');
-      const pathSkillDir = createValidSkill(pathParent, 'go-ahead');
-      fs.appendFileSync(path.join(pathSkillDir, relTarget), '\nSee ../parent-skill/SKILL.md\n');
-      assert.throws(() => validateSkillDir(pathSkillDir), /Forbidden relative path/);
+        const blankRefDir = createValidSkill(makeTempDir(`${skill}-blank-ref-`), skill);
+        writeFile(path.join(blankRefDir, 'references', refName), '  \r\n\t ');
+        assert.throws(
+          () => validateSkillDir(blankRefDir),
+          new RegExp(`File ${skill}/references/${refName.replace('.', '\\.')} must not be empty`),
+        );
+      }
 
-      const tddParent = makeTempDir('go-ahead-tdd-');
-      const tddSkillDir = createValidSkill(tddParent, 'go-ahead');
+      const targets = ['SKILL.md', ...refNames.map((name) => path.join('references', name))];
+      for (const relTarget of targets) {
+        const pathSkillDir = createValidSkill(makeTempDir(`${skill}-path-`), skill);
+        fs.appendFileSync(path.join(pathSkillDir, relTarget), '\nSee ../parent-skill/SKILL.md\n');
+        assert.throws(() => validateSkillDir(pathSkillDir), /Forbidden relative path/);
+
+        const tddSkillDir = createValidSkill(makeTempDir(`${skill}-tdd-`), skill);
+        fs.appendFileSync(
+          path.join(tddSkillDir, relTarget),
+          '\nAlways run TDD and format pull request body automatically.\n',
+        );
+        assert.throws(() => validateSkillDir(tddSkillDir), /Prescriptive coding\/TDD directive/);
+      }
+
+      const brokenSubRefDir = createValidSkill(makeTempDir(`${skill}-broken-subref-`), skill);
       fs.appendFileSync(
-        path.join(tddSkillDir, relTarget),
-        '\nAlways run TDD and format pull request body automatically.\n',
+        path.join(brokenSubRefDir, 'references', subRefHost),
+        '\nNext step: `./references/missing.md`.\n',
       );
-      assert.throws(() => validateSkillDir(tddSkillDir), /Prescriptive coding\/TDD directive/);
-    }
-
-    const brokenSubRefDir = createValidSkill(makeTempDir('go-ahead-broken-subref-'), 'go-ahead');
-    fs.appendFileSync(
-      path.join(brokenSubRefDir, 'references', 'execution-and-resume.md'),
-      '\nNext step: `./references/missing.md`.\n',
-    );
-    assert.throws(
-      () => validateSkillDir(brokenSubRefDir),
-      /Missing required file go-ahead\/references\/missing\.md/,
-    );
-  });
+      assert.throws(
+        () => validateSkillDir(brokenSubRefDir),
+        new RegExp(`Missing required file ${skill}/references/missing\\.md`),
+      );
+    });
+  }
 
   it('exits non-zero from CLI on invalid fixture or unknown flag', () => {
     const badRoot = makeTempDir('cli-bad-');

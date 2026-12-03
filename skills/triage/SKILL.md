@@ -11,7 +11,7 @@ Evaluate a single ticket or a small batch (`<= 10`) to assign mutually exclusive
 
 **Boundaries:**
 - Never edit repository source code. Stop cleanly after applying approved tracker updates and emitting the Execution Receipt (or after reporting no-op / skipped outcomes).
-- Never auto-invoke other skills (`setup-flow`, `backlog-audit`, `to-tickets`, `handoff`). Emit harness-neutral guidance when another skill is needed (for example: `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`).
+- Never auto-invoke other skills (`setup-flow`, `backlog-audit`, `to-tickets`, `handoff`, `implement`). Emit harness-neutral guidance when another skill is needed (for example: `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`).
 - Use **Single Mode** below for 1 explicit ticket ID. For `untriaged` or `2+` explicit ticket IDs (**Batch Mode**), load and follow `./references/batch-wave.md` in full.
 
 ---

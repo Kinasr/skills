@@ -11,7 +11,7 @@ Reference templates for `setup-flow`. Target-repository files created or updated
 - **Multi-agent mode path:** `.agents/work-tracking.md`
 - **Claude-only mode path:** `.claude/work-tracking.md`
 
-Read strictly on demand by work-tracking skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`). Never auto-loaded on general coding turns.
+Read strictly on demand by work-tracking skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`, `implement`). Never auto-loaded on general coding turns.
 
 ```markdown
 # Work Tracking Config
@@ -44,7 +44,7 @@ Schema: 1
   - `custom`: specify the CLI binary or MCP server name, target board/project identifier, and probed `native_deps=true|false`.
 - **Untriaged Signal:** `missing workflow label` (default for label-based trackers; matches open tickets holding none of `Workflow States` and not in `Excluded Active/Terminal States`), or an explicit intake column/status for board trackers (e.g., `status:Triage`).
 - **Priority Labels:** Defaults to `none`. When set (comma-separated, highest priority first), `triage` and `backlog-audit` order **Actionable Frontier** items `bug` first, then by `Priority Labels` order, then oldest `updated_at`.
-- **Lite Planner / Full Planner:** Free-text user-facing hints printed verbatim by `triage` when routing to `ready:lite` or `ready:design`. Skills never auto-invoke planners.
+- **Lite Planner / Full Planner:** Free-text user-facing hints printed verbatim by `triage` and `implement` when routing to `ready:lite` or `ready:design`. Skills never auto-invoke planners.
 - **Linking Rule:** Prose link tokens used in ticket bodies when `native_deps=false` (and written alongside native links at ticket creation by `to-tickets` and when `triage` discovers `Blocked by` edges).
 - **ID Pattern:** `none` uses built-in allowlists (`#N` / `^\d+$` after stripping `#`, and `^[A-Z][A-Z0-9]+-\d+$`). Provide a regex here if the custom tracker uses another ticket key format.
 

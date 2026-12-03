@@ -12,7 +12,7 @@ Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topolo
 **Hard Boundaries:**
 - Never prescribe worker coding practices, TDD workflows, commit-message styles, or PR body formatting templates beyond the Passive Rules file's `Closing Rule`.
 - Never auto-merge pull requests to the default branch or mutate `in-progress` tracker labels mid-run.
-- Never auto-invoke other skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`); emit harness-neutral commands when another skill is needed.
+- Never auto-invoke other skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `implement`); emit harness-neutral commands when another skill is needed.
 - Hosts without fresh-context subagents must halt before reading any repository source code and emit the top-1 `ready:direct` fallback (`./references/wave-planning.md`).
 
 ---
