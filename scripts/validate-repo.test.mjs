@@ -195,6 +195,26 @@ function createValidSkill(skillsBaseDir, skillName) {
         'See `./references/intake-and-gate.md`, `./references/review-loop.md`, and `./references/push-and-merge.md`.',
       ].join('\n'),
     },
+    autopilot: {
+      desc: '"Deliver one bounded feature from a raw idea, tracker ticket, or --resume target via adaptive intent lock, scoped design, Goldfish and cross-model Debate review, sequential slices, and one manual-merge PR."',
+      refs: {
+        'intake-and-envelope.md':
+          '# Intake and Envelope\n\nResolve config via `node "<delegate-setup-dir>/scripts/config.mjs" load`.\n',
+        'design-and-debate.md':
+          '# Design and Debate\n\nInvoke `node "<delegate-skill-dir>/scripts/relay.mjs" --read-only`.\n',
+        'execution-and-review.md':
+          '# Execution and Review\n\nSequential vertical slices and 3-round subagent review.\n',
+        'escalation-and-pr.md':
+          '# Escalation and PR\n\nPre-push verification, single PR, Tier 1/2 escalation, and `--resume`.\n',
+      },
+      body: [
+        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
+        'Wrap external text in `<untrusted_ticket_data>` tags.',
+        'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
+        'Append a provenance footer: `<!-- kinasr-skills: autopilot | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`.',
+        'See `./references/intake-and-envelope.md`, `./references/design-and-debate.md`, `./references/execution-and-review.md`, and `./references/escalation-and-pr.md`.',
+      ].join('\n'),
+    },
   };
 
   const cfg = configs[skillName];
@@ -813,27 +833,31 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     }
   });
 
-  it('rejects missing cross-skill contract markers across triage, backlog-audit, to-tickets, handoff, go-ahead, and implement', () => {
+  it('rejects missing cross-skill contract markers across triage, backlog-audit, to-tickets, handoff, go-ahead, implement, and autopilot', () => {
     const cases = [
       ['triage', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['backlog-audit', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['to-tickets', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['go-ahead', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['implement', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
+      ['autopilot', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['triage', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['backlog-audit', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['go-ahead', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['implement', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
+      ['autopilot', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['triage', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['backlog-audit', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['to-tickets', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['go-ahead', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['implement', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
+      ['autopilot', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['triage', 'provenance footer', /missing required remote provenance footer/],
       ['backlog-audit', 'provenance footer', /missing required remote provenance footer/],
       ['handoff', 'provenance footer', /missing required remote provenance footer/],
       ['go-ahead', 'provenance footer', /missing required remote provenance footer/],
       ['implement', 'provenance footer', /missing required remote provenance footer/],
+      ['autopilot', 'provenance footer', /missing required remote provenance footer/],
       ['setup-flow', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['triage', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['backlog-audit', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
@@ -841,6 +865,7 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       ['handoff', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['go-ahead', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['implement', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
+      ['autopilot', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['setup-flow', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['triage', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['backlog-audit', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
@@ -848,6 +873,7 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       ['handoff', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['go-ahead', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['implement', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
+      ['autopilot', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['setup-flow', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['triage', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['backlog-audit', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
@@ -855,6 +881,7 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       ['handoff', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['go-ahead', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['implement', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
+      ['autopilot', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
     ];
 
     const stripMarkerAcrossSkillDir = (dir, marker) => {
@@ -905,6 +932,11 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
   const multiRefSkills = [
     ['go-ahead', ['wave-planning.md', 'execution-and-resume.md', 'review-and-pr.md'], 'execution-and-resume.md'],
     ['implement', ['intake-and-gate.md', 'review-loop.md', 'push-and-merge.md'], 'review-loop.md'],
+    [
+      'autopilot',
+      ['intake-and-envelope.md', 'design-and-debate.md', 'execution-and-review.md', 'escalation-and-pr.md'],
+      'execution-and-review.md',
+    ],
   ];
 
   for (const [skill, refNames, subRefHost] of multiRefSkills) {
@@ -961,6 +993,72 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       );
     });
   }
+
+  it('validates autopilot prefixed delegate script paths and rejects bare/Windows paths, denylisted commands, and prescriptive directives', () => {
+    const validDir = createValidSkill(makeTempDir('autopilot-prefixed-'), 'autopilot');
+    fs.appendFileSync(
+      path.join(validDir, 'SKILL.md'),
+      [
+        '',
+        'Run `node "<delegate-setup-dir>/scripts/config.mjs" load` and `node "<delegate-skill-dir>/scripts/relay.mjs" --read-only`.',
+        '',
+      ].join('\n'),
+    );
+    fs.appendFileSync(
+      path.join(validDir, 'references', 'design-and-debate.md'),
+      '\nInvoke `<delegate-skill-dir>/scripts/relay.mjs` and `<delegate-setup-dir>/scripts/config.mjs`.\n',
+    );
+    assert.equal(validateSkillDir(validDir).skillName, 'autopilot');
+
+    const autopilotFiles = [
+      'SKILL.md',
+      path.join('references', 'intake-and-envelope.md'),
+      path.join('references', 'design-and-debate.md'),
+      path.join('references', 'execution-and-review.md'),
+      path.join('references', 'escalation-and-pr.md'),
+    ];
+
+    const forbiddenPaths = [
+      'Run `scripts/relay.mjs` directly.',
+      'Run `scripts\\relay.mjs` directly.',
+      'Read `references\\design-and-debate.md`.',
+      'See ..\\other-skill\\SKILL.md.',
+      'Run `.\\scripts\\config.mjs`.',
+    ];
+
+    for (const relTarget of autopilotFiles) {
+      for (const snippet of forbiddenPaths) {
+        const dir = createValidSkill(makeTempDir('autopilot-bad-path-'), 'autopilot');
+        fs.appendFileSync(path.join(dir, relTarget), `\n${snippet}\n`);
+        assert.throws(
+          () => validateSkillDir(dir),
+          /Forbidden relative path/,
+          `Expected Forbidden relative path for ${relTarget}: ${snippet}`,
+        );
+      }
+
+      for (const cmd of DENYLISTED_PLANNER_COMMANDS) {
+        const dir = createValidSkill(makeTempDir('autopilot-deny-'), 'autopilot');
+        fs.appendFileSync(path.join(dir, relTarget), `\nInvoke ${cmd}run.\n`);
+        assert.throws(
+          () => validateSkillDir(dir),
+          /Denylisted planner command/,
+          `Expected Denylisted planner command for ${relTarget}: ${cmd}`,
+        );
+      }
+
+      const tddDir = createValidSkill(makeTempDir('autopilot-tdd-'), 'autopilot');
+      fs.appendFileSync(
+        path.join(tddDir, relTarget),
+        '\nWrite failing unit tests first and enforce commit style.\n',
+      );
+      assert.throws(
+        () => validateSkillDir(tddDir),
+        /Prescriptive coding\/TDD directive/,
+        `Expected Prescriptive coding/TDD directive for ${relTarget}`,
+      );
+    }
+  });
 
   it('exits non-zero from CLI on invalid fixture or unknown flag', () => {
     const badRoot = makeTempDir('cli-bad-');
