@@ -4,14 +4,14 @@ Work-orchestration and session-hygiene skills around AI coding agents and extern
 
 ## Scope Boundary
 
-`kinasr-skills` coordinates repository work-tracking setup, ticket triage, single-repo backlog dependency auditing, post-plan ticket slicing, parallel `ready:direct` wave execution across isolated worktrees (with one fresh-context read-only Adversarial PR Review pass and single combined `Closing Rule` PR creation), single-ticket implementation with a capped fresh-context review-and-fix loop (`implement`), and git-grounded session handoffs. Worker coding practices, TDD workflows, debugging, commit-message styles, and user-defined PR body templates remain unscripted/manual for the host coding agent and user; `implement` writes only its own fixed PR body sections. PR merging remains manual except `implement --merge <PR>`, which merges a PR on an `implement/<id>-*` branch only when the user runs it and confirms.
+`kinasr-skills` coordinates repository work-tracking setup, ticket triage, single-repo backlog dependency auditing, post-plan ticket slicing, parallel `ready:direct` wave execution across isolated worktrees (with one fresh-context read-only Adversarial PR Review pass and single combined `Closing Rule` PR creation), single-ticket implementation with a capped fresh-context review-and-fix loop (`implement`), intent-locked autonomous feature delivery from a raw idea, ticket, or `--resume` target through scoped design, Goldfish and cross-model Debate review, `<= 5` sequential slices, and one manual-merge PR (`autopilot`), and git-grounded session handoffs. Worker coding practices, TDD workflows, debugging, commit-message styles, and user-defined PR body templates remain unscripted/manual for the host coding agent and user; `implement` and `autopilot` write only their own fixed PR body sections. PR merging remains manual except `implement --merge <PR>`, which merges a PR on an `implement/<id>-*` branch (never `autopilot/*` branches) only when the user runs it and confirms.
 
 - **Zero symlinks:** Self-contained `skills/<name>/` directories compatible with macOS, Linux, and Windows checkouts as well as standalone directory copies.
-- **Explicit user control:** All seven skills declare `disable-model-invocation: true`, never auto-invoke each other, and enforce `Propose -> Approve -> Apply` with execution receipts on mutating writes.
+- **Explicit user control:** All eight skills declare `disable-model-invocation: true`, never auto-invoke each other, and enforce `Propose -> Approve -> Apply` with execution receipts on mutating writes.
 
 ---
 
-## 7-Skill Lifecycle & Planners
+## 8-Skill Lifecycle & Planners
 
 | Skill | Purpose |
 | --- | --- |
@@ -22,6 +22,15 @@ Work-orchestration and session-hygiene skills around AI coding agents and extern
 | `go-ahead` | *(Optional)* Orchestrate unblocked `ready:direct` ticket waves across isolated worktrees, run one read-only Adversarial PR Review pass, open one combined PR (`Closing Rule`, never auto-merging), and propose untriaged `bug`-only out-of-scope issues (supports `--resume`). |
 | `implement` | *(Optional)* Implement one `ready:direct` ticket, or one `ready:lite` ticket with the plan file from your `Lite Planner` (`implement <id> --plan <plan-file>`), in the current session, run up to 3 fresh-context read-only review rounds with at most 2 fix passes, push the reviewed commit once to a ready or draft PR (`Closing Rule`), and squash-merge only on `implement --merge <PR>` with confirmation. |
 | `handoff` | Print a git-grounded session handoff snapshot directly to chat first, and optionally preview a `[REDACTED]` secret-scrubbed remote ticket comment for approval before posting. |
+| `autopilot` | *(Optional)* Deliver one bounded feature from a raw idea, tracker ticket, or `--resume` target via adaptive intent lock, auto-routing (`direct` \| `lite` \| `design`), Stage 1 Goldfish and Stage 2 cross-model `delegate-skills` Debate, `<= 5` sequential slices on `autopilot/<id>-<slug>`, 3-round host-subagent code review, and one manual-merge PR (`Closing Rule`). |
+
+### Skill Selection Matrix
+
+| Skill | Starting State | Scope & Execution Model |
+| --- | --- | --- |
+| `implement` | One triaged `ready:direct` ticket, or one `ready:lite` ticket with an existing user `--plan` file | Single-ticket implementation in the current session, up to 3 review rounds, 1 PR, and optional `implement --merge <PR>` |
+| `go-ahead` | Multiple unblocked `ready:direct` tickets already sliced on the tracker | Topological parallel waves across isolated git worktrees, 1 PR review pass, and 1 combined manual-merge PR |
+| `autopilot` | A raw feature idea, an untriaged or `needs-info` ticket, or a triaged feature needing end-to-end design, cross-model debate, and delivery | Adaptive intent intake, initial auto-route, Lite/Full design + Goldfish & Debate review, `<= 5` sequential slices on `autopilot/<id>-<slug>`, and 1 manual-merge PR |
 
 ### Pairing with Planners
 
@@ -37,11 +46,11 @@ By default, `kinasr-skills` pairs smoothly with [EGM (Elephant-Goldfish Model)](
 | --- | --- | --- | --- |
 | **Antigravity CLI (`agy`)** | Executed (`2026-11-26`, `v0.1.0`) — see [#6](https://github.com/Kinasr/skills/issues/6) | Maintained | Verified clean `agy plugin install`, `agy plugin validate --strict` (5 skills, 0 errors), and live GitHub (`gh`) smoke checks across all 5 skills including `invoke_subagent` wave `triage` (`glab` skipped — not installed). |
 | **Antigravity App** | Unverified (manual copy) | Maintained | Interactive command forms remain unverified until tested. |
-| **Antigravity for IDEs / Standalone IDE** | Unverified interactive command forms | — | Standalone Antigravity IDE lacks `invoke_subagent`; batch `triage` warns, names the top-priority single-ticket command, and halts; `go-ahead` names the top-ranked unblocked `ready:direct` ticket and halts; `implement` halts before reading repository source. |
+| **Antigravity for IDEs / Standalone IDE** | Unverified interactive command forms | — | Standalone Antigravity IDE lacks `invoke_subagent`; batch `triage` warns, names the top-priority single-ticket command, and halts; `go-ahead` names the top-ranked unblocked `ready:direct` ticket and halts; `implement` and `autopilot` halt before reading repository source (`autopilot` via its Zero-Code-Read Subagent Probe). |
 | **Claude Code** | Executed (`2026-11-26`, `v0.1.0`) — see [#8](https://github.com/Kinasr/skills/issues/8) | Maintained | Verified `claude plugin marketplace add Kinasr/skills && claude plugin install kinasr-skills@kinasr-skills` (Claude Code `2.1.323`, 5 skills, 0 parse errors) and live GitHub (`gh`) Dry-Run + approved `Apply` smoke checks across all 5 skills, including opt-in `CLAUDE.md` `@AGENTS.md` imports and `Explore` subagent `triage`. |
 | **Codex CLI, Cursor, generic `skills/`** | Deferred to [#2](https://github.com/Kinasr/skills/issues/2) | Tracked in [#2](https://github.com/Kinasr/skills/issues/2) | `npx skills add Kinasr/skills --list` discovery verified (`2026-11-27`, `6` skills); full multi-harness packaging and runtime checks remain tracked in [#2](https://github.com/Kinasr/skills/issues/2). |
 
-*(Built-in local Markdown file tracking is also deferred to [#1](https://github.com/Kinasr/skills/issues/1). Release `v0.2.0` adds `go-ahead` ([design spec](docs/designs/go-ahead.md)) with cross-OS CI validation passing across 6 skills; live runtime smoke checks for `go-ahead` on Antigravity CLI and Claude Code are pending post-release execution. Release `v0.3.0` makes the `backlog-audit` default report compact and action-oriented (summary, numbered fixes, next steps) with an opt-in `detailed` view. Release `v0.4.0` adds Claude-only setup mode (`CLAUDE.md` + `.claude/work-tracking.md`) to `setup-flow`, with `.agents/` → `.claude/` config resolution and `CONFIG_CONFLICT` warnings across all 6 skills. Release `v0.4.1` adds the reviewed design for a proposed 7th skill, `implement` ([design spec](docs/designs/implement.md)); no skill behavior changes. Release `v0.5.0` adds `implement` as the 7th skill: one `ready:direct` or `ready:lite` ticket, a single approval gate, up to 3 fresh-context read-only review rounds with at most 2 fix passes, one push to a ready or draft PR, and squash-merge only on `implement --merge <PR>`; live runtime smoke checks for `implement` are pending post-release execution. Release `v0.5.1` records those smoke checks (14 of 15 pass; required-checks merge untested on a free private repo) and fixes what they found in `implement`: branch slugs are computed by a command so `--merge` no longer refuses over-long branches, the PR body holds only the skill's own sections, and merge-mode halts get a defined receipt. Release `v0.5.2` makes EGM Lite the default `Lite Planner` hint, and `implement` now hands `ready:lite` planning to that planner: without a plan it halts with `NEEDS_PLAN` and prints the hint, and `implement <id> --plan <plan-file>` uses the planner's plan file at the gate.)*
+*(Built-in local Markdown file tracking is also deferred to [#1](https://github.com/Kinasr/skills/issues/1). Release `v0.2.0` adds `go-ahead` ([design spec](docs/designs/go-ahead.md)) with cross-OS CI validation passing across 6 skills; live runtime smoke checks for `go-ahead` on Antigravity CLI and Claude Code are pending post-release execution. Release `v0.3.0` makes the `backlog-audit` default report compact and action-oriented (summary, numbered fixes, next steps) with an opt-in `detailed` view. Release `v0.4.0` adds Claude-only setup mode (`CLAUDE.md` + `.claude/work-tracking.md`) to `setup-flow`, with `.agents/` → `.claude/` config resolution and `CONFIG_CONFLICT` warnings across all 6 skills. Release `v0.4.1` adds the reviewed design for a proposed 7th skill, `implement` ([design spec](docs/designs/implement.md)); no skill behavior changes. Release `v0.5.0` adds `implement` as the 7th skill: one `ready:direct` or `ready:lite` ticket, a single approval gate, up to 3 fresh-context read-only review rounds with at most 2 fix passes, one push to a ready or draft PR, and squash-merge only on `implement --merge <PR>`; live runtime smoke checks for `implement` are pending post-release execution. Release `v0.5.1` records those smoke checks (14 of 15 pass; required-checks merge untested on a free private repo) and fixes what they found in `implement`: branch slugs are computed by a command so `--merge` no longer refuses over-long branches, the PR body holds only the skill's own sections, and merge-mode halts get a defined receipt. Release `v0.5.2` makes EGM Lite the default `Lite Planner` hint, and `implement` now hands `ready:lite` planning to that planner: without a plan it halts with `NEEDS_PLAN` and prints the hint, and `implement <id> --plan <plan-file>` uses the planner's plan file at the gate. Post-`v0.5.2` adds `autopilot` as the 8th skill ([design spec](docs/designs/autopilot.md)) with static repository validation and unit tests passing across 8 skills; `autopilot` remains unverified in Verification Status on Antigravity CLI and Claude Code until post-implementation live runtime smoke checks complete.)*
 
 ### Installation & Invocation
 
@@ -51,7 +60,7 @@ By default, `kinasr-skills` pairs smoothly with [EGM (Elephant-Goldfish Model)](
 agy plugin install https://github.com/Kinasr/skills
 ```
 
-Invoke skills manually using `/kinasr-skills:<skill>` (for example: `/kinasr-skills:setup-flow`, `/kinasr-skills:triage`, `/kinasr-skills:backlog-audit`, `/kinasr-skills:to-tickets`, `/kinasr-skills:go-ahead`, `/kinasr-skills:implement`, `/kinasr-skills:handoff`).
+Invoke skills manually using `/kinasr-skills:<skill>` (for example: `/kinasr-skills:setup-flow`, `/kinasr-skills:triage`, `/kinasr-skills:backlog-audit`, `/kinasr-skills:to-tickets`, `/kinasr-skills:go-ahead`, `/kinasr-skills:implement`, `/kinasr-skills:handoff`, `/kinasr-skills:autopilot`).
 
 #### Antigravity App (Manual Folder Copy)
 
@@ -60,7 +69,7 @@ Copy `plugin.json`, `README.md`, `LICENSE`, and `skills/` into your local Antigr
 - **macOS / Linux:** `~/.gemini/config/plugins/kinasr-skills/`
 - **Windows:** `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`
 
-> **Note:** Standalone Antigravity IDE lacks `invoke_subagent` (so batch `triage` halts with a single-ticket fallback notice, `go-ahead` halts with a top-1 `ready:direct` fallback notice, and `implement` halts before reading repository source), and interactive command forms in both Antigravity App and the Antigravity for IDEs extension remain unverified until tested.
+> **Note:** Standalone Antigravity IDE lacks `invoke_subagent` (so batch `triage` halts with a single-ticket fallback notice, `go-ahead` halts with a top-1 `ready:direct` fallback notice, and `implement` and `autopilot` halt before reading repository source — `autopilot` via its Zero-Code-Read Subagent Probe), and interactive command forms in both Antigravity App and the Antigravity for IDEs extension remain unverified until tested.
 
 #### Claude Code
 
@@ -78,10 +87,10 @@ Each skill directory (`skills/<name>/`) is self-contained and discoverable via t
 # List discovered skills without installing
 npx skills add Kinasr/skills --list
 
-# Install all 7 skills interactively (choose target agents and scope)
+# Install all 8 skills interactively (choose target agents and scope)
 npx skills add Kinasr/skills
 
-# Install all 7 skills globally without prompts
+# Install all 8 skills globally without prompts
 npx skills add Kinasr/skills -g -y
 
 # Install a single skill (for example, go-ahead)
@@ -93,7 +102,7 @@ npx skills add Kinasr/skills --skill go-ahead
 ### Manual Upgrades & Conflicting Local Skills
 
 - **Manual directory upgrades:** Before copying an updated release into `~/.gemini/config/plugins/kinasr-skills/` (or `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`), **delete the existing plugin directory first** so obsolete files do not remain behind.
-- **Conflicting standalone local skills:** Because this plugin uses bare skill names (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `go-ahead`, `implement`, `handoff`), back up or remove any conflicting pre-existing standalone local skills (such as `~/.gemini/config/skills/triage/` or `~/.claude/skills/triage/`) to prevent shadowing or command collisions.
+- **Conflicting standalone local skills:** Because this plugin uses bare skill names (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `go-ahead`, `implement`, `handoff`, `autopilot`), back up or remove any conflicting pre-existing standalone local skills (such as `~/.gemini/config/skills/triage/` or `~/.claude/skills/triage/`) to prevent shadowing or command collisions.
 
 ---
 
@@ -129,7 +138,7 @@ If you use Claude Code exclusively, choose `claude-only` during `setup-flow`:
 
 ### On-Demand Skill Configuration (`.agents/work-tracking.md` or `.claude/work-tracking.md`)
 
-Read strictly on demand by the 7 skills (`Schema: 1`):
+Read strictly on demand by the 8 skills (`Schema: 1`):
 
 ```markdown
 # Work Tracking Config
@@ -152,7 +161,7 @@ Schema: 1
 - **Stale Days:** 30
 ```
 
-*(Optional `- **ID Pattern:** ...` can be added for custom tracker keys.)*
+*(Optional `- **ID Pattern:** ...` can be added for custom tracker keys. `autopilot` also reads two optional repo-shared `Schema: 1` policy keys without breaking existing configs: `- **Decision Label:** needs-decision` [default `needs-decision` kept outside `Workflow States`, or `none` to use `needs-info` alone] and `- **Max Debate Rounds:** 2` [positive integer cap for Stage 2 Debate]. Optional external Stage 2 cross-model Debate lanes—`debate` and optional `debate-2`, restricted in v1 to `claude`, `agy`, `opencode`, and `codex`—are resolved from global/agent `delegate-setup` config rather than stored in `.agents/work-tracking.md` or `.claude/work-tracking.md`.)*
 
 ### Zero-Config Fallback (`gh` / `glab`)
 

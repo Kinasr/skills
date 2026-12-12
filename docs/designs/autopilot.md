@@ -1,7 +1,7 @@
 # autopilot: Intent-Locked Autonomous Delivery Skill
 
 *   **Author:** kinasr
-*   **Status:** Accepted
+*   **Status:** Implemented
 *   **Date:** 2026-12-12
 
 --------------------------------------------------------------------------------

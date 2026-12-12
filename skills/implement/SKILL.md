@@ -13,7 +13,7 @@ Take one triaged ticket to a pull request in the current session: check eligibil
 - One ticket per run. Multi-ticket batches belong to `go-ahead`.
 - Never merge without `--merge <PR>` and an explicit user yes. Never pass admin-override or bypass flags.
 - Never prescribe coding practices, test styles, or commit-message formats; write only this skill's own fixed PR body sections.
-- Never auto-invoke other skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`) or planners; print the command or the configured planner hint instead. `implement` never writes a `ready:lite` plan itself: it uses only the `--plan` file the user's planner produced.
+- Never auto-invoke other skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`, `autopilot`) or planners; print the command or the configured planner hint instead. `implement` never writes a `ready:lite` plan itself: it uses only the `--plan` file the user's planner produced.
 - In ticket mode, hosts without fresh-context subagents halt before reading any repository source: a review in the same context is not independent.
 - Never push code with an unresolved `SECURITY` blocker or a `REVIEW_FAILED` / `REVIEWER_WRITE` review. Never force-push.
 

@@ -11,6 +11,7 @@ export const REQUIRED_SKILLS = [
   'handoff',
   'go-ahead',
   'implement',
+  'autopilot',
 ];
 
 export const DENYLISTED_PLANNER_COMMANDS = [
@@ -32,10 +33,31 @@ export const FORBIDDEN_PATH_REGEX =
 export const PRESCRIPTIVE_CODING_REGEX =
   /\b(write (failing )?unit tests? first|red-green-refactor|run tdd|enforce commit style|format pull request body)\b/i;
 
-const UNTRUSTED_DATA_SKILLS = new Set(['triage', 'backlog-audit', 'to-tickets', 'go-ahead', 'implement']);
-const STATE_DRIFT_SKILLS = new Set(['triage', 'backlog-audit', 'go-ahead', 'implement']);
-const CIRCUIT_OPEN_SKILLS = new Set(['triage', 'backlog-audit', 'to-tickets', 'go-ahead', 'implement']);
-const PROVENANCE_FOOTER_SKILLS = new Set(['triage', 'backlog-audit', 'handoff', 'go-ahead', 'implement']);
+const UNTRUSTED_DATA_SKILLS = new Set([
+  'triage',
+  'backlog-audit',
+  'to-tickets',
+  'go-ahead',
+  'implement',
+  'autopilot',
+]);
+const STATE_DRIFT_SKILLS = new Set(['triage', 'backlog-audit', 'go-ahead', 'implement', 'autopilot']);
+const CIRCUIT_OPEN_SKILLS = new Set([
+  'triage',
+  'backlog-audit',
+  'to-tickets',
+  'go-ahead',
+  'implement',
+  'autopilot',
+]);
+const PROVENANCE_FOOTER_SKILLS = new Set([
+  'triage',
+  'backlog-audit',
+  'handoff',
+  'go-ahead',
+  'implement',
+  'autopilot',
+]);
 const PROVENANCE_FOOTER_REGEX =
   /(?:provenance\s+(?:\S+\s+){0,2}footer|<!--\s*kinasr-skills:|\[kinasr-skills:)/i;
 const CONFIG_RESOLUTION_SKILLS = new Set(REQUIRED_SKILLS);
