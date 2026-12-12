@@ -14,6 +14,7 @@
     "Triage untriaged issues and propose readiness states",
     "Audit the open backlog for blockers and stale items",
     "Orchestrate parallel ready:direct tickets and open a combined PR",
-    "Implement one ready ticket, review it, and open a PR"
+    "Implement one ready ticket, review it, and open a PR",
+    "Autopilot a feature idea or ticket from intent lock through design, review, and PR"
   ]
 }
