@@ -37,7 +37,7 @@ Use the exact schemas and merge rules in `./references/templates.md`.
 
 ## 2. Collect Configuration
 
-Read `./references/templates.md` and present prefilled defaults (from the resolved config file—`.agents/work-tracking.md` or `.claude/work-tracking.md`—or legacy files / inferred remote) to confirm or customize every field:
+Read `./references/templates.md` and present prefilled defaults (from the resolved config file—`.agents/work-tracking.md` or `.claude/work-tracking.md`—or legacy files / inferred remote) to confirm or customize every core field (`0–15`), plus optional `Schema: 1` keys (`16–17`, kept optional for backward compatibility with existing `Schema: 1` configs):
 
 0. `Layout mode`: `multi-agent` (default: `./AGENTS.md` + `.agents/work-tracking.md`) or `claude-only` (`CLAUDE.md` + `.claude/work-tracking.md`). Prefill `claude-only` only when `.claude/work-tracking.md` exists and `.agents/work-tracking.md` does not; otherwise prefill `multi-agent`.
 1. `Tracker`: `github`, `gitlab`, or `custom`
@@ -55,12 +55,14 @@ Read `./references/templates.md` and present prefilled defaults (from the resolv
 13. `ID Pattern`: `none` (default) or custom regex override for non-standard ticket keys
 14. `Max Backlog Scan`: `150` (default)
 15. `Stale Days`: `30` (default)
+16. `Decision Label` *(optional)*: `needs-decision` (default when enabled; kept outside `Workflow States`) or `none` (skip probing and tagging a `Decision Label`)
+17. `Max Debate Rounds` *(optional)*: `2` (default; positive integer cap for `autopilot` Stage 2 Debate)
 
 Also ask the user:
 - **Existing `CLAUDE.md` opt-in (`multi-agent` mode only, and only if `./CLAUDE.md` or `.claude/CLAUDE.md` already exists and lacks the import):** whether to insert `@AGENTS.md` (in `./CLAUDE.md`) or `@../AGENTS.md` (in `.claude/CLAUDE.md`) at the top of that file. Never create `CLAUDE.md` or `.claude/CLAUDE.md` for import purposes, and never propose this import in `claude-only` mode.
 - **Mode switch cleanup (only if files from the other layout exist—e.g., `.agents/work-tracking.md` or `## Work Tracking` in `./AGENTS.md` when choosing `claude-only`, or `.claude/work-tracking.md` or `## Work Tracking` in `CLAUDE.md` when choosing `multi-agent`):** whether to delete the stale config file and `## Work Tracking` section (plus any stale `@AGENTS.md` / `@../AGENTS.md` import line when `./AGENTS.md` is deleted or becomes empty) per `./references/templates.md` (recommended) or keep them (which triggers `CONFIG_CONFLICT` warnings in downstream skills). Prefill the new config from the old values.
 - **Legacy files (only if detected):** whether to archive to `.agents/archive/` (multi-agent) or `.claude/archive/` (claude-only), remove, or keep them.
-- **Workflow labels (if tracker supports labels and CLI/MCP is authenticated):** whether to initialize missing labels from `Workflow States`, `Ticket Types`, and `Priority Labels`.
+- **Workflow labels (if tracker supports labels and CLI/MCP is authenticated):** whether to initialize missing labels from `Workflow States`, `Ticket Types`, `Priority Labels`, and `Decision Label` (when configured and non-`none`).
 
 ---
 
@@ -73,7 +75,7 @@ Present a single consolidated preview before writing anything (sanitizing contro
 - Exact 1-line `@AGENTS.md` or `@../AGENTS.md` top insertion diff **only** in `multi-agent` mode for already-existing `./CLAUDE.md` / `.claude/CLAUDE.md` where the user opted in.
 - Proposed mode-switch stale counterpart removals (config file, `## Work Tracking` section, and any stale `@AGENTS.md` / `@../AGENTS.md` import line when `./AGENTS.md` becomes empty/deleted), if applicable and approved.
 - Proposed legacy file archive (`.agents/archive/...` in `multi-agent` or `.claude/archive/...` in `claude-only`) or removal paths, if approved.
-- Proposed workflow label creation list (or permission warning if token lacks label-write access).
+- Proposed workflow label creation list covering `Workflow States`, `Ticket Types`, `Priority Labels`, and `Decision Label` when non-`none` (or permission warning if token lacks label-write access).
 
 ### Approve
 Wait for explicit user confirmation before making any local file writes or remote label calls.
@@ -83,7 +85,7 @@ Wait for explicit user confirmation before making any local file writes or remot
 2. In `multi-agent` mode only, update existing `./CLAUDE.md` and/or `.claude/CLAUDE.md` with `@AGENTS.md` / `@../AGENTS.md` only if already present and explicitly approved.
 3. Apply mode-switch stale counterpart removals only if explicitly approved.
 4. Archive (`.agents/archive/...` or `.claude/archive/...`) or remove legacy files only if explicitly approved.
-5. Create missing workflow labels via `--` / JSON payloads if approved (warn and record failure if permissions are denied without rolling back valid local files).
+5. Create missing workflow labels (`Workflow States`, `Ticket Types`, `Priority Labels`, and `Decision Label` when non-`none`) via `--` / JSON payloads if approved (warn and record failure if permissions are denied without rolling back valid local files).
 
 ---
 

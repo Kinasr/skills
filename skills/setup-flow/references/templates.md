@@ -11,7 +11,7 @@ Reference templates for `setup-flow`. Target-repository files created or updated
 - **Multi-agent mode path:** `.agents/work-tracking.md`
 - **Claude-only mode path:** `.claude/work-tracking.md`
 
-Read strictly on demand by work-tracking skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`, `implement`). Never auto-loaded on general coding turns.
+Read strictly on demand by work-tracking skills (`setup-flow`, `triage`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`, `implement`, `autopilot`). Never auto-loaded on general coding turns.
 
 ```markdown
 # Work Tracking Config
@@ -33,6 +33,8 @@ Schema: 1
 - **ID Pattern:** <none | custom regex e.g. ^[A-Z][A-Z0-9]+-\d+$>
 - **Max Backlog Scan:** 150
 - **Stale Days:** 30
+- **Decision Label:** <needs-decision | none>
+- **Max Debate Rounds:** 2
 ```
 
 ### Field Notes & Defaults
@@ -47,11 +49,13 @@ Schema: 1
 - **Lite Planner / Full Planner:** Free-text user-facing hints printed verbatim by `triage` and `implement` when routing to `ready:lite` or `ready:design`. Skills never auto-invoke planners.
 - **Linking Rule:** Prose link tokens used in ticket bodies when `native_deps=false` (and written alongside native links at ticket creation by `to-tickets` and when `triage` discovers `Blocked by` edges).
 - **ID Pattern:** `none` uses built-in allowlists (`#N` / `^\d+$` after stripping `#`, and `^[A-Z][A-Z0-9]+-\d+$`). Provide a regex here if the custom tracker uses another ticket key format.
+- **Decision Label:** *(Optional `Schema: 1` key)* Defaults to `needs-decision` when omitted or enabled; kept outside `Workflow States` (to avoid `STATE_CONFLICT`) and used by `autopilot` for escalated Decision Tickets (paired with `needs-info` when available). Set to `none` to skip probing and tagging a `Decision Label` and use `needs-info` alone.
+- **Max Debate Rounds:** *(Optional `Schema: 1` key)* Positive integer cap for `autopilot` Stage 2 Debate rounds; defaults to `2` when omitted.
 
 ### Idempotent Merge Rules
 
 When updating the mode's existing config file (`.agents/work-tracking.md` or `.claude/work-tracking.md`, or migrating values from the other layout's config file):
-1. Update existing `- **Key:** value` lines in place (or add missing `Schema: 1` keys) with user-confirmed values.
+1. Update existing `- **Key:** value` lines in place (or add missing required `Schema: 1` core keys) with user-confirmed values. Exempt optional `Schema: 1` keys (`Decision Label`, `Max Debate Rounds`) from forced insertion into existing `Schema: 1` configs unless already present or explicitly confirmed by the user.
 2. Preserve any existing `## Notes` section or extra repository-specific bullet/notes verbatim unless the user explicitly asks to edit or remove them.
 
 ---
@@ -118,4 +122,4 @@ When the user switches layout modes and files from the other layout already exis
   - Archive to `.agents/archive/<original-relative-path>` (multi-agent mode) or `.claude/archive/<original-relative-path>` (claude-only mode), or
   - Remove the obsolete legacy file, or
   - Leave untouched.
-- **Workflow Labels (`github` / `gitlab` / label-capable `custom`):** Propose creating any missing labels from `Workflow States` (`needs-info`, `ready:direct`, `ready:lite`, `ready:design`), `Ticket Types` (`bug`, `epic`, etc.), and configured `Priority Labels` using safe `--` / JSON arguments after approval. If the probed token lacks label-creation permissions, warn and skip label creation without blocking local file writes.
+- **Workflow Labels (`github` / `gitlab` / label-capable `custom`):** Propose creating any missing labels from `Workflow States` (`needs-info`, `ready:direct`, `ready:lite`, `ready:design`), `Ticket Types` (`bug`, `epic`, etc.), configured `Priority Labels`, and configured `Decision Label` (e.g., `needs-decision`, when non-`none`) using safe `--` / JSON arguments after approval. If the probed token lacks label-creation permissions, warn and skip label creation without blocking local file writes.
