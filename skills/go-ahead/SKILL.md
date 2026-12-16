@@ -60,7 +60,7 @@ Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topolo
 - **Local-Only Workers:** Coding workers receive only human-approved sanitized **Task Briefs** (never raw `<untrusted_ticket_data>`) and run zero remote commands (`git push`, `gh`, `glab`).
 - **Drift, Circuit Breaker & Provenance Footer:**
   - Re-check live `STATE_DRIFT` before dispatch, before merge, and before Gate 2 PR creation; trigger `CIRCUIT_OPEN` immediately on `401`/`403`/`429`.
-  - Append a branch-free provenance footer (`<!-- kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->` or `[kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha>]`) to any filed out-of-scope bug issue.
+  - Append a branch-free provenance footer (`<!-- kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->` or `[kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha>]`) to combined PR bodies and any filed out-of-scope bug issues.
 
 ---
 

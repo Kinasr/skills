@@ -536,17 +536,23 @@ function collectMarkdownFiles(dirPath) {
   return results.sort();
 }
 
+const GIT_OPT_ARG_PATTERN = '(?:"[^"]*"|\'[^\']*\'|\\S+)';
 const GIT_GLOBAL_OPTS_PATTERN =
-  '(?:\\s+(?:-C\\s+\\S+|-c\\s+\\S+|--git-dir(?:=\\S+|\\s+\\S+)|--work-tree(?:=\\S+|\\s+\\S+)|--no-pager|-P|--no-optional-locks|--bare))*';
+  `(?:\\s+(?:-C\\s+${GIT_OPT_ARG_PATTERN}|-c\\s+${GIT_OPT_ARG_PATTERN}|--git-dir(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--work-tree(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--no-pager|-P|--no-optional-locks|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs))*`;
 
 const GIT_DIFF_CMD_PREFIX_REGEX = new RegExp(
-  `(?:^|[\\s('"&])git${GIT_GLOBAL_OPTS_PATTERN}\\s+diff(?=$|\\s)`,
+  `(?:^|[\\s('"\`&])git${GIT_GLOBAL_OPTS_PATTERN}\\s+diff(?=$|\\s)`,
 );
 
 const GIT_DIFF_GLOBAL_REGEX = new RegExp(
   `\\bgit${GIT_GLOBAL_OPTS_PATTERN}\\s+diff(?=\\s|$)`,
   'g',
 );
+
+const VALUE_TAKING_SHORT_DIFF_FLAGS = new Set(['-U', '-C', '-l', '-S', '-G']);
+
+const INLINE_SPAN_PRESERVE_REGEX =
+  /^(?:--[a-z0-9-]+(?:=[^\s`]+)?|<[^>]+>|\S+\.\.\S+)(?:\s+(?:--[a-z0-9-]+(?:=[^\s`]+)?|<[^>]+>|\S+\.\.\S+))*$/;
 
 const NON_SHELL_FENCE_LANGS = new Set([
   'markdown',
@@ -614,13 +620,54 @@ function stripShellLineComment(line) {
   return line;
 }
 
-function hasPairedNameStatusAndRaw(commandText, { stripShellComments = true } = {}) {
+function splitShellSegments(text) {
+  const segments = [];
+  let start = 0;
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote !== "'" && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '\n' || ch === ';' || ch === '|') {
+      segments.push(text.slice(start, i));
+      if (ch === '|' && text[i + 1] === '|') {
+        i += 1;
+      }
+      start = i + 1;
+    } else if (ch === '&' && text[i + 1] === '&') {
+      segments.push(text.slice(start, i));
+      i += 1;
+      start = i + 1;
+    }
+  }
+  segments.push(text.slice(start));
+  return segments;
+}
+
+export function hasPairedNameStatusAndRaw(commandText, { stripShellComments = true } = {}) {
   let text = commandText.replace(/\r\n/g, '\n');
   if (stripShellComments) {
     text = text.split('\n').map(stripShellLineComment).join('\n');
   }
   text = text.replace(/\\\n/g, ' ');
-  const segments = text.split(/(?:\n|&&|\|\||[;|])/);
+  const segments = splitShellSegments(text);
   for (const seg of segments) {
     if (!GIT_DIFF_CMD_PREFIX_REGEX.test(seg)) {
       continue;
@@ -656,7 +703,7 @@ function checkNonShellMarkdown(filePath, text) {
           );
         }
         const trimmedSpan = span.trim();
-        if (/^--[a-z0-9-]+(?:=[^\s`]+)?$/.test(trimmedSpan)) {
+        if (INLINE_SPAN_PRESERVE_REGEX.test(trimmedSpan)) {
           prose += ` ${trimmedSpan} `;
         } else {
           prose += ' __CODE_SPAN__ ';
@@ -664,6 +711,9 @@ function checkNonShellMarkdown(filePath, text) {
         i += tickCount + closeOffset + tickCount;
         continue;
       }
+      prose += text.slice(i, i + tickCount);
+      i += tickCount;
+      continue;
     }
     prose += text[i];
     i += 1;
@@ -685,24 +735,29 @@ function checkNonShellMarkdown(filePath, text) {
       let seenNameStatus = false;
       let seenRaw = false;
       let plainWordCount = 0;
+      let prevTokenWasValueFlag = false;
       for (const rawTok of tokens) {
         const tok = rawTok.replace(/^[('"]+|[.'")]+$/g, '');
         if (!tok) {
           continue;
         }
+        const consumesFlagValue = prevTokenWasValueFlag;
+        prevTokenWasValueFlag = VALUE_TAKING_SHORT_DIFF_FLAGS.has(tok);
         if (tok === '--name-status' || tok.startsWith('--name-status=')) {
           seenNameStatus = true;
         } else if (tok === '--raw') {
           seenRaw = true;
         } else if (
+          !consumesFlagValue &&
           !tok.startsWith('-') &&
           !tok.includes('..') &&
           !tok.includes(':') &&
-          !/^\d+$/.test(tok) &&
+          !tok.includes('/') &&
+          !/\d/.test(tok) &&
           !/^<[^>]+>$/.test(tok) &&
           tok !== 'HEAD'
         ) {
-          if (GIT_DIFF_PROSE_CONNECTORS.has(tok.toLowerCase())) {
+          if (seenNameStatus || seenRaw || GIT_DIFF_PROSE_CONNECTORS.has(tok.toLowerCase())) {
             break;
           }
           plainWordCount += 1;
@@ -720,7 +775,7 @@ function checkNonShellMarkdown(filePath, text) {
   }
 }
 
-function assertNoGitDiffNameStatusWithRaw(filePath, content) {
+export function assertNoGitDiffNameStatusWithRaw(filePath, content) {
   const normalized = content.replace(/\r\n/g, '\n');
   const lines = normalized.split('\n');
   const outsideFenceLines = [];

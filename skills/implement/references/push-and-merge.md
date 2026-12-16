@@ -7,7 +7,7 @@ Sub-protocol for the end of a ticket run and for merge mode. All remote writes s
 ## 1. Before Push
 
 1. **`HOLD`** (from the review loop or any halt in `./references/review-loop.md` §1–§2): push nothing. Print the remaining blockers and the reason in chat, keep the local branch (except `NO_CHANGES`, whose empty branch was already deleted), record `SKIPPED (UNSAFE_TO_PUSH)`, and go to §5.
-2. **Full-history secret & key-file scan (`<base_sha>..HEAD`, `READY` and `DRAFT`):** run `git log -p --no-renames <base_sha>..HEAD` and inspect every commit patch plus committed/touched filenames matching the key-file globs (`*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`; `.env*` paths stay gated by `Sensitive Set`) against the five unified secret categories:
+2. **Full-history secret & key-file scan (`<base_sha>..HEAD`, `READY` and `DRAFT`):** run `git log -p -m --no-renames <base_sha>..HEAD` and inspect every added `+` line across commit patches plus committed/touched filenames matching the key-file globs (`*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`; `.env*` paths stay gated by `Sensitive Set`) against the five unified secret categories:
    1. API keys and tokens (`ghp_`, `gho_`, `glpat-`, `sk-`, `AKIA...`, bearer/OAuth tokens, `*_TOKEN`/`*_KEY`/`*_SECRET` values).
    2. Passwords, passphrases, and credentialed URLs (`user:pass@host`).
    3. Private key blocks (`-----BEGIN ... PRIVATE KEY-----` through `END`).
@@ -51,7 +51,7 @@ Each halt in steps 2–5 pushes nothing, keeps the local branch, and goes to §5
 
 - `DRAFT`, `HOLD`, and runs pushed past §1.5 `STATE_DRIFT` leave the ticket unchanged (pushing past `STATE_DRIFT` records `SKIPPED (STATE_DRIFT)`).
 - If the config has no `in-review` entry in `Excluded Active/Terminal States`, record `SKIPPED (UNSUPPORTED)`.
-- Label trackers: check the review-state label exists first (GitHub `gh label list -R <owner>/<repo> --search <review-state> --json name`, exact name match; GitLab `glab api projects/<project>/labels/<review-state>`). Never create labels. If it is missing, record `SKIPPED (UNSUPPORTED)` and print the `gh label create -R <owner>/<repo>` / `glab label create` command followed by the edit command.
+- Label trackers: check the review-state label exists first (GitHub `gh label list -R <owner>/<repo> --search <review-state> --json name`, exact name match; GitLab `glab api projects/<project>/labels/<review-state>`). Never create labels. If it is missing, record `SKIPPED (UNSUPPORTED)` and print the `gh label create -R <owner>/<repo>` / `glab label create -R <project>` command followed by the edit command.
 - GitHub: `gh issue edit <id> -R <owner>/<repo> --add-label <review-state> --remove-label <readiness-label>`.
 - GitLab: `glab api --method PUT projects/<project>/issues/<iid> --input <json-file>` with `add_labels` and `remove_labels`.
 - Custom trackers: set the ticket's state field through the configured tooling, or record `SKIPPED (UNSUPPORTED)` with the manual step.
@@ -67,7 +67,7 @@ Every halt in steps 1–5 makes no writes and ends at §5 with merge outcome `NO
    - Parse the ticket ID with the configured ID format, anchored right after `implement/`. The whole head branch must match `^implement/<id>-[a-z0-9-]+$` (the slug alphabet from `./references/intake-and-gate.md` §7; length is not checked, so a slug that ticket mode cut too long is still accepted); anything else halts. Pass branch names to git as single quoted arguments, never interpolated into a shell string.
 3. **Merge-time `STATE_DRIFT`:** halt if the ticket is closed or carries neither the review state nor `ready:direct` / `ready:lite`. A readiness label is accepted so that a `DRAFT` or `HOLD` run the user finished by hand can be merged; the proposal shows which label the ticket holds.
 4. **Required & non-required checks:**
-   - GitHub: run `gh pr checks <n> -R <owner>/<repo> --required --json name,state,bucket`, decided from the JSON, not the exit code. Any `fail` or `cancel` bucket halts; any `pending` halts; all `pass` or `skipping` passes.
+   - GitHub: run `gh pr checks <n> -R <owner>/<repo> --required --json name,state,bucket`, decided from the JSON, not the exit code (if the branch has zero required checks configured and `gh` exits `1` with `"no required checks reported"` on stderr, treat required checks as empty and continue to the non-required check query below). Any `fail` or `cancel` bucket halts; any `pending` halts; all `pass` or `skipping` passes.
    - Always also run `gh pr checks <n> -R <owner>/<repo> --json name,state,bucket` (decided from the JSON, not the exit code) to inspect all non-required checks — even when required checks pass and `mergeStateStatus` is `CLEAN`, because `pending` non-required checks leave `mergeStateStatus` as `CLEAN`:
      - If both lists are empty or report `"no checks reported"`, show `"no required or non-required checks reported"`.
      - If all non-required checks are `pass` or `skipping`, report `"no required checks; all non-required checks passed/skipped"` (or required checks passed plus non-required checks passed/skipped).

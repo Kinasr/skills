@@ -69,4 +69,4 @@ After Phase 1 Preflight has emitted the Run Context Header and resolved config a
    - `validated_spec_path` (`null` if none)
    - `wave_k_minus_1_diff_summary` (populated right before Wave `k` dispatch per the Passive Rules file `Pre-Implementation Check`)
    - `pre_authorized_paths`
-   - On `--resume` re-entry, retain any previously persisted `landed_task_briefs` alongside newly compiled Task Briefs so Phase 4 receives Task Briefs for every landed ticket.
+   - On `--resume` re-entry, retain any previously persisted `landed_task_briefs` and `pre_authorized_paths` (re-confirming them at `--resume` Step 2 / Gate 1) alongside newly compiled Task Briefs so Phase 4 and Gate 2 §3.1 honor every landed ticket.
