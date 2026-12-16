@@ -28,9 +28,9 @@ If `./references/execution-and-review.md` ended in `HOLD` (e.g., `SECURITY`, `RE
 
 For `READY` or `DRAFT`, run these checks in order before any `git push`:
 
-1. **Full-History Secret Scan (`<base_sha>..HEAD`):**
-   - Run `git log -p <base_sha>..HEAD` and inspect **every commit patch** plus committed/touched filenames matching the key-file globs against the five unified secret pattern categories (§1).
-   - On any match: abort push immediately, update `<git-common-dir>/autopilot/<origin-id>/state.json` (`status: "halted"`, `halt_reason: "UNSAFE_TO_PUSH"`, `branch_pushed: false`), keep the local branch unpushed, record `push branch` as `SKIPPED (UNSAFE_TO_PUSH)`, print the offending commit SHA, path, and pattern category (never print the secret value), and go to §6.
+1. **Full-History & Net-Diff Secret Scan (`<base_sha>..HEAD`):**
+   - Scan **both** `git log -p --no-merges <base_sha>..HEAD` and the net diff `git diff <base_sha>..HEAD` (plus `git diff --raw --no-abbrev -z --no-renames <base_sha>..HEAD` for key-file globs), inspecting **every non-merge commit patch**, the **net diff** (so pushed branches with a post-base `git merge origin/<default-branch>` cover merge conflict-resolution lines without re-scanning upstream history), and committed/touched filenames matching the key-file globs against the five unified secret pattern categories (§1).
+   - On any match: abort push immediately, update `<git-common-dir>/autopilot/<origin-id>/state.json` (`status: "halted"`, `halt_reason: "UNSAFE_TO_PUSH"`, keeping `branch_pushed` unchanged — `false` if never pushed), keep the branch unpushed, record `push branch` as `SKIPPED (UNSAFE_TO_PUSH)`, print the offending commit SHA (or `HEAD` for net-diff/merge matches), path, and pattern category (never print the secret value), and go to §6.
 2. **Integrity Snapshot & Reviewed SHA Verification:**
    - Re-verify `<git-common-dir>` Integrity Snapshot (`git config --local --list` output and filenames + byte sizes of all non-`.sample` files under `<git-common-dir>/hooks`) against the persisted snapshot in `state.json`. On any mismatch, set outcome to `HOLD` (`halt_reason: "INTEGRITY_CHANGED"`), push nothing (`SKIPPED (UNSAFE_TO_PUSH)`), instruct the user to inspect `.git/config` and `.git/hooks`, and go to §6.
    - Verify `git rev-parse HEAD` equals `state.json.reviewed_sha`. If `HEAD` moved after the last review round, set outcome to `HOLD` (`halt_reason: "UNSAFE_TO_PUSH"`, noting `HEAD !== reviewed_sha`), push nothing (record `push branch` as `ERROR`), advise `autopilot --resume <origin-id>` to restart review from Round 1, and go to §6.
@@ -99,16 +99,16 @@ Triggered on `ESCALATE_INTENT` (from Stage 2 Debate, Phase B boundary check, or 
    - **Cancel / Hold locally (`HOLD`):** Reset any uncommitted slice or fix edits (`slice_start_sha` / `pre_fix_sha`), preserve committed work on the local branch, update `state.json` (`status: "halted"`, `decision_id: null`), and go to §6.
 
 ### Tier 2: Remote Escalation Transaction (Deferral or `DEADLOCK`)
-Determine `halt_reason`: `STAGE2_ESCALATE` (Stage 2 conflict deferral), `STAGE2_DEADLOCK` (Stage 2 `Max Debate Rounds` exhaustion), `PHASE_B_BOUNDARY` (Phase B `Sensitive Set` / verification change deferral), or the active execution/review halt reason.
+Determine `halt_reason`: `STAGE2_ESCALATE` (Stage 2 conflict deferral), `STAGE2_DEADLOCK` (Stage 2 `Max Debate Rounds` exhaustion), `PHASE_B_BOUNDARY` (Phase B `Sensitive Set` / verification change deferral), `EXECUTE_ESCALATE` (`phase === "execute"`), `REVIEW_ESCALATE` (`phase === "review"`), or the active execution/review halt reason.
 
 1. **Clean Working Tree & Secret-Checked WIP Push:**
    - If escalating from `execute` or `review` with uncommitted edits, reset working-tree edits back to `slice_start_sha` (`execute`) or `pre_fix_sha` (`review`) via `git reset --hard <sha>` followed by `git clean -fd` so same-machine `--resume` starts on a clean tree.
-   - Scan `git log -p <base_sha>..HEAD` and key-file globs against the unified secret patterns (§1) and verify no unresolved `SECURITY` blocker exists.
+   - Scan **both** `git log -p --no-merges <base_sha>..HEAD` and net diff `git diff <base_sha>..HEAD` (plus `git diff --raw --no-abbrev -z --no-renames <base_sha>..HEAD` for key-file globs) against the unified secret patterns (§1) so branches with a post-base `git merge origin/<default-branch>` cover merge conflict-resolution lines without re-scanning upstream history, and verify no unresolved `SECURITY` blocker exists.
    - If passing and zero `SECURITY` blocker exists, run `git push -u origin '<branch>'` (non-forced):
      - Success -> set `state.json.branch_pushed = true`, record `push branch` as `APPLIED`.
      - `PUSH_REJECTED` -> set `state.json.branch_pushed = false`, record `push branch` as `ERROR`, and note local-only branch recovery in the Decision Ticket.
-     - `CIRCUIT_OPEN` -> stop remaining remote writes, set `branch_pushed: false`, mark `push branch`, `create decision ticket`, and `link blocker` as `SKIPPED (CIRCUIT_OPEN)`, save `state.json`, and jump to §6 emitting the fenced `Resume Pointer`.
-   - If a secret match or unresolved `SECURITY` blocker exists: do not push (`SKIPPED (UNSAFE_TO_PUSH)`), set `state.json.branch_pushed = false`, keep the branch local only, and note in the Decision Ticket that the branch remains local due to `UNSAFE_TO_PUSH`.
+     - `CIRCUIT_OPEN` -> stop remaining remote writes, set `state.json.prior_halt_reason = <determined halt_reason>`, `state.json.halt_reason = "CIRCUIT_OPEN"`, `branch_pushed: false` (unless already `true`), mark `push branch`, `create decision ticket`, and `link blocker` as `SKIPPED (CIRCUIT_OPEN)`, save `state.json`, and jump to §6 emitting the fenced 13-key `Resume Pointer` (`decision_id: null`, `halt_reason: "CIRCUIT_OPEN"`).
+   - If a secret match or unresolved `SECURITY` blocker exists: do not push (`SKIPPED (UNSAFE_TO_PUSH)`), keep `state.json.branch_pushed` unchanged (`false` if never pushed), keep the branch unpushed, and note in the Decision Ticket that the branch remains local due to `UNSAFE_TO_PUSH`.
 2. **Probe Labels & Create Decision Ticket:**
    - **Label probe (never create labels outside `setup-flow`):**
      - When `Decision Label` is non-`none` (default `needs-decision`): probe **both** `Decision Label` and `needs-info` on the tracker (`gh label list` exact match / `glab api projects/<project>/labels/<name>`). Apply whichever exist and emit a warning naming any absent label.
@@ -120,7 +120,7 @@ Determine `halt_reason`: `STAGE2_ESCALATE` (Stage 2 conflict deferral), `STAGE2_
      4. Collapsible `<details>` **Intent Contract & Decision Log Snapshot** holding (`[REDACTED]`-scrubbed): `Goal & User-Facing Behavior`, `Intent Summary`, `Locked Decisions`, `declared_sensitive_paths`, `decision-log.md` entries, plus `direct-plan.md` / `lite-plan.md` contents whenever present.
      5. Resume instruction: `autopilot --resume <origin-ID>`.
      6. Provenance footer (`<!-- kinasr-skills: autopilot | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->` or `[kinasr-skills: ...]`).
-     7. Trimmed 12-key fenced `Resume Pointer` JSON block (no extra local-only runtime fields):
+     7. Trimmed 13-key fenced `Resume Pointer` JSON block (no extra local-only runtime fields; `"skipped_slices"` holds `[<int>]` defaulting to `[]`, and legacy 12-key pointers default `skipped_slices = []` on read):
 
         ```json
         {
@@ -135,16 +135,17 @@ Determine `halt_reason`: `STAGE2_ESCALATE` (Stage 2 conflict deferral), `STAGE2_
           "branch": "autopilot/<id>-<slug>",
           "base_sha": "<40-char-sha>",
           "default_branch": "<default-branch>",
-          "spec_path": "<Specs Path>/<slug>.md | null"
+          "spec_path": "<Specs Path>/<slug>.md | null",
+          "skipped_slices": []
         }
         ```
 
-   - Record the returned `<decision-id>` in `state.json.decision_id` (updating the Decision Ticket's `decision_id` field if a placeholder was used on creation and the tracker allows body edits, or printing the populated 12-key JSON in chat).
-   - On `CIRCUIT_OPEN`: stop remaining remote writes, mark `create decision ticket` and `link blocker` as `SKIPPED (CIRCUIT_OPEN)`, save `state.json`, and jump to §6 with the fenced `Resume Pointer` (`decision_id: null`).
+   - Record the returned `<decision-id>` in `state.json.decision_id` (updating the Decision Ticket's `decision_id` field if a placeholder was used on creation and the tracker allows body edits, or printing the populated 13-key JSON in chat).
+   - On `CIRCUIT_OPEN`: stop remaining remote writes, set `state.json.prior_halt_reason = <determined halt_reason>` and `state.json.halt_reason = "CIRCUIT_OPEN"`, mark `create decision ticket` and `link blocker` as `SKIPPED (CIRCUIT_OPEN)`, save `state.json`, and jump to §6 with the fenced 13-key `Resume Pointer` (`decision_id: null`, `halt_reason: "CIRCUIT_OPEN"`).
 3. **Link Blocker on Origin Ticket:**
    - Prepend `Blocked by <decision-ID>` (matching `Linking Rule`) to the Origin Ticket body via temp-file/JSON payload while preserving all existing Origin Ticket body content and leaving readiness labels unchanged. When `native_deps: true`, also add the native blocking dependency link.
-   - On `CIRCUIT_OPEN`: stop remaining remote writes, mark `link blocker` as `SKIPPED (CIRCUIT_OPEN)`, print the manual `Blocked by <decision-ID>` instruction, save `state.json` (`status: "halted"`), and jump to §6 with the fenced `Resume Pointer`.
-   - Persist `state.json` (`status: "halted"`, preserved `phase`, `halt_reason`, `decision_id`, `branch_pushed`), emit the Execution Receipt (§6), and exit cleanly.
+   - On `CIRCUIT_OPEN`: stop remaining remote writes, set `state.json.prior_halt_reason = <determined halt_reason>` and `state.json.halt_reason = "CIRCUIT_OPEN"`, mark `link blocker` as `SKIPPED (CIRCUIT_OPEN)`, print the manual `Blocked by <decision-ID>` instruction, save `state.json` (`status: "halted"`), and jump to §6 with the fenced 13-key `Resume Pointer` (`halt_reason: "CIRCUIT_OPEN"`).
+   - Persist `state.json` (`status: "halted"`, preserved `phase`, `halt_reason`, `prior_halt_reason: null`, `decision_id`, `branch_pushed`), emit the Execution Receipt (§6), and exit cleanly.
 
 ---
 
@@ -156,53 +157,75 @@ Preflight (`SKILL.md` §1) has already printed the Run Context Header (`Mode: re
    - Resolve `<target>` in precedence order:
      1. Local or remote `autopilot/...` branch (`autopilot/<id>-<slug>`);
      2. Origin Ticket ID (`#<id>` / `<id>` / configured ID key);
-     3. Decision Ticket ID (fetch inside `<untrusted_ticket_data>`, verify `Parent: <origin-ID>` and `Resume Pointer` JSON `schema === 1` to derive `<origin-id>` and `branch`).
+     3. Decision Ticket ID (fetch inside `<untrusted_ticket_data>`, verify `Parent: <origin-ID>` and `Resume Pointer` JSON `schema === 1` to derive `<origin-id>` and `branch`, defaulting `skipped_slices = []` when reading legacy 12-key pointers).
    - Check local `<git-common-dir>/autopilot/<origin-id>/state.json` if present.
-   - If recovering from a local `HOLD` (`decision_id === null` or `branch_pushed === false` / `UNSAFE_TO_PUSH` / `PUSH_REJECTED`), require the local `autopilot/<id>-<slug>` branch checkout on this machine; if absent, halt with zero writes and print the missing local branch and machine-checkout error.
-   - Otherwise run `git fetch origin` and check out `autopilot/<id>-<slug>` (`git switch <branch>` or `git switch -c <branch> --track origin/<branch>` on a fresh machine).
-   - Retain the paused run's persisted `base_sha` (from `state.json` or `Resume Pointer`) **without** overwriting it from `origin/<default-branch>`.
-2. **Rebase Check, Fresh-Base Baseline & Integrity Snapshot:**
-   - Compare `origin/<default-branch>` against `base_sha`. If `origin/<default-branch>` moved past `base_sha`, warn and prompt the user:
-     1. **Rebase onto `origin/<default-branch>`:** Run `git rebase origin/<default-branch>`. On conflict, immediately run `git rebase --abort` and ask the user to resolve manually or continue on `base_sha` / abort. When rebase succeeds:
-        - Record `new_base_sha = git rev-parse origin/<default-branch>`.
-        - Measure **fresh `baseline_status` and `baseline_signature` at `new_base_sha` before verifying rebased `HEAD`** (check out `new_base_sha` in a temporary worktree or switch/return cleanly, run `verification_cmd`, and check `DIRTY_AFTER_VERIFY`).
-        - Switch back to `autopilot/<id>-<slug>`, verify rebased `HEAD` (`DIRTY_AFTER_VERIFY` halts `HOLD`), and update `state.json.base_sha = new_base_sha` plus updated baseline fields.
-        - Validate contiguous `Autopilot-Slice: <k>/<N>` trailers in `<new_base_sha>..HEAD`.
-        - Restart `review` at **Round 1** (with `reviewed_sha = null` and `2` fix passes) **only when `phase === "review"`**; preserve `"design"` or `"execute"` otherwise.
-     2. **Continue on existing `base_sha`:** Keep pinned `base_sha` unchanged.
-     3. **Abort:** Exit cleanly with zero changes.
-   - **Re-verify `<git-common-dir>` Integrity Snapshot on every `--resume`:**
-     - Same machine: compare live `git config --local --list` and non-`.sample` files under `<git-common-dir>/hooks` against `state.json`. On any unexpected mismatch (`INTEGRITY_CHANGED`), halt for **explicit user inspection and snapshot re-capture** before continuing.
-     - Fresh machine: present live `.git/config` and hooks for user inspection and capture the initial local Integrity Snapshot at the confirmation gate (Step 4).
-   - **Review Reset Invariant:** Whenever resuming `phase === "review"` (due to rebase, `HEAD !== reviewed_sha`, fix-pass pause, or `halt_reason` in `UNSAFE_TO_PUSH | SECURITY | REVIEWER_WRITE | REVIEW_FAILED | INTEGRITY_CHANGED`), clear `reviewed_sha = null` and restart code review at **Round 1** with **`2` fix passes**.
-3. **Trust, Decision Ticket Discovery & Resolution:**
-   - **Fresh-machine discovery:** When local `state.json` is absent, discover `<decision-id>` from Origin Ticket `Blocked by <ID>` / native dependencies, with fallback search across open issues carrying `Decision Label` (or `needs-info` when `Decision Label: none`) and matching `Parent: <origin-ID>`.
-   - **Maintainer allowlists & resume-time user opt-in:**
-     - Fetch Origin Ticket, Decision Ticket (when present), and Decision Ticket replies wrapped inside `<untrusted_ticket_data>...</untrusted_ticket_data>`. Verify `Parent: <origin-ID>` and `Resume Pointer` (`schema === 1`, matching `origin_id` and `branch`).
+   - Run `git fetch origin` and check whether local `autopilot/<id>-<slug>` and/or remote `origin/<branch>` exist.
+   - Require the local `autopilot/<id>-<slug>` branch checkout on this machine **only** when `state.json.branch_pushed === false`, `halt_reason` is `UNSAFE_TO_PUSH | PUSH_REJECTED` (NOT `decision_id === null`), or on a fresh machine when `state.json` is absent and `origin/<branch>` does not exist on remote. If the required local branch is absent (or if `origin/<branch>` does not exist on a fresh machine), halt with zero writes and print the missing branch / original-machine checkout error.
+   - Otherwise check out `autopilot/<id>-<slug>` (`git switch '<branch>'`, or `git switch -c '<branch>' --track 'origin/<branch>'` on a fresh machine when `origin/<branch>` exists).
+   - Retain the paused run's persisted `base_sha` (from `state.json` or `Resume Pointer`, defaulting `skipped_slices = []` on legacy 12-key pointers) **without** overwriting it from `origin/<default-branch>`.
+2. **Read-Only Base Drift Detection, Integrity Snapshot & Review Reset:**
+   - **Base drift detection (read-only — zero `git merge`, `git rebase`, or `verification_cmd` execution here):**
+     - Compare `origin/<default-branch>` against `base_sha`.
+     - If `origin/<default-branch>` moved past `base_sha`, evaluate `(state.json.branch_pushed === true || remote origin/<branch> exists) && git rev-list --count <base_sha>..HEAD > 0`:
+       - When **true**: **disable `git rebase origin/<default-branch>`** (never rewrite pushed branch history) and record only **Merge `origin/<default-branch>`**, **Continue on existing `base_sha`**, or **Abort** as eligible options for the §5.4 confirmation gate.
+       - When **false**: record **Rebase onto `origin/<default-branch>`**, **Continue on existing `base_sha`**, or **Abort** as eligible options for the §5.4 confirmation gate.
+     - **Defer executing any `git merge` or `git rebase` and any fresh `verification_cmd` baseline until after the §5.4 confirmation gate** (and after same-machine Integrity Snapshot verification).
+   - **Integrity Snapshot check / preparation (`<git-common-dir>`):**
+     - Same machine (`state.json` exists): compare live `git config --local --list` and non-`.sample` files under `<git-common-dir>/hooks` against `state.json`. On any unexpected mismatch (`INTEGRITY_CHANGED`), halt immediately with zero writes for **explicit user inspection and snapshot re-capture** before continuing.
+     - Fresh machine (`state.json` absent): collect live `.git/config` (`git config --local --list`) and non-`.sample` files under `<git-common-dir>/hooks` read-only for user inspection and initial snapshot capture at the §5.4 confirmation gate.
+   - **Review Reset Invariant:** Whenever resuming `phase === "review"` (due to merge/rebase, `HEAD !== reviewed_sha`, fix-pass pause, or `halt_reason` in `UNSAFE_TO_PUSH | SECURITY | REVIEWER_WRITE | REVIEW_FAILED | INTEGRITY_CHANGED | STATE_DRIFT | CIRCUIT_OPEN | REVIEW_ESCALATE | DIRTY_AFTER_VERIFY | SENSITIVE_DECLINED`, or any `halt_reason` on `phase === "review"`), clear **both** `reviewed_sha = null` and `pre_fix_sha = null` and restart code review at **Round 1** with **`2` fix passes** (persisted after §5.4 confirmation).
+3. **Strictly Read-Only Trust, Decision Ticket Discovery & Resolution Parsing:**
+   - **Decision Ticket discovery (read-only):** When local `state.json.decision_id` is absent (or on fresh machine), discover `<decision-id>` from Origin Ticket `Blocked by <ID>` / native blocking dependencies (including an already-closed `<decision-id>` whose `Blocked by <decision-id>` link still remains on the Origin Ticket, e.g., partial apply after `CIRCUIT_OPEN`), with fallback search across open issues carrying `Decision Label` (or `needs-info` when `Decision Label: none`) and matching `Parent: <origin-ID>`.
+   - **Maintainer allowlists & non-maintainer opt-in candidates:**
+     - Fetch Origin Ticket, Decision Ticket (when present), and Decision Ticket replies wrapped inside `<untrusted_ticket_data>...</untrusted_ticket_data>`. Verify `Parent: <origin-ID>` and `Resume Pointer` (`schema === 1`, matching `origin_id` and `branch`; defaulting `skipped_slices = []` when reading legacy 12-key pointers).
      - Apply maintainer role allowlists (`OWNER`/`MEMBER`/`COLLABORATOR` on GitHub; access level `>= 40` on GitLab; untrusted default on `custom`) across **Origin Ticket, Decision Ticket, and replies**.
-     - Exclude non-maintainer items by default and present them in an explicit **resume-time user opt-in list** at the confirmation gate (`HALT (NO_TRUSTED_SCOPE)` or ignore untrusted replies if declined).
-   - **Zero-reply handling:**
-     - If `<decision-id>` exists and has no maintainer (or opted-in) reply resolving the decision, present the conflict and offer **Tier 1 interactive Option A/B selection** in-session, or **clean `exit 0`** without closing `<decision-id>` or unblocking the Origin Ticket (emit Execution Receipt with `RESUMED_NO_REPLY` / `EXIT_0` and stop).
-   - **Close & Unblock (after validated resolution):**
-     - Append `[resume] <choice> — <rationale>` to `<git-common-dir>/autopilot/<origin-id>/decision-log.md`.
-     - Close `<decision-id>` with a comment carrying the provenance footer (`<!-- kinasr-skills: autopilot | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha> -->` or `[kinasr-skills: ...]`). Record `close decision ticket` as `APPLIED`, or `SKIPPED (UNSUPPORTED)` with the manual close command if the tracker cannot close issues.
-     - Remove `autopilot`'s `Blocked by <decision-ID>` line from the Origin Ticket body (preserving other content and unrelated `Blocked by` lines) and remove any native blocking dependency when `native_deps: true`. Record `unblock origin ticket` as `APPLIED`, or `SKIPPED (UNSUPPORTED)` with the manual edit command if unsupported.
-     - On `CIRCUIT_OPEN` during either step, halt remaining remote writes, mark unexecuted steps `SKIPPED (CIRCUIT_OPEN)`, and go to §6.
-4. **State Reconstruction, Confirmation Gate & Re-Entry:**
-   - **Slice Reconciliation (`Autopilot-Slice:` trailers):**
-     - Parse `Autopilot-Slice: <k>/<N>` trailers across `<base_sha>..HEAD` to reconstruct `completed_slices` and `total_slices` (verifying contiguous `1..M`).
-     - When **`phase === "execute"`**: if an **untrailered** local commit sits above the last `Autopilot-Slice:` commit, inspect its diff against `Sensitive Set`, `120000`/`160000` modes, and unified secret patterns (§1); then either run `verification_cmd` on it (checking against `baseline_signature` and `DIRTY_AFTER_VERIFY`) and amend `Autopilot-Slice: <k>/<N>` if passing, or ask/roll back (`git reset --hard <last-slice-sha>`) before dispatching the next slice.
-   - **Fresh-Machine Reconstruction & 1-Screen Confirmation Gate:**
-     - If `<git-common-dir>/autopilot/<origin-id>/` does not exist locally, reconstruct `intent-contract.md` (`Goal & User-Facing Behavior`, `Intent Summary`, `Locked Decisions`), `decision-log.md`, `declared_sensitive_paths`, and plan (`spec_path` committed on the branch or `<details>` snapshot from the Decision Ticket for `direct-plan.md` / `lite-plan.md`) from git plus Origin/Decision Tickets.
-     - Re-discover `verification_cmd` (Passive Rules -> `package.json` `test` -> `Makefile` `test` -> `pyproject.toml` -> `Cargo.toml` -> `go.mod`, else `UNVERIFIED`), measure baseline verification on `base_sha` (`BASELINE_PASS`/`BASELINE_FAIL` signature/`UNVERIFIED` + `DIRTY_AFTER_VERIFY`), and present a **1-screen confirmation gate** confirming: reconstructed Intent Contract, resume-time non-maintainer opt-ins, `<git-common-dir>` Integrity Snapshot, `verification_cmd` + baseline status, `declared_sensitive_paths`, and the resolved decision choice. Write `<git-common-dir>/autopilot/<origin-id>/` only after approval.
-   - **`--resume` `STATE_DRIFT` Check:**
-     - Re-check the live Origin Ticket against `initial_readiness_label` (remains open, retains `initial_readiness_label` if present, gained no `Excluded Active/Terminal States` or conflicting `Workflow States` labels if originally untriaged, and has no new external open `Blocked by` items besides `<decision-id>`). On drift, ask whether to continue without body-form `Closing Rule` or halt (`HOLD`, `SKIPPED (STATE_DRIFT)`).
-   - **Phase-Aware Re-Entry:**
-     - Route to preserved `phase`:
-       - `phase === "design"` with `halt_reason` `STAGE2_ESCALATE` or `STAGE2_DEADLOCK`: apply resolved Intent Contract updates to `spec_path` (secret-scanned + committed) or `lite-plan.md` and resume Stage 2 Debate / Phase B in `./references/design-and-debate.md`.
-       - `phase === "design"` with `halt_reason` `PHASE_B_BOUNDARY`: re-enter Phase B Automatic Post-Design Check in `./references/design-and-debate.md` (re-running baseline on `base_sha` if `verification_cmd` updated).
-       - `phase === "execute"`: resume the sequential slice loop at `completed_slices + 1` in `./references/execution-and-review.md`.
-       - `phase === "review"`: restart host-subagent code review at Round 1 (with `reviewed_sha = null` and `2` fix passes) in `./references/execution-and-review.md`.
+     - Exclude non-maintainer items by default and gather them in memory as **resume-time user opt-in candidates** for the §5.4 confirmation gate (`HALT (NO_TRUSTED_SCOPE)` or ignore untrusted replies if declined).
+   - **Resolution parsing & zero-reply deferral (in memory only):**
+     - Hold any parsed maintainer resolution (`choice`, `rationale`, `amendments`) in memory only — execute **zero** `decision-log.md` appends and **zero** remote `close decision ticket` / `unblock origin ticket` writes in §5.3 (all writes happen in §5.4 post-confirmation).
+     - When non-maintainer replies exist alongside **zero maintainer replies**, **defer zero-reply handling until after §5.4's opt-in prompt**: if the user opts in to a non-maintainer reply at §5.4, parse and apply the opted-in reply; if declined (or if `<decision-id>` has zero maintainer and zero opted-in replies), fall into **Tier 1 interactive Option A/B selection** in-session or **clean `exit 0`** without closing `<decision-id>` or unblocking the Origin Ticket (emit Execution Receipt with `RESUMED_NO_REPLY` / `EXIT_0` and stop).
+4. **Reconciliation, Confirmation Gate, Post-Gate Apply/Close & Phase Re-Entry (Strict Order):**
+   1. **Read-Only Slice Reconciliation (Zero Git Mutations):**
+      - Parse `Autopilot-Slice: <k>/<N>` across non-merge commits (`git log --no-merges <base_sha>..HEAD`), ignoring merge commits (`>= 2` parents).
+      - Combine landed slice indices with `skipped_slices` (integers in `2..total_slices`, disjoint from `landed`, defaulting to `[]` for legacy 12-key pointers), and verify `landed ∪ skipped` covers contiguous `1..M` (`M = completed_slices`) with no duplicates, gaps, overlaps, or out-of-range indices — halting immediately with a reconciliation error and zero writes on any gap, overlap, or out-of-range entry.
+      - Reconstruct `total_slices` (`N`) from `Autopilot-Slice:` trailers, or when `completed_slices === 0`, from `state.json.spec_path` or the Decision Ticket `<details>` snapshot (`direct-plan.md` / `lite-plan.md`).
+      - **Exemptions & rollback anchor:**
+        - On `route === "design"`, exempt any non-merge commit in `<base_sha>..HEAD` whose changed paths are exclusively `[state.json.spec_path]` (both prefix design/triage/debate commits regardless of `completed_slices` and any later amended-spec commit), recording the prefix spec tip SHA as the `<last-slice-sha>` rollback anchor when `completed_slices === 0`.
+        - On `phase === "review"`, exempt untrailered fix-pass commits above the last `Autopilot-Slice:` commit.
+      - Only remaining untrailered non-merge commits in `phase === "execute"` above the last `Autopilot-Slice:` commit (or above the spec tip / `base_sha` when `completed_slices === 0`) are queued for security/secret inspection (`Sensitive Set`, `120000`/`160000` modes, §1 secret patterns) + verify/amend or rollback **after** confirmation.
+   2. **Read-Only Fresh-Machine Reconstruction & `verification_cmd` Discovery:**
+      - If `<git-common-dir>/autopilot/<origin-id>/` does not exist locally, reconstruct `intent-contract.md` (`Goal & User-Facing Behavior`, `Intent Summary`, `Locked Decisions`), `decision-log.md` entries, `declared_sensitive_paths`, `skipped_slices`, and plan (`spec_path` committed on the branch or `<details>` snapshot from the Decision Ticket for `direct-plan.md` / `lite-plan.md`) **in memory only**.
+      - Discover `verification_cmd` (Passive Rules -> `package.json` `test` -> `Makefile` `test` -> `pyproject.toml` -> `Cargo.toml` -> `go.mod`, else `UNVERIFIED`) **without** running verification or writing `<git-common-dir>/autopilot/<origin-id>/` yet.
+   3. **Integrity Snapshot & `STATE_DRIFT` Check:**
+      - Verify live `<git-common-dir>` Integrity Snapshot (same machine) or prepare live `.git/config` and non-`.sample` hooks under `<git-common-dir>/hooks` for gate inspection (fresh machine).
+      - Check live Origin Ticket `STATE_DRIFT` against `initial_readiness_label` (remains open, not in `Excluded Active/Terminal States`, retains `initial_readiness_label` if present, gained no `Excluded Active/Terminal States` or conflicting `Workflow States` labels if originally untriaged, and has no new external open `Blocked by` items besides `<decision-id>`). On drift, prompt to continue without body-form `Closing Rule` (or as-is for title-form `Closing Rule`) vs. `HOLD` (`halt_reason = "STATE_DRIFT"`, `SKIPPED (STATE_DRIFT)`, zero remote ticket mutations).
+   4. **Mandatory 1-Screen Confirmation Gate (Both Same-Machine & Fresh-Machine `--resume`):**
+      - Present in one sanitized screen:
+        - Reconstructed/persisted Intent Contract + pending Decision Ticket amendments (or zero-reply status);
+        - Resume-time non-maintainer opt-in candidates (if declined and zero maintainer replies remain, fall into Tier 1 interactive Option A/B selection or clean `exit 0` with `RESUMED_NO_REPLY` / `EXIT_0`);
+        - `<git-common-dir>` Integrity Snapshot (for fresh-machine capture or same-machine confirmation);
+        - `verification_cmd` and `declared_sensitive_paths`;
+        - `STATE_DRIFT` status (clean or continue-without-`Closing Rule` choice);
+        - Reconciled slices (`landed`, `skipped_slices`, `completed_slices / total_slices`) + any queued untrailered `execute` commit action;
+        - Eligible `origin/<default-branch>` drift choice when applicable (**Merge `origin/<default-branch>`**, **Continue on existing `base_sha`**, or **Abort** when pushed with commits; **Rebase onto `origin/<default-branch>`**, **Continue on existing `base_sha`**, or **Abort** when unpushed);
+        - Pending `decision-log.md` append and remote `close decision ticket` + `unblock origin ticket` writes.
+      - Declining (or choosing **Abort**) exits cleanly (`EXIT_0`) with **zero local or remote writes**.
+   5. **Post-Confirmation Execute, Baseline, Persist, Apply & Close/Unblock:**
+      - Capture `pre_resume_halt_reason = halt_reason || prior_halt_reason` (and resolve the `design` re-entry subphase `§1 | §2 | §3 | §4` from `halt_reason` / `prior_halt_reason` / `decision-log.md`) in memory before resetting `state.json`.
+      - **Base drift execution (when Merge or Rebase was selected at step 4):**
+        - **Merge `origin/<default-branch>`:** Run `git merge origin/<default-branch>`. On conflict, immediately run `git merge --abort` and ask the user to resolve manually or continue on `base_sha` / abort. On success: compute `new_base_sha = git rev-parse origin/<default-branch>`; measure fresh `baseline_status` + `baseline_signature` at `new_base_sha` in a detached temporary worktree in `os.tmpdir()` (`git worktree add --detach "<tmp-wt>" <new_base_sha>`), check `git status --porcelain` (`DIRTY_AFTER_VERIFY`), and **unconditionally** remove the temp worktree via `git worktree remove --force "<tmp-wt>"` (prompting on `BASELINE_FAIL`); verify merged `HEAD` clean tree / `DIRTY_AFTER_VERIFY`; update `base_sha = new_base_sha` and baseline fields; re-validate contiguous `1..M` across non-merge `Autopilot-Slice:` commits (`git log --no-merges <new_base_sha>..HEAD`) union `skipped_slices`; and reset `review` to Round 1 (`reviewed_sha = null`, `pre_fix_sha = null`, `2` fix passes) if `phase === "review"`.
+        - **Rebase onto `origin/<default-branch>` (unpushed / zero-commit branches only):** Run `git rebase origin/<default-branch>` (`git rebase --abort` on conflict). On success: compute `new_base_sha = git rev-parse origin/<default-branch>`; run the same detached temporary worktree baseline at `new_base_sha` in `os.tmpdir()` with `git status --porcelain` check and **unconditional** `git worktree remove --force "<tmp-wt>"`; verify rebased `HEAD` clean tree / `DIRTY_AFTER_VERIFY`; update `base_sha = new_base_sha` and baseline fields; re-validate contiguous `1..M` across non-merge `Autopilot-Slice:` commits (`git log --no-merges <new_base_sha>..HEAD`) union `skipped_slices`; and reset `review` to Round 1 (`reviewed_sha = null`, `pre_fix_sha = null`, `2` fix passes) if `phase === "review"`.
+      - **Fresh-machine baseline on existing `base_sha`:** When local `state.json` was absent and continuing on existing `base_sha`, run initial `base_sha` baseline verification (directly when `HEAD === base_sha`, or in a detached temporary worktree in `os.tmpdir()` when `HEAD !== base_sha`, with `BASELINE_FAIL` signature prompt, `DIRTY_AFTER_VERIFY` check, and **unconditional** `git worktree remove --force "<tmp-wt>"`) before persisting `state.json`.
+      - **Queued untrailered `execute` commit:** Inspect any queued untrailered non-merge commit above `<last-slice-sha>` (where `<last-slice-sha>` is the spec tip SHA when `route === "design"` and `completed_slices === 0`, else last `Autopilot-Slice:` commit / `base_sha`) against `Sensitive Set`, `120000`/`160000` modes, and unified secret patterns (§1); then either run `verification_cmd` on it (checking against `baseline_signature` and `DIRTY_AFTER_VERIFY`) and amend `Autopilot-Slice: <k>/<N>` if passing, or roll back (`git reset --hard <last-slice-sha>` then `git clean -fd`).
+      - **Apply Decision Ticket amendments across all phases (`design`, `execute`, `review`):** Update `intent-contract.md`, `state.json` (`declared_sensitive_paths`, `verification_cmd` — re-running `base_sha` baseline in a detached temporary worktree in `os.tmpdir()` when `HEAD !== base_sha`, with unconditional `git worktree remove --force`, if `verification_cmd` changed), and plan / `spec_path` (if `spec_path` was amended during `execute` or `review`, run the §1 secret scan and commit the updated spec locally **without** an `Autopilot-Slice:` trailer).
+      - **Persist out-of-tree state & log `[resume]`:** Write `<git-common-dir>/autopilot/<origin-id>/` (explicitly resetting `status = "active"`, `halt_reason = null`, `prior_halt_reason = null`, `decision_id = null`, and `reviewed_sha = null`, `pre_fix_sha = null` when `phase === "review"`). Append `[resume] <choice> — <rationale>` to `decision-log.md`.
+      - **Close `<decision-id>` & unblock Origin Ticket:**
+        - If `<decision-id>` exists and is not already closed, close `<decision-id>` with a comment carrying the provenance footer (`<!-- kinasr-skills: autopilot | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha> -->` or `[kinasr-skills: ...]`). Record `close decision ticket` as `APPLIED`, or `SKIPPED (UNSUPPORTED)` with the manual close command if the tracker cannot close issues. If `<decision-id>` was already closed (e.g., partial apply after `CIRCUIT_OPEN`), skip re-closing and record `close decision ticket` as `APPLIED`.
+        - Remove `autopilot`'s `Blocked by <decision-ID>` line from the Origin Ticket body (preserving other content and unrelated `Blocked by` lines) and remove any native blocking dependency when `native_deps: true`. Record `unblock origin ticket` as `APPLIED`, or `SKIPPED (UNSUPPORTED)` with the manual edit command if unsupported.
+        - If `CIRCUIT_OPEN` fires during Close & Unblock: halt remaining remote writes, restore `state.json.status = "halted"`, `state.json.prior_halt_reason = pre_resume_halt_reason`, `state.json.halt_reason = "CIRCUIT_OPEN"` (preserving `decision_id` if close/unblock did not complete), mark unexecuted remote steps `SKIPPED (CIRCUIT_OPEN)`, save `state.json`, and exit via §6.
+   6. **Phase-Aware Re-Entry:**
+      - `phase === "design"`: pass `pre_resume_halt_reason` (resolved `design` re-entry subphase `§1 | §2 | §3 | §4`) when entering `./references/design-and-debate.md` §1.
+      - `phase === "execute"`: if `completed_slices === total_slices`, set `state.json.phase = "review"`, `reviewed_sha = null`, `pre_fix_sha = null` and enter `./references/execution-and-review.md` §3 at Round 1 with `2` fix passes; otherwise resume the sequential slice loop at `completed_slices + 1` in `./references/execution-and-review.md` §2.
+      - `phase === "review"`: restart host-subagent code review at Round 1 with `reviewed_sha = null`, `pre_fix_sha = null`, and `2` fix passes in `./references/execution-and-review.md` §3.
 
 ---
 
@@ -219,4 +242,4 @@ End every run (completion, Epic halt, Tier 2 escalation, local `HOLD`, or `--res
 - **Outcome tokens:** `APPLIED`, `SKIPPED (STATE_DRIFT)`, `SKIPPED (CIRCUIT_OPEN)`, `SKIPPED (UNSAFE_TO_PUSH)`, `SKIPPED (UNSUPPORTED)`, `SKIPPED (MANUAL)`, `ERROR`.
 - **Final summary lines:**
   - Print the run status (`READY`, `DRAFT`, `HOLD`, `ESCALATED`, `EPIC_HALT`, or `EXIT_0`) with `halt_reason` (if any), the local branch name whenever anything remains unpushed (not for `NO_CHANGES` on `HEAD === base_sha`, whose empty branch was deleted), and the exact next command (`autopilot --resume <origin-id>` on pause/escalation, `to-tickets` after merging the spec PR on Epic halt, or a manual-merge reminder on `READY`/`DRAFT` PRs — never auto-merge).
-  - If the run halted on `CIRCUIT_OPEN` or partial remote apply before a Decision Ticket `Resume Pointer` was persisted remotely, print the trimmed 12-key fenced `Resume Pointer` JSON block (§4) in chat before stopping.
+  - If the run halted on `CIRCUIT_OPEN` or partial remote apply before a Decision Ticket `Resume Pointer` was persisted remotely, print the trimmed 13-key fenced `Resume Pointer` JSON block (§4; legacy 12-key pointers default `skipped_slices = []` on read) in chat before stopping.
