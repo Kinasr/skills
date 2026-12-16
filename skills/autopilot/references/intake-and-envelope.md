@@ -59,6 +59,13 @@ Personal CLI names and model strings never belong in repo config, and `~/.agents
    3. **`--idea <text>` or Freeform Text (Idea Mode):** Matches explicit `--idea <text>` or any multi-word / non-ID string.
 2. **Target Repository Binding (`REPO_MISMATCH`):** Derive `<owner>/<repo>` (GitLab: URL-encoded `<project>`) from `origin`. On `github`/`gitlab` trackers, if the configured target differs from `origin`, halt `HALT (REPO_MISMATCH): tracker repository <x> is not origin <y>.` Every remote CLI/API call must pass the repository explicitly (`gh ... -R <owner>/<repo>`, `gh api repos/<owner>/<repo>/...`, `glab api projects/<project>/...`).
 
+### 2.3 Pre-Implementation Check (Ticket & Idea Modes)
+Applies to Ticket and Idea Modes (skipped on `--resume`, which routes to `./references/escalation-and-pr.md`). Read the `Pre-Implementation Check` rules from the resolved Passive Rules file (`SKILL.md` §1.3, custom or built-in default):
+- **Repo-level read-only checks:** Run prior to Phase A Gate (both Ticket and Idea Modes). A failed rule halts with zero writes: `HALT (PRE_IMPLEMENTATION_CHECK): <ticket <id> | run> fails "<rule>".`
+- **Ticket-specific read-only checks:** Run in Ticket Mode §3.1 item 7 right after eligibility checks 1–6 pass (`HALT (PRE_IMPLEMENTATION_CHECK): ticket <id> fails "<rule>".`).
+- **Write/command checks:** Queue for Phase A Gate (§6 item 3) approval and run once in §7 after baseline verification and Idea Mode Origin Ticket creation (`HALT (PRE_IMPLEMENTATION_CHECK): <ticket <id> | run> fails "<rule>".`, applying `CIRCUIT_OPEN` rules).
+- **Label/state transitions (`in-progress`, `in-review`):** Never executed in either mode; `autopilot` leaves Origin Ticket readiness labels unchanged and preserves push-time `STATE_DRIFT` checks. Name any skipped transition rule at Phase A Gate (§6 item 3), or halt with `HALT (PRE_IMPLEMENTATION_CHECK): <ticket <id> | run> fails "<rule>".` if the rule cannot be satisfied without it.
+
 ---
 
 ## 3. Ticket Mode Fetch, Eligibility Halts & Trust Screening
@@ -73,10 +80,8 @@ The first match halts with zero repo, branch, or tracker edits:
 4. **Epic** (ticket type is `epic`): `HALT (EPIC): ticket <id> is an epic; select a child ticket.` List open child tickets (`Parent: <id>`).
 5. **State Conflict** (two or more `Workflow States` labels): `HALT (STATE_CONFLICT): ticket <id> has <labels>.` Print `run triage (/kinasr-skills:triage or /triage) <id>`.
 6. **Open `Blocked by` Items:** Union native blocking links (when `native_deps=true`) with prose `Blocked by <ID>` lines outside fenced code blocks (validated via the ID allowlist): `HALT (BLOCKED): ticket <id> is blocked by <open IDs>.`
-7. **`Pre-Implementation Check`** (from Passive Rules file, custom or default `SKILL.md` §1.3):
-   - Run only its read-only parts here. A failed rule halts: `HALT (PRE_IMPLEMENTATION_CHECK): ticket <id> fails "<rule>".`
-   - Any part that writes (for example assigning the ticket) or runs a command is queued for Phase A Gate approval and run once in §7.
-   - Any part that transitions labels/state to `in-progress` or `in-review` is never run: `autopilot` leaves Origin Ticket readiness labels unchanged and preserves push-time `STATE_DRIFT` checks. Name it at Phase A Gate as skipped (or halt with `HALT (PRE_IMPLEMENTATION_CHECK)` if the rule cannot be satisfied without it).
+7. **Ticket-Specific `Pre-Implementation Check`** (per §2.3):
+   - Run ticket-specific read-only checks right after eligibility checks 1–6 pass; repo-level read-only checks, write/command queuing, and skipped label-transition rules follow §2.3. A failed rule halts: `HALT (PRE_IMPLEMENTATION_CHECK): ticket <id> fails "<rule>".`
 
 ### 3.2 Maintainer Allowlists & Non-Maintainer Opt-In
 - **Exact Allowlists (across issue title, body, and comments):**
@@ -144,30 +149,32 @@ Present in one sanitized Markdown screen:
    - Resolved `debate` and optional `debate-2` lane details plus §1.2 platform sandbox/cost disclosures (including metered failover confirmation and same-model echo warning if applicable), OR host-subagent fallback confirmation if `delegate-setup` is absent, exited `2`, or yielded zero valid relays.
 3. **Run Envelope & Bounds:**
    - `base_sha` (`origin/<default-branch>`) and branch `autopilot/<id>-<slug>` (`<= 5` sequential slices, 1 manual-merge PR).
-   - `verification_cmd` (or `UNVERIFIED`), plus any queued `Pre-Implementation Check` write/command items (and skipped label-transition rules).
+   - `verification_cmd` (or `UNVERIFIED`), plus any queued `Pre-Implementation Check` write/command items and skipped label-transition rules (§2.3).
    - `declared_sensitive_paths` (including `<Specs Path>` if under `.agents/`), or `none`.
    - Allowed remote writes: Idea Mode Origin Ticket creation (if Idea Mode), optional Tier 2 WIP push + Decision Ticket + `Blocked by` update, final PR push + creation, and Idea Mode `epic` relabel on multi-PR halt.
 4. **Prompt:** Offer **approve**, **edit** (amend Intent Contract, opt-ins, route, seat/fallback, verification command, or declared sensitive paths, then re-display gate), or **cancel** (zero writes).
 
 ---
 
-## 7. Origin Ticket, `Pre-Implementation Check`, Baseline, Branch & State Init
+## 7. Baseline, Origin Ticket, `Pre-Implementation Check`, Branch & State Init
 
 Execute strictly in this order after Phase A Gate approval:
 
-1. **Idea Mode Origin Ticket Creation (First Write):**
-   - Create Origin Ticket `#<id>` **first** before running `Pre-Implementation Check` writes, baseline verification, or branching.
+1. **Baseline Verification on `base_sha` (First Step, Before Origin Ticket or Branch Creation):**
+   - If `verification_cmd` is `UNVERIFIED`: record `baseline_status = "UNVERIFIED"`, `baseline_signature = []`, and continue.
+   - Otherwise, run `verification_cmd` once on `base_sha` before creating any Idea Mode Origin Ticket or `autopilot/<id>-<slug>` branch:
+     - When `git rev-parse HEAD === base_sha`, run in the current working tree; when `HEAD !== base_sha`, create a detached temporary worktree in `os.tmpdir()` (`git worktree add --detach "<tmp-wt>" <base_sha>`) and run inside `"<tmp-wt>"`.
+     - Check `git status --porcelain` in the verified tree immediately after verification; if a detached temporary worktree was created, **unconditionally** remove it via `git worktree remove --force "<tmp-wt>"` after checking `git status --porcelain`.
+     - If `git status --porcelain` was non-empty, halt with `DIRTY_AFTER_VERIFY` (list files; zero Origin Ticket or branch created).
+     - `BASELINE_PASS`: continue.
+     - `BASELINE_FAIL`: record `baseline_signature` (set of parsed failing test/check names, or last non-empty error line if none parse). Ask user: continue (only failures outside `baseline_signature` count as `BUILD` blockers) or cancel (zero Origin Ticket or branch created).
+2. **Idea Mode Origin Ticket Creation (Idea Mode Only):**
+   - Create Origin Ticket `#<id>` **after** baseline verification passes (or user continues after `BASELINE_FAIL`) with a clean tree, and before running `Pre-Implementation Check` writes or branching.
    - Apply inferred `Ticket Types` label and routed readiness label (`ready:direct` | `ready:lite` | `ready:design`), warning and omitting any label absent on the target repo.
    - Body: `## Intent Summary` plus provenance footer (`<!-- kinasr-skills: autopilot | <YYYY-MM-DDTHH:MM:SSZ> | no-sha -->` or `[kinasr-skills: ...]`). Pass via temp file (`--body-file`, stdin, or JSON API payload) and delete the temp file immediately.
    - If ticket creation fails (`CIRCUIT_OPEN` or offline), halt immediately with zero local branch or state-dir writes.
-2. **Approved `Pre-Implementation Check` Writes:**
-   - Run any approved write/command items from §3.1 item 7 once (after Idea Mode Origin Ticket creation succeeds, or right after gate approval in Ticket Mode) before baseline or branching. Failures halt with `HALT (PRE_IMPLEMENTATION_CHECK)` (`CIRCUIT_OPEN` rules apply).
-3. **Baseline Verification on `base_sha` (Before Branch Creation):**
-   - Run `verification_cmd` once on `base_sha` before creating `autopilot/<id>-<slug>`:
-     - `BASELINE_PASS`: continue.
-     - `BASELINE_FAIL`: record `baseline_signature` (set of parsed failing test/check names, or last non-empty error line if none parse). Ask user: continue (only failures outside `baseline_signature` count as `BUILD` blockers) or cancel (zero branch created).
-     - `UNVERIFIED`: continue.
-   - **Clean-Tree Check:** If `git status --porcelain` is non-empty after verification, halt with `DIRTY_AFTER_VERIFY` (list files; zero orphan branch created).
+3. **Approved `Pre-Implementation Check` Writes:**
+   - Run any approved write/command items from §2.3 once (after baseline verification and, in Idea Mode, after Origin Ticket creation succeeds) before branching. Failures halt with `HALT (PRE_IMPLEMENTATION_CHECK): <ticket <id> | run> fails "<rule>".` (`CIRCUIT_OPEN` rules apply).
 4. **Branch Slug & Creation:**
    - Compute `<slug>` (`<= 40` chars, `[a-z0-9-]`, fallback `ticket`) from the sanitized title (`ticket` if title is untrusted and not opted in) written to a temp file:
      - **POSIX:**
@@ -200,7 +207,8 @@ Execute strictly in this order after Phase A Gate approval:
        "route": "direct | lite | design",
        "phase": "design | execute | review",
        "status": "active | halted | complete",
-       "halt_reason": "STAGE2_ESCALATE | STAGE2_DEADLOCK | PHASE_B_BOUNDARY | NO_CHANGES | SENSITIVE_DECLINED | INTEGRITY_CHANGED | UNSAFE_TO_PUSH | DIRTY_AFTER_VERIFY | SECURITY | REVIEWER_WRITE | REVIEW_FAILED | PUSH_REJECTED | null",
+       "halt_reason": "STAGE2_ESCALATE | STAGE2_DEADLOCK | PHASE_B_BOUNDARY | EXECUTE_ESCALATE | REVIEW_ESCALATE | NO_CHANGES | SENSITIVE_DECLINED | INTEGRITY_CHANGED | UNSAFE_TO_PUSH | DIRTY_AFTER_VERIFY | SECURITY | REVIEWER_WRITE | REVIEW_FAILED | PUSH_REJECTED | STATE_DRIFT | CIRCUIT_OPEN | null",
+       "prior_halt_reason": "<string | null>",
        "initial_readiness_label": "<string | null>",
        "branch": "autopilot/<id>-<slug>",
        "base_sha": "<40-char-sha>",
@@ -208,7 +216,9 @@ Execute strictly in this order after Phase A Gate approval:
        "spec_path": "<Specs Path>/<slug>.md | null",
        "total_slices": 0,
        "completed_slices": 0,
+       "skipped_slices": [],
        "slice_start_sha": "<40-char-sha | null>",
+       "pre_fix_sha": "<40-char-sha | null>",
        "reviewed_sha": "<40-char-sha | null>",
        "verification_cmd": "<string | UNVERIFIED>",
        "baseline_status": "BASELINE_PASS | BASELINE_FAIL | UNVERIFIED",
