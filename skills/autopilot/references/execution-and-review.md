@@ -81,7 +81,7 @@ Run these checks in order immediately after the slice subagent returns:
 
 Before staging onto the live index, committing, or running verification, inspect **both** tracked changes and untracked non-ignored working-tree files using an isolated temporary index in `os.tmpdir()`:
 
-1. Copy `.git/index` (or `<git-dir>/index`; if absent, create an empty file in `os.tmpdir()` and run `git read-tree HEAD` under `GIT_INDEX_FILE`) to `<tmp-index>` in `os.tmpdir()`.
+1. Copy `.git/index` (or `<git-dir>/index`; if absent, select a non-existent path in `os.tmpdir()` and run `git read-tree HEAD` under `GIT_INDEX_FILE`) to `<tmp-index>` in `os.tmpdir()`.
 2. Run all inspection commands with `GIT_INDEX_FILE` set to `<tmp-index>` via host environment syntax (POSIX: `GIT_INDEX_FILE="<tmp-index>" ...`, PowerShell: `$env:GIT_INDEX_FILE = "<tmp-index>"`, `cmd.exe`: `set "GIT_INDEX_FILE=<tmp-index>"`) so the live repository index is never mutated:
    - `git add -A` (captures tracked changes and untracked non-ignored files into `<tmp-index>`);
    - `git diff --cached --raw --no-abbrev -z --no-renames HEAD` (inspect every path and new-mode field; `--no-renames` is mandatory so renames cannot obscure destination paths, and never pass `--name-status` because it overrides `--raw` and drops `120000`/`160000` modes);
@@ -133,7 +133,7 @@ On `--resume` into `phase === "review"`, `./references/escalation-and-pr.md` cle
 
 1. Verify `git status --porcelain` is empty.
 2. Record pre-round `HEAD`, `git status --porcelain`, and `<git-common-dir>` Integrity Snapshot.
-3. Clear `state.json.pre_fix_sha = null` when the review round begins, and update `state.json.reviewed_sha = HEAD` **only** when the review round runs on `HEAD` (never immediately after a fix-pass commit before review inspects it).
+3. Clear `state.json.pre_fix_sha = null` when the review round begins, and update `state.json.reviewed_sha = HEAD` **only** when the review round runs on `HEAD` (never immediately after a fix-pass commit before review inspects it). If Verification Freshness on `HEAD` is absent or stale (e.g., on `--resume` Round 1, after Merge/Rebase, `DIRTY_AFTER_VERIFY`, `verification_cmd` amendment, or `spec_path` amendment), run clean-tree `state.json.verification_cmd` on `HEAD` (unless `UNVERIFIED`), check `git status --porcelain` (`DIRTY_AFTER_VERIFY`), capture the `40`-line `log_tail` + Verification Freshness (`VERIFIED_ON_CURRENT_DIFF` or `FAILED_ON_CURRENT_DIFF`), and attach one `BUILD` blocker if failing beyond `baseline_signature`.
 4. **Reviewer Prompt Clauses (in this exact order):**
    1. **Role:** You are an independent, read-only reviewer of one feature's `<base_sha>..HEAD` diff. Do not edit files, create or delete files, run git write commands, or call tracker or PR tools.
    2. **Inputs (each in its own delimited block):**
@@ -196,20 +196,21 @@ On `--resume` into `phase === "review"`, `./references/escalation-and-pr.md` cle
 2. Dispatch a fresh-context, local-only slice subagent scoped strictly to the **remaining blockers** (passing sanitized `intent-contract.md`, remaining blockers, and the `40`-line `log_tail` when `BUILD` is present; zero raw `<untrusted_ticket_data>`, zero git commits, zero remote commands).
 3. **Invariant & Escalation Check:**
    - If `git rev-parse HEAD !== pre_fix_sha`: normalize to `ERROR`, roll back sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), clear `state.json.pre_fix_sha = null`, keep `HEAD === pre_fix_sha`, and proceed directly to Round `r + 1` reviewing `pre_fix_sha` (without duplicate slot consumption, since §3.3 item 5 already consumed the fix-pass slot).
+   - If the subagent returns `status === "ERROR"` or malformed output (with `HEAD === pre_fix_sha`): roll back sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), clear `state.json.pre_fix_sha = null`, keep `HEAD === pre_fix_sha`, and proceed directly to Round `r + 1` reviewing `pre_fix_sha` (without duplicate slot consumption, since §3.3 item 5 already consumed the fix-pass slot).
    - If the subagent returns `ESCALATE_INTENT`: run Tier 1 interactive `ESCALATE_INTENT` first (updating `intent-contract.md` / `state.json` / `decision-log.md` if amended); on deferral/decline, reset uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), preserve `phase: "review"`, set `halt_reason = "REVIEW_ESCALATE"`, and enter Tier 2 escalation (`./references/escalation-and-pr.md`).
 4. **Zero-Diff Fix Pass:**
    - If `git status --porcelain` is empty: do **not** create an empty commit. Clear `state.json.pre_fix_sha = null`, keep `HEAD === pre_fix_sha`, and proceed directly to Round `r + 1` reviewing `pre_fix_sha` (without double-counting the slot already consumed in §3.3 item 5).
 5. **Non-Empty Fix Diff (Security Checks, Coordinator Commit & Verification):**
    - Run the exact **temporary `GIT_INDEX_FILE` inspection** from §2.3 (`git add -A`, `git diff --cached --raw --no-abbrev -z --no-renames HEAD`, patch + key-glob secret scan, `finally` delete `<tmp-index>`).
    - **Pre-commit security & integrity gates:**
-     - Undeclared `Sensitive Set` or `120000`/`160000` mode: Tier 1 `ESCALATE_INTENT` first; declining resets uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), sets `halt_reason = "SENSITIVE_DECLINED"`, and halts `HOLD` via `./references/escalation-and-pr.md`.
-     - `<git-common-dir>` Integrity Snapshot mismatch: resets uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), sets `halt_reason = "INTEGRITY_CHANGED"`, and halts `HOLD` via `./references/escalation-and-pr.md`.
-     - Secret pattern or key-file glob hit: resets uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), sets `halt_reason = "UNSAFE_TO_PUSH"`, and halts `HOLD` via `./references/escalation-and-pr.md`.
+     - Undeclared `Sensitive Set` or `120000`/`160000` mode: Tier 1 `ESCALATE_INTENT` first; declining resets uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), sets `state.json.status = "halted"`, `state.json.halt_reason = "SENSITIVE_DECLINED"`, `state.json.pre_fix_sha = null`, and halts `HOLD` via `./references/escalation-and-pr.md`.
+     - `<git-common-dir>` Integrity Snapshot mismatch: resets uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), sets `state.json.status = "halted"`, `state.json.halt_reason = "INTEGRITY_CHANGED"`, `state.json.pre_fix_sha = null`, and halts `HOLD` via `./references/escalation-and-pr.md`.
+     - Secret pattern or key-file glob hit: resets uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), sets `state.json.status = "halted"`, `state.json.halt_reason = "UNSAFE_TO_PUSH"`, `state.json.pre_fix_sha = null`, and halts `HOLD` via `./references/escalation-and-pr.md`.
    - **Coordinator Commit (Without `Autopilot-Slice:` Trailer):**
      - Coordinator stages all fix edits (`git add -A`) and commits locally **without** an `Autopilot-Slice:` trailer. Clear `state.json.pre_fix_sha = null` when Round `r + 1` begins (in §3.1; also clear after clean-tree verification passes below before entering Round `r + 1`), and do **not** update `reviewed_sha` here; `reviewed_sha` updates only when Round `r + 1` inspects the new `HEAD`.
    - **Clean-Tree Verification:**
      - Run `verification_cmd` on the clean tree, capturing `40`-line `log_tail`, failure signature, and 4-state Verification Freshness.
-     - If `git status --porcelain` is non-empty after verification: halt `HOLD` with `state.json.halt_reason = "DIRTY_AFTER_VERIFY"` via `./references/escalation-and-pr.md`.
+     - If `git status --porcelain` is non-empty after verification: halt `HOLD` with `state.json.status = "halted"`, `state.json.halt_reason = "DIRTY_AFTER_VERIFY"`, `state.json.pre_fix_sha = null` via `./references/escalation-and-pr.md`.
      - If `verification_cmd` fails beyond `baseline_signature`: **keep the fix commit committed** (do not roll back), clear `state.json.pre_fix_sha = null`, and carry one `BUILD` blocker into Round `r + 1`.
      - Otherwise clear `state.json.pre_fix_sha = null` and enter Round `r + 1`.
 

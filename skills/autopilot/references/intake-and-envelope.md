@@ -174,7 +174,7 @@ Execute strictly in this order after Phase A Gate approval:
    - Body: `## Intent Summary` plus provenance footer (`<!-- kinasr-skills: autopilot | <YYYY-MM-DDTHH:MM:SSZ> | no-sha -->` or `[kinasr-skills: ...]`). Pass via temp file (`--body-file`, stdin, or JSON API payload) and delete the temp file immediately.
    - If ticket creation fails (`CIRCUIT_OPEN` or offline), halt immediately with zero local branch or state-dir writes.
 3. **Approved `Pre-Implementation Check` Writes:**
-   - Run any approved write/command items from §2.3 once (after baseline verification and, in Idea Mode, after Origin Ticket creation succeeds) before branching. Failures halt with `HALT (PRE_IMPLEMENTATION_CHECK): <ticket <id> | run> fails "<rule>".` (`CIRCUIT_OPEN` rules apply).
+   - Run any approved write/command items from §2.3 once (after baseline verification and, in Idea Mode, after Origin Ticket creation succeeds) before branching. Failures halt with `HALT (PRE_IMPLEMENTATION_CHECK): <ticket <id> | run> fails "<rule>".` and emit the Execution Receipt (`./references/escalation-and-pr.md` §6) (`CIRCUIT_OPEN` rules apply).
 4. **Branch Slug & Creation:**
    - Compute `<slug>` (`<= 40` chars, `[a-z0-9-]`, fallback `ticket`) from the sanitized title (`ticket` if title is untrusted and not opted in) written to a temp file:
      - **POSIX:**
