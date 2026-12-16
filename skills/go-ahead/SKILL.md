@@ -22,24 +22,26 @@ Orchestrate unblocked `ready:direct` tickets across isolated worktrees in topolo
 1. **Resolve Config, Passive Rules, or Inferred Remote:**
    - Resolve the work-tracking config by path: `.agents/work-tracking.md` (`Schema: 1`) if present, else `.claude/work-tracking.md` (Claude-only mode). Use the resolved path as `<config-path>` and `Config: <config-path>`.
    - If both exist, use `.agents/work-tracking.md` and print one warning line: `CONFIG_CONFLICT: both .agents/work-tracking.md and .claude/work-tracking.md exist; using .agents/work-tracking.md — run setup-flow (/kinasr-skills:setup-flow or /setup-flow) to consolidate`. Print this warning line immediately after the Run Context Header.
-   - Otherwise inspect `git remote -v` and authenticated `gh`/`glab`:
-     - If multiple remotes match, ask the user to disambiguate before proceeding.
-     - If one remote matches (`Config: inferred (<remote>)`), infer defaults:
-       - `Tracker`: `github` or `gitlab`; `native_deps`: `false` unless native blocking APIs probe available.
-       - `Untriaged Signal`: missing workflow label; `Workflow States`: `needs-info, ready:direct, ready:lite, ready:design`.
-       - `Excluded Active/Terminal States`: `in-progress, in-review, done, closed`.
-       - `Ticket Types`: `bug, feature, enhancement, chore, docs, epic`; `Priority Labels`: `none`.
-       - `Passive WIP Signal`: `open linked PRs`; `Specs Path`: `docs/designs/`.
-       - `Linking Rule`: `Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`; `Max Backlog Scan`: `150`.
-   - If no config file resolves and no inferred remote resolves, set `Config: none`.
+   - Otherwise infer from the `origin` remote only (never disambiguate across multiple remotes when pushing or opening a PR against `origin`: the push, the PR, and the tickets must all live in `origin`'s repository). If `origin` is a GitHub or GitLab repository and authenticated `gh`/`glab` can read it, use `Config: inferred (origin)` with these defaults:
+     - `Tracker`: `github` or `gitlab`; `native_deps`: `false` unless native blocking APIs probe available.
+     - `Untriaged Signal`: missing workflow label; `Workflow States`: `needs-info, ready:direct, ready:lite, ready:design`.
+     - `Excluded Active/Terminal States`: `in-progress, in-review, done, closed`.
+     - `Ticket Types`: `bug, feature, enhancement, chore, docs, epic`; `Priority Labels`: `none`.
+     - `Passive WIP Signal`: `open linked PRs`; `Specs Path`: `docs/designs/`.
+     - `Linking Rule`: `Blocked by <ID>`, `Parent: <ID>`, `Related to <ID>`, `Supersedes <ID>`; `Max Backlog Scan`: `150`.
+   - If no config file resolves and no `origin` remote resolves, set `Config: none`.
    - **Passive Rules file:** Select the first of `./AGENTS.md`, `./CLAUDE.md`, `.claude/CLAUDE.md` containing a `## Work Tracking` section; if none has that section, select the first that exists; if none exists, use `none` (`Closing Rule` defaults to `Closes #<N>` in PR body and `Pre-Implementation Check` defaults to: `ready:direct` means scope-ready only; verify all `Blocked by` items are closed and check merged upstream diffs before coding).
 2. **Resolve Git State & Emit Run Context Header:**
    - Inspect branch (`<branch>`, `detached@<short-sha>`, `<unborn-HEAD>`, or `<no-git>`) and working tree status (`git status --porcelain`).
-   - Always print first: `go-ahead | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (<remote>) | none> | Branch: <branch-or-fallback>`
+   - Always print first: `go-ahead | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (origin) | none> | Branch: <branch-or-fallback>`
    - If `Config: none`, halt and instruct: `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`.
    - If `<no-git>`, `<unborn-HEAD>`, or dirty working tree (`git status --porcelain` non-empty), halt without modifying files or branches.
-3. **Probe Remote Auth & Target Baseline:**
-   - Verify CLI/MCP auth and repository/board binding. When `origin` exists, run `git fetch origin` and resolve `base_sha` dynamically from `origin/<default-branch>` via `git symbolic-ref refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`, or prompt user). If no `origin` remote exists, require explicit confirmation to branch from the local default branch and skip remote push at Gate 2.
+3. **Probe Remote Auth, Target Repository & Baseline:**
+   - Verify tracker CLI/MCP auth and repository/board binding (an installed `gh`/`glab` CLI that is unauthenticated halts on `github`/`gitlab` trackers).
+   - When `origin` exists:
+     - **Target repository:** derive `<owner>/<repo>` (GitLab: URL-encoded project path `<project>`) from the `origin` URL. On `github`/`gitlab` trackers, if the configured tracker repository differs from `origin`, halt with `HALT (REPO_MISMATCH): tracker repository <x> is not origin <y>.`. Every PR, MR, label, issue, and comment command must target it explicitly (`gh ... -R <owner>/<repo>`, `gh api repos/<owner>/<repo>/...`, `glab api projects/<project>/...`); never rely on the CLI's default repository.
+     - Run `git fetch origin`, resolve `<default-branch>` from `git symbolic-ref refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`, or prompt user), and pin `base_sha` = `git rev-parse origin/<default-branch>` (a full commit SHA used for every `<base_sha>..HEAD` range, unless `--resume` retains its persisted `base_sha`).
+   - If no `origin` remote exists: require explicit confirmation to branch from the local default branch and skip remote push and PR creation at Gate 2.
 4. **Zero-Code-Read Subagent Probe & `--resume` Routing (Before Reading Repository Source Code):**
    - Inspect host tool capabilities for isolated subagents (such as `invoke_subagent` or `Agent`/`Task`). If unavailable, follow the subagent-less halt protocol in `./references/wave-planning.md` with zero source-code reads.
    - Otherwise, if invoked with `--resume [<integration_branch> | path | json]`, jump straight to `./references/execution-and-resume.md`.

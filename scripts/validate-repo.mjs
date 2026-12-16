@@ -536,6 +536,175 @@ function collectMarkdownFiles(dirPath) {
   return results.sort();
 }
 
+const GIT_DIFF_CMD_PREFIX_REGEX =
+  /(?:^|[\s('"(&])git(?:\s+-C\s+\S+|\s+--git-dir(?:=\S+|\s+\S+)|\s+--work-tree(?:=\S+|\s+\S+))*\s+diff(?=$|\s)/;
+
+const GIT_DIFF_PROSE_CONNECTORS = new Set([
+  'and',
+  'or',
+  'not',
+  'never',
+  'without',
+  'instead',
+  'vs',
+  'versus',
+  'over',
+  'with',
+  'plus',
+  'it',
+  'which',
+  'that',
+  'then',
+  'because',
+  'overrides',
+  'drops',
+  'do',
+  'add',
+  'pass',
+  'combine',
+]);
+
+function hasPairedNameStatusAndRaw(commandText) {
+  const segments = commandText.split(/(?:\r?\n|&&|\|\||[;|])/);
+  for (const seg of segments) {
+    if (!GIT_DIFF_CMD_PREFIX_REGEX.test(seg)) {
+      continue;
+    }
+    const hasNameStatus = /(?:^|\s)--name-status(?=$|\s|=|[)'"`.,:])/.test(seg);
+    const hasRaw = /(?:^|\s)--raw(?=$|\s|[)'"`.,:])/.test(seg);
+    if (hasNameStatus && hasRaw) {
+      return seg.trim();
+    }
+  }
+  return null;
+}
+
+function assertNoGitDiffNameStatusWithRaw(filePath, content) {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const outsideFenceLines = [];
+  let fenceChar = null;
+  let fenceLen = 0;
+  let fenceLines = [];
+
+  const checkFenceBlock = () => {
+    const blockText = fenceLines.join('\n').replace(/\\\n/g, ' ');
+    const badSeg = hasPairedNameStatusAndRaw(blockText);
+    if (badSeg) {
+      throw new Error(
+        `git diff command must not combine --name-status and --raw ("${badSeg}") in ${filePath}`,
+      );
+    }
+  };
+
+  for (const line of lines) {
+    if (!fenceChar) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch && (openMatch[1][0] !== '`' || !openMatch[2].includes('`'))) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        fenceLines = [];
+        continue;
+      }
+      outsideFenceLines.push(line);
+    } else {
+      const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        checkFenceBlock();
+        fenceChar = null;
+        fenceLen = 0;
+        fenceLines = [];
+        outsideFenceLines.push('');
+        continue;
+      }
+      fenceLines.push(line);
+    }
+  }
+  if (fenceChar && fenceLines.length > 0) {
+    checkFenceBlock();
+  }
+
+  const nonFenceText = outsideFenceLines.join('\n');
+  let prose = '';
+  let i = 0;
+  while (i < nonFenceText.length) {
+    if (nonFenceText[i] === '`') {
+      let tickCount = 1;
+      while (i + tickCount < nonFenceText.length && nonFenceText[i + tickCount] === '`') {
+        tickCount += 1;
+      }
+      const closeRe = new RegExp(`(^|[^\`])\`{${tickCount}}(?!\`)`);
+      const rest = nonFenceText.slice(i + tickCount);
+      const match = closeRe.exec(rest);
+      if (match) {
+        const closeOffset = match.index + match[1].length;
+        const span = rest.slice(0, closeOffset);
+        const badSeg = hasPairedNameStatusAndRaw(span);
+        if (badSeg) {
+          throw new Error(
+            `git diff command must not combine --name-status and --raw ("${badSeg}") in ${filePath}`,
+          );
+        }
+        prose += ' __CODE_SPAN__ ';
+        i += tickCount + closeOffset + tickCount;
+        continue;
+      }
+    }
+    prose += nonFenceText[i];
+    i += 1;
+  }
+
+  // Check unbackticked lines for bare `git diff` commands combining `--name-status` and `--raw`.
+  const proseLines = prose.replace(/\\\n/g, ' ').split('\n');
+  const gitDiffGlobal =
+    /\bgit(?:\s+-C\s+\S+|\s+--git-dir(?:=\S+|\s+\S+)|\s+--work-tree(?:=\S+|\s+\S+))*\s+diff(?=\s|$)/g;
+  for (const line of proseLines) {
+    gitDiffGlobal.lastIndex = 0;
+    let m;
+    while ((m = gitDiffGlobal.exec(line)) !== null) {
+      const after = line.slice(m.index + m[0].length);
+      const clauseEnd = after.search(/(?:[();,:\n|&]|__CODE_SPAN__|\.\s)/);
+      const candidate = (clauseEnd === -1 ? after : after.slice(0, clauseEnd)).trim();
+      if (!candidate) {
+        continue;
+      }
+      const tokens = candidate.split(/\s+/);
+      let seenNameStatus = false;
+      let seenRaw = false;
+      let plainWordCount = 0;
+      for (const rawTok of tokens) {
+        const tok = rawTok.replace(/^[('"]+|[.'")]+$/g, '');
+        if (!tok) {
+          continue;
+        }
+        if (tok === '--name-status' || tok.startsWith('--name-status=')) {
+          seenNameStatus = true;
+        } else if (tok === '--raw') {
+          seenRaw = true;
+        } else if (
+          !tok.startsWith('-') &&
+          !tok.includes('..') &&
+          !/^<[^>]+>$/.test(tok) &&
+          tok !== 'HEAD'
+        ) {
+          if (GIT_DIFF_PROSE_CONNECTORS.has(tok.toLowerCase())) {
+            break;
+          }
+          plainWordCount += 1;
+          if (plainWordCount > 1) {
+            break;
+          }
+        }
+        if (seenNameStatus && seenRaw) {
+          throw new Error(
+            `git diff command must not combine --name-status and --raw ("${m[0]} ${candidate}") in ${filePath}`,
+          );
+        }
+      }
+    }
+  }
+}
+
 function validateMarkdownBoundaries(filePath, content) {
   for (const cmd of DENYLISTED_PLANNER_COMMANDS) {
     if (content.includes(cmd)) {
@@ -556,6 +725,8 @@ function validateMarkdownBoundaries(filePath, content) {
       `Prescriptive coding/TDD directive "${prescriptiveMatch[0]}" found in ${filePath}`,
     );
   }
+
+  assertNoGitDiffNameStatusWithRaw(filePath, content);
 }
 
 /**
