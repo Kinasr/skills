@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import {
   DENYLISTED_PLANNER_COMMANDS,
   REQUIRED_SKILLS,
+  assertNoGitDiffNameStatusWithRaw,
+  hasPairedNameStatusAndRaw,
   validateRepo,
   validateSkillDir,
 } from './validate-repo.mjs';
@@ -831,6 +833,115 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
         `references: ${line}`,
       );
     }
+  });
+
+  it('rejects git diff commands pairing --name-status and --raw in either order without false positives on prose', () => {
+    const badSnippets = [
+      'Run `git diff --name-status --raw <integration-HEAD>..<worker-HEAD>`.',
+      'Run `git diff --raw --name-status <base_sha>..HEAD`.',
+      'Run `git diff --cached --raw --no-abbrev --name-status HEAD`.',
+      'Run `git diff --cached --name-status --no-renames --raw HEAD`.',
+      'Run `git diff --name-status \\\n  --raw HEAD`.',
+      'Run `git diff "--name-status" \'--raw\' HEAD`.',
+      'Run `git diff --name-status=M --raw HEAD`.',
+      'Run `git -C repo diff --name-status --raw HEAD`.',
+      'Run `git --git-dir=.git diff --raw --name-status HEAD`.',
+      'Run `git --work-tree=. diff --name-status --raw HEAD`.',
+      'Run `git --no-pager diff --name-status --raw HEAD`.',
+      'Run `git -c diff.renames=true diff --raw --name-status HEAD`.',
+      'Run `git --no-optional-locks diff --name-status --raw HEAD`.',
+      'Run `git -C "my repo" diff --name-status --raw HEAD`.',
+      'Run `git -Crepo diff --name-status --raw HEAD`.',
+      'Run `git -cdiff.renames=true diff --name-status --raw HEAD`.',
+      'Run `git --literal-pathspecs diff --name-status --raw HEAD`.',
+      'Run `git diff --name-status -G"a|b" --raw HEAD`.',
+      'Run `git diff --name-status -S"a;b" --raw HEAD`.',
+      '```bash\nout=`git diff --name-status --raw HEAD`\n```',
+      '```bash\ngit diff --raw --no-abbrev --name-status <base>..HEAD\n```',
+      '```sh\ngit diff --name-status \\\n  --raw HEAD\n```',
+      '~~~sh\ngit diff --raw --name-status HEAD\n~~~',
+      '```markdown\nRun `git diff --name-status --raw HEAD`.\n```',
+      '```text\ngit diff --name-status main --raw\n```',
+      '```text\ngit diff --name-status -G"a|b" --raw HEAD\n```',
+      '```text\ngit diff --name-status -S "foo bar" --raw HEAD\n```',
+      '> git diff --name-status \\\n>   --raw HEAD',
+      'Run git diff --name-status --raw HEAD.',
+      'Run git diff --raw --cached --name-status HEAD',
+      'Run git diff --name-status main --raw',
+      'Run git diff --raw main --name-status',
+      'Run git diff main feature --name-status --raw',
+      'Run git diff -U 3 main --name-status --raw',
+      'Run git diff HEAD:a HEAD:b --name-status --raw',
+      'Run git diff `--name-status` `--raw` HEAD',
+      'Run git diff --raw `-z` `--name-status` HEAD',
+      'Run git diff `--name-status --raw` HEAD',
+      'Run git diff --name-status `<base_sha>..HEAD` --raw',
+    ];
+
+    for (const snippet of badSnippets) {
+      assert.throws(
+        () => assertNoGitDiffNameStatusWithRaw('test.md', snippet),
+        /git diff command must not combine --name-status and --raw/,
+        `direct: ${snippet}`,
+      );
+
+      const p1 = makeTempDir('git-diff-skill-');
+      const s1 = createValidSkill(p1, 'go-ahead');
+      fs.appendFileSync(path.join(s1, 'SKILL.md'), `\n${snippet}\n`);
+      assert.throws(
+        () => validateSkillDir(s1),
+        /git diff command must not combine --name-status and --raw/,
+        `SKILL.md: ${snippet}`,
+      );
+
+      const p2 = makeTempDir('git-diff-ref-');
+      const s2 = createValidSkill(p2, 'go-ahead');
+      fs.appendFileSync(path.join(s2, 'references', 'execution-and-resume.md'), `\n${snippet}\n`);
+      assert.throws(
+        () => validateSkillDir(s2),
+        /git diff command must not combine --name-status and --raw/,
+        `references: ${snippet}`,
+      );
+    }
+
+    const safeProseSnippets = [
+      // Exact pattern from skills/implement/references/review-loop.md
+      '3. **Paths and modes:** run `git diff --raw --no-abbrev -z --no-renames <base_sha>..HEAD` and read each entry\'s path and new-mode field. `--no-renames` is required: a detected rename is one entry with two paths, and checking only the source would let a file move into a sensitive path unseen. Do not add `--name-status`: it overrides `--raw` and drops the modes.',
+      // Exact pattern from skills/autopilot/references/execution-and-review.md
+      '- `git diff --cached --raw --no-abbrev -z --no-renames HEAD` (inspect every path and new-mode field; `--no-renames` is mandatory so renames cannot obscure destination paths, and never pass `--name-status` because it overrides `--raw` and drops `120000`/`160000` modes);',
+      // Unbackticked explanatory prose
+      'Run git diff --raw HEAD (never pass --name-status because it overrides --raw).',
+      'Run git diff --raw HEAD without --name-status.',
+      'Run git diff --raw HEAD without `--name-status`.',
+      'Note that git diff `--name-status` silently ignores `--raw`.',
+      'Why git diff `--name-status` clobbers `--raw`: modes disappear.',
+      '``unclosed `git diff --raw HEAD`',
+      // Shell fence comments, quoted strings, subshells, and non-shell fences
+      '```bash\ngit diff --raw HEAD # never pass --name-status\n```',
+      '```bash\necho "Never combine git diff --raw with --name-status"\n```',
+      '```bash\ngit diff --raw -S "--name-status" HEAD\n```',
+      '```bash\ndiff <(git diff --raw A) <(git diff --name-status B)\n```',
+      '```bash\necho "line 1\n# still inside quote"\ngit diff --raw HEAD\n```',
+      '```js\n// git diff --raw does not combine with --name-status\n```',
+      '```markdown\nRun `git diff --raw HEAD` (never pass `--name-status`).\n```',
+      '```text\nRun git diff --raw HEAD without --name-status.\n```',
+      // Separate commands on one line
+      'Run `git diff --raw HEAD && git diff --name-status HEAD`.',
+    ];
+
+    for (const snippet of safeProseSnippets) {
+      assert.doesNotThrow(
+        () => assertNoGitDiffNameStatusWithRaw('safe.md', snippet),
+        `Direct safe prose failed: ${snippet}`,
+      );
+      const p = makeTempDir('git-diff-safe-');
+      const s = createValidSkill(p, 'go-ahead');
+      fs.appendFileSync(path.join(s, 'references', 'execution-and-resume.md'), `\n${snippet}\n`);
+      assert.equal(validateSkillDir(s).skillName, 'go-ahead', `Safe prose failed: ${snippet}`);
+    }
+
+    assert.equal(hasPairedNameStatusAndRaw('git diff --raw HEAD && git diff --name-status HEAD'), null);
+    assert.ok(hasPairedNameStatusAndRaw('git diff -G"a|b" --name-status --raw HEAD'));
   });
 
   it('rejects missing cross-skill contract markers across triage, backlog-audit, to-tickets, handoff, go-ahead, implement, and autopilot', () => {

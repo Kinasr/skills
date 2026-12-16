@@ -27,7 +27,7 @@ After Phase 1 Preflight has emitted the Run Context Header and resolved config a
    - If `0` eligible unblocked tickets remain, print skipped reasons and stop cleanly with zero git mutations.
 2. **Direct `Blocked by` Closure (`<= 30` external IDs):**
    - Union `native_deps` blockers (when `true`) with fenced-code-block-aware `Blocked by:?` prose links validated through the syntactic ID allowlist.
-   - Keep intra-batch `Blocked by` dependencies between selected batch tickets as topological wave edges (`Wave k -> Wave k+1`).
+   - Keep intra-batch `Blocked by` dependencies between selected batch tickets as topological wave edges (`Wave k -> Wave k+1`). On `--resume`, tickets already landed on `integration_branch` (`./references/execution-and-resume.md` §5.3, excluding net-reverted tickets) count as satisfied intra-batch `Blocked by` prerequisites rather than open external blockers.
    - Exclude tickets with any open or `UNVERIFIED (REF_CAP_REACHED)` external blocker (when external lookups exceed `30` IDs).
    - If a dependency cycle or graph anomaly appears among candidates, exclude affected items and instruct the user to run `backlog-audit (/kinasr-skills:backlog-audit or /backlog-audit)`.
 
@@ -43,9 +43,10 @@ After Phase 1 Preflight has emitted the Run Context Header and resolved config a
 2. **Read-Only Verification Command Discovery:**
    - Inspect the resolved Passive Rules file (`./AGENTS.md`, `./CLAUDE.md`, or `.claude/CLAUDE.md`, if present) and root project manifests (`package.json`, `Makefile`, `pyproject.toml`, `Cargo.toml`, `go.mod`) to discover default test/build command(s), or use `none` (`UNVERIFIED`) when absent. Present discovered command(s) in Gate 1 for user confirmation or edit.
 3. **Branch Name Derivation (`<slug>`):**
-   - Derive `<slug>` as lowercase kebab-case (`<= 32` characters) summarizing the batch without bare ticket keys or dates (preventing `handoff` date-token collisions).
-   - Use `go-ahead/<slug>-<YYYYMMDD>` on `github`/`gitlab` trackers, or `go-ahead/<primary-key>-<slug>-<YYYYMMDD>` on `custom` trackers (prepending the validated primary tracker key at branch creation while keeping `<slug>` free of extra bare keys or dates).
-   - If that branch name already exists locally or on `origin`, append `-2`, `-3`, etc., deterministically.
+   - **On `--resume` re-entry:** Preserve the existing `integration_branch` from the Resume Pointer / `--resume` target; do **not** derive a new `-2` branch name or create a new branch from `base_sha`.
+   - **On a new run:** Derive `<slug>` as lowercase kebab-case (`<= 32` characters) summarizing the batch without bare ticket keys or dates (preventing `handoff` date-token collisions).
+     - Use `go-ahead/<slug>-<YYYYMMDD>` on `github`/`gitlab` trackers, or `go-ahead/<primary-key>-<slug>-<YYYYMMDD>` on `custom` trackers (prepending the validated primary tracker key at branch creation while keeping `<slug>` free of extra bare keys or dates).
+     - If that branch name already exists locally or on `origin`, append `-2`, `-3`, etc., deterministically.
 
 ---
 
@@ -57,7 +58,7 @@ After Phase 1 Preflight has emitted the Run Context Header and resolved config a
 2. **Transitive Downstream Cascade (`SKIPPED (UPSTREAM_UNRESOLVED)`):**
    - Whenever any ticket is dropped at Gate 1 (including declined non-maintainer issue bodies), mark all transitive intra-batch dependents `SKIPPED (UPSTREAM_UNRESOLVED)`, remove them from waves, and display them in Gate 1.
 3. **Gate 1 Dry-Run Proposal:** Present in sanitized Markdown (ANSI/control chars/unsafe HTML stripped):
-   - Run Context (`Config`, `Branch`, `base_sha`), scan/truncation telemetry, and proposed `integration_branch` (`go-ahead/<slug>-<YYYYMMDD>` or `go-ahead/<primary-key>-<slug>-<YYYYMMDD>` on `custom`).
+   - Run Context (`Config`, `Branch`, `base_sha`), scan/truncation telemetry, and `integration_branch` (`go-ahead/<slug>-<YYYYMMDD>` or `go-ahead/<primary-key>-<slug>-<YYYYMMDD>` on `custom` for new runs, or the preserved existing `integration_branch` on `--resume` re-entry).
    - Wave-by-wave table (`Wave | Ticket | Type | Trust | Depends On | Predicted Area`) plus skipped/dropped items (`SKIPPED (UPSTREAM_UNRESOLVED)`, `CYCLE_BLOCKED`, external blockers).
    - Proposed verification command(s) (or `UNVERIFIED` confirmation), non-maintainer body/comment opt-in prompts, and any anticipated hard-blocked path pre-authorizations.
    - Wait for explicit user approval. If declined, **halt** with zero branches created and zero workers launched.
@@ -68,3 +69,4 @@ After Phase 1 Preflight has emitted the Run Context Header and resolved config a
    - `validated_spec_path` (`null` if none)
    - `wave_k_minus_1_diff_summary` (populated right before Wave `k` dispatch per the Passive Rules file `Pre-Implementation Check`)
    - `pre_authorized_paths`
+   - On `--resume` re-entry, retain any previously persisted `landed_task_briefs` and `pre_authorized_paths` (re-confirming them at `--resume` Step 2 / Gate 1) alongside newly compiled Task Briefs so Phase 4 and Gate 2 §3.1 honor every landed ticket.
