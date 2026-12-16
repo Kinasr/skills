@@ -9,8 +9,11 @@ Sub-protocol for `phase: "design"` across `direct`, `lite`, and `design` routes,
 Before authoring, verify `git status --porcelain` is empty on `autopilot/<id>-<slug>` and confirm `state.json.phase === "design"`.
 
 - **Resume re-entry (`--resume` with `phase === "design"`):**
-  - If `halt_reason` is `STAGE2_ESCALATE` or `STAGE2_DEADLOCK`: apply the resolved Decision Ticket / Tier 1 amendment to `intent-contract.md`, `decision-log.md`, and the spec/`lite-plan.md`, clear `halt_reason`, and resume at **§3 (Stage 2)** (or advance to **§4** if the resolution already approves the design).
-  - If `halt_reason` is `PHASE_B_BOUNDARY`: apply the resolved bounds (`declared_sensitive_paths` / `verification_cmd` + baseline re-run if changed), clear `halt_reason`, and re-enter **§4 (Phase B)** directly.
+  - Accept `effective_halt_reason` (pre-resolved `prior_halt_reason` when interrupted by `CIRCUIT_OPEN`, `STATE_DRIFT`, `INTEGRITY_CHANGED`, or `DIRTY_AFTER_VERIFY`, or the resolved design re-entry subphase `§1 | §2 | §3 | §4`) passed by `./references/escalation-and-pr.md` §5.4 (since §5.4 already applied Decision Ticket amendments and logged `[resume]` before resetting `halt_reason` and `prior_halt_reason` to `null`):
+    - `STAGE2_ESCALATE` or `STAGE2_DEADLOCK`: apply resolved Decision Ticket / Tier 1 amendments to `intent-contract.md`, `decision-log.md`, and `spec_path` (secret-scanned and committed) or `lite-plan.md` if not already applied on resume, clear `halt_reason` / `prior_halt_reason`, and resume at **§3 (Stage 2)** (or advance to **§4 (Phase B)** if the resolution already approves the design).
+    - `PHASE_B_BOUNDARY`: apply resolved bounds (`declared_sensitive_paths` / `verification_cmd` + baseline re-run on `base_sha` if changed) if not already applied on resume, clear `halt_reason` / `prior_halt_reason`, and re-enter **§4 (Phase B)** directly.
+    - `UNSAFE_TO_PUSH` or `REVIEWER_WRITE`: re-author/secret-scan `spec_path` or `lite-plan.md` at **§1** / re-run **§3** if Stage 2 has not approved, or re-enter **§4 (Phase B)** if Stage 2 already logged `APPROVE` in `decision-log.md` (after verifying `spec_path` passes the §1.3 secret scan on `design`).
+    - `DIRTY_AFTER_VERIFY`, `INTEGRITY_CHANGED`, `STATE_DRIFT`, or `CIRCUIT_OPEN` (only when no pre-resolved `effective_halt_reason` / `prior_halt_reason` was present): inspect `decision-log.md` to route deterministically back to the interrupted subphase (**§1** / **§2** / **§3** vs. **§4 (Phase B)**).
 
 - **Existing `ready:design` spec (Ticket Mode resume/re-entry from `./references/intake-and-envelope.md`):**
   - Validate `state.json.spec_path` as a repo-relative regular committed file inside the repository root (reject parent-directory traversal, absolute paths, and symlinks).
@@ -89,7 +92,7 @@ Author according to `state.json.route`:
    - After **every** Stage 1 subagent (including failed attempts before retry), verify:
      1. `git status --porcelain` is empty.
      2. `HEAD` equals the pre-Stage-1 `HEAD` SHA.
-     3. `<git-common-dir>` Integrity Snapshot (`git config --local --list` and non-`.sample` files under `<git-common-dir>/hooks`) matches the recorded snapshot.
+     3. `<git-common-dir>` Integrity Snapshot (`git config --local --list` and content digests via `git hash-object` / SHA-256 of all non-`.sample` files under `<git-common-dir>/hooks` and any configured `core.hooksPath`) matches the recorded snapshot.
    - Any unexpected mutation triggers immediate `HOLD`: set `status = "halted"`, `halt_reason = "REVIEWER_WRITE"`, perform **no retry**, instruct the user to inspect `HEAD`, working tree, `.git/config`, and `.git/hooks`, and exit via `./references/escalation-and-pr.md`.
 
 6. **Triage & Stage 2 Trigger (`ready:lite` Low-Risk vs. High-Risk Gating):**
@@ -112,7 +115,7 @@ If `delegate_setup` was absent/invalid at Phase A Gate and the user already appr
    - Create `<tmp-clone>` and a **separate** `<tmp-out>` directory under `os.tmpdir()` (never nest `<tmp-out>` inside `<tmp-clone>`).
    - If `os.tmpdir()` creation is blocked by a host sandbox, **fail fast**: display the sandbox-escalation instructions and prompt the user whether to retry outside the sandbox or fall back to host-native read-only subagents.
    - Populate `<tmp-clone>`:
-     - `git clone --local "<repo-root>" "<tmp-clone>"`
+     - `git clone --local --no-hardlinks "<repo-root>" "<tmp-clone>"`
      - `git -C "<tmp-clone>" checkout --detach <current-head-sha>`
      - `git -C "<tmp-clone>" remote remove origin` (ensuring no remote pointer leads back to `<repo-root>`).
    - **On `lite`:** Write the current sanitized `lite-plan.md` to `<tmp-clone>/.autopilot-lite-plan.md` and commit it onto `<tmp-clone>`'s detached `HEAD` (after removing `origin` and **before** recording `<tmp-clone>`'s pre-run `HEAD` SHA). `<repo-root>` remains completely clean and untouched.
@@ -229,14 +232,14 @@ Runs uniformly across `direct`, `lite`, and `design` (`state.json.phase` remains
        - Offer either committing the plan as `<Specs Path>/<slug>.md` (after §1.3 secret scan) on `autopilot/<id>-<slug>` using the same `merge spec PR -> to-tickets -> branch cleanup` sequence (plus Idea Mode `epic` relabel if committed as a spec), or printing the inline-plan `to-tickets (/kinasr-skills:to-tickets or /to-tickets)` command and deleting the empty branch if no commits were made on it; emit Execution Receipt and stop.
 
 3. **Declared `Sensitive Set` & Verification Command Bounds:**
-   - Check every path in `## Planned Touched Files` and slice target lists against `Sensitive Set`: `.git/`, `.github/workflows/`, git hooks, `.env*`, symlinks (`120000`), submodules (`160000`), `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`.
+   - Check every path in `## Planned Touched Files` and slice target lists against `Sensitive Set`: `.git/`, `.github/workflows/`, git hooks (including any resolved `core.hooksPath` directory), `.env*`, symlinks (`120000`), submodules (`160000`), `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`.
    - Check whether `## Verification Command` changes `state.json.verification_cmd`.
    - If any undeclared `Sensitive Set` path appears or `verification_cmd` changes:
      - Fire **Tier 1 interactive `ESCALATE_INTENT`** first (`./references/escalation-and-pr.md`).
-     - If approved: update `state.json.declared_sensitive_paths` / `state.json.verification_cmd` and log to `decision-log.md`. Whenever Tier 1 approves an updated `verification_cmd`, **re-run baseline verification on `base_sha`** (using a detached temporary worktree at `base_sha` when `HEAD !== base_sha`, or directly when `HEAD === base_sha`, checking `BASELINE_PASS`, `BASELINE_FAIL` signature prompt, or `UNVERIFIED`, and halting on `DIRTY_AFTER_VERIFY`) and update `baseline_status` and `baseline_signature` before starting Slice 1.
+     - If approved: update `state.json.declared_sensitive_paths` and log to `decision-log.md`. Whenever Tier 1 approves an updated `verification_cmd`, **re-run baseline verification on `base_sha` first** (directly when `HEAD === base_sha`, or in a detached temporary worktree in `os.tmpdir()` via `git worktree add --detach "<tmp-wt>" <base_sha>` when `HEAD !== base_sha`, checking `git status --porcelain` and unconditionally removing `"<tmp-wt>"` via `git worktree remove --force "<tmp-wt>"`, checking `BASELINE_PASS`, `BASELINE_FAIL` signature prompt, or `UNVERIFIED`, and halting on `DIRTY_AFTER_VERIFY`) and persist `state.json.verification_cmd`, `baseline_status`, and `baseline_signature` atomically together only after baseline verification completes before starting Slice 1.
      - If deferred or declined: transition to **Tier 2 remote escalation** (`./references/escalation-and-pr.md`) with `phase = "design"` and `halt_reason = "PHASE_B_BOUNDARY"`.
 
 4. **Advance to Execution:**
    - When `total_slices <= 5`, all `Sensitive Set` paths are declared, and `verification_cmd` (plus baseline if updated) is confirmed:
-     - Update `state.json`: `phase = "execute"`, `total_slices = <N>`, `completed_slices = 0`.
+     - Update `state.json`: `phase = "execute"`, `total_slices = <N>`, `completed_slices = 0`, and `skipped_slices = []` (initializing or preserving `state.json.skipped_slices`).
      - Continue with `./references/execution-and-review.md`.
