@@ -41,8 +41,8 @@ Deliver one bounded feature (`<= 5` sequential vertical slices on `autopilot/<id
    - Select the first of `./AGENTS.md`, `./CLAUDE.md`, `.claude/CLAUDE.md` with a `## Work Tracking` section, else the first existing file, else built-in defaults (`Closing Rule`, `Pre-Implementation Check`).
    - Before reading any repository source code, probe for a host fresh-context subagent tool (`invoke_subagent` / `Agent` / `Task`); halt immediately if absent.
 4. **Pinned `base_sha`:**
-   - Fetch `origin` and resolve `<default-branch>` (`origin/HEAD`, fallback `origin/main` / `origin/master`, else prompt).
-   - Record `base_sha` (`git rev-parse origin/<default-branch>`) once in Idea/Ticket modes; on `--resume`, retain the paused run's persisted `base_sha` and compare `origin/<default-branch>` against it without overwriting `base_sha`.
+   - In Idea and Ticket modes, fetch `origin`, resolve `<default-branch>` (`origin/HEAD`, fallback `origin/main` / `origin/master`, else prompt), and record `base_sha` (`git rev-parse origin/<default-branch>`) once.
+   - On `--resume`, retain the paused run's persisted `base_sha` and defer `git fetch origin` to `./references/escalation-and-pr.md` §5.1 so local `<git-common-dir>` Integrity Snapshot verification runs before any `git fetch` or branch checkout.
 
 ---
 
