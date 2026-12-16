@@ -27,7 +27,7 @@ After Phase 1 Preflight has emitted the Run Context Header and resolved config a
    - If `0` eligible unblocked tickets remain, print skipped reasons and stop cleanly with zero git mutations.
 2. **Direct `Blocked by` Closure (`<= 30` external IDs):**
    - Union `native_deps` blockers (when `true`) with fenced-code-block-aware `Blocked by:?` prose links validated through the syntactic ID allowlist.
-   - Keep intra-batch `Blocked by` dependencies between selected batch tickets as topological wave edges (`Wave k -> Wave k+1`).
+   - Keep intra-batch `Blocked by` dependencies between selected batch tickets as topological wave edges (`Wave k -> Wave k+1`). On `--resume`, tickets already landed on `integration_branch` (`./references/execution-and-resume.md` §5.3, excluding net-reverted tickets) count as satisfied intra-batch `Blocked by` prerequisites rather than open external blockers.
    - Exclude tickets with any open or `UNVERIFIED (REF_CAP_REACHED)` external blocker (when external lookups exceed `30` IDs).
    - If a dependency cycle or graph anomaly appears among candidates, exclude affected items and instruct the user to run `backlog-audit (/kinasr-skills:backlog-audit or /backlog-audit)`.
 

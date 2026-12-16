@@ -536,8 +536,28 @@ function collectMarkdownFiles(dirPath) {
   return results.sort();
 }
 
-const GIT_DIFF_CMD_PREFIX_REGEX =
-  /(?:^|[\s('"(&])git(?:\s+-C\s+\S+|\s+--git-dir(?:=\S+|\s+\S+)|\s+--work-tree(?:=\S+|\s+\S+))*\s+diff(?=$|\s)/;
+const GIT_GLOBAL_OPTS_PATTERN =
+  '(?:\\s+(?:-C\\s+\\S+|-c\\s+\\S+|--git-dir(?:=\\S+|\\s+\\S+)|--work-tree(?:=\\S+|\\s+\\S+)|--no-pager|-P|--no-optional-locks|--bare))*';
+
+const GIT_DIFF_CMD_PREFIX_REGEX = new RegExp(
+  `(?:^|[\\s('"&])git${GIT_GLOBAL_OPTS_PATTERN}\\s+diff(?=$|\\s)`,
+);
+
+const GIT_DIFF_GLOBAL_REGEX = new RegExp(
+  `\\bgit${GIT_GLOBAL_OPTS_PATTERN}\\s+diff(?=\\s|$)`,
+  'g',
+);
+
+const NON_SHELL_FENCE_LANGS = new Set([
+  'markdown',
+  'md',
+  'text',
+  'txt',
+  'plain',
+  'json',
+  'yaml',
+  'yml',
+]);
 
 const GIT_DIFF_PROSE_CONNECTORS = new Set([
   'and',
@@ -564,14 +584,49 @@ const GIT_DIFF_PROSE_CONNECTORS = new Set([
   'combine',
 ]);
 
-function hasPairedNameStatusAndRaw(commandText) {
-  const segments = commandText.split(/(?:\r?\n|&&|\|\||[;|])/);
+function stripShellLineComment(line) {
+  let quote = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (quote !== "'" && ch === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function hasPairedNameStatusAndRaw(commandText, { stripShellComments = true } = {}) {
+  let text = commandText.replace(/\r\n/g, '\n');
+  if (stripShellComments) {
+    text = text.split('\n').map(stripShellLineComment).join('\n');
+  }
+  text = text.replace(/\\\n/g, ' ');
+  const segments = text.split(/(?:\n|&&|\|\||[;|])/);
   for (const seg of segments) {
     if (!GIT_DIFF_CMD_PREFIX_REGEX.test(seg)) {
       continue;
     }
-    const hasNameStatus = /(?:^|\s)--name-status(?=$|\s|=|[)'"`.,:])/.test(seg);
-    const hasRaw = /(?:^|\s)--raw(?=$|\s|[)'"`.,:])/.test(seg);
+    const hasNameStatus = /(?:^|[\s('"])--name-status(?=$|\s|=|[)'"`.,:])/.test(seg);
+    const hasRaw = /(?:^|[\s('"])--raw(?=$|\s|[)'"`.,:])/.test(seg);
     if (hasNameStatus && hasRaw) {
       return seg.trim();
     }
@@ -579,91 +634,49 @@ function hasPairedNameStatusAndRaw(commandText) {
   return null;
 }
 
-function assertNoGitDiffNameStatusWithRaw(filePath, content) {
-  const normalized = content.replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
-  const outsideFenceLines = [];
-  let fenceChar = null;
-  let fenceLen = 0;
-  let fenceLines = [];
-
-  const checkFenceBlock = () => {
-    const blockText = fenceLines.join('\n').replace(/\\\n/g, ' ');
-    const badSeg = hasPairedNameStatusAndRaw(blockText);
-    if (badSeg) {
-      throw new Error(
-        `git diff command must not combine --name-status and --raw ("${badSeg}") in ${filePath}`,
-      );
-    }
-  };
-
-  for (const line of lines) {
-    if (!fenceChar) {
-      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-      if (openMatch && (openMatch[1][0] !== '`' || !openMatch[2].includes('`'))) {
-        fenceChar = openMatch[1][0];
-        fenceLen = openMatch[1].length;
-        fenceLines = [];
-        continue;
-      }
-      outsideFenceLines.push(line);
-    } else {
-      const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
-      if (closeRe.test(line)) {
-        checkFenceBlock();
-        fenceChar = null;
-        fenceLen = 0;
-        fenceLines = [];
-        outsideFenceLines.push('');
-        continue;
-      }
-      fenceLines.push(line);
-    }
-  }
-  if (fenceChar && fenceLines.length > 0) {
-    checkFenceBlock();
-  }
-
-  const nonFenceText = outsideFenceLines.join('\n');
+function checkNonShellMarkdown(filePath, text) {
   let prose = '';
   let i = 0;
-  while (i < nonFenceText.length) {
-    if (nonFenceText[i] === '`') {
+  while (i < text.length) {
+    if (text[i] === '`') {
       let tickCount = 1;
-      while (i + tickCount < nonFenceText.length && nonFenceText[i + tickCount] === '`') {
+      while (i + tickCount < text.length && text[i + tickCount] === '`') {
         tickCount += 1;
       }
       const closeRe = new RegExp(`(^|[^\`])\`{${tickCount}}(?!\`)`);
-      const rest = nonFenceText.slice(i + tickCount);
+      const rest = text.slice(i + tickCount);
       const match = closeRe.exec(rest);
       if (match) {
         const closeOffset = match.index + match[1].length;
         const span = rest.slice(0, closeOffset);
-        const badSeg = hasPairedNameStatusAndRaw(span);
+        const badSeg = hasPairedNameStatusAndRaw(span, { stripShellComments: true });
         if (badSeg) {
           throw new Error(
             `git diff command must not combine --name-status and --raw ("${badSeg}") in ${filePath}`,
           );
         }
-        prose += ' __CODE_SPAN__ ';
+        const trimmedSpan = span.trim();
+        if (/^--[a-z0-9-]+(?:=[^\s`]+)?$/.test(trimmedSpan)) {
+          prose += ` ${trimmedSpan} `;
+        } else {
+          prose += ' __CODE_SPAN__ ';
+        }
         i += tickCount + closeOffset + tickCount;
         continue;
       }
     }
-    prose += nonFenceText[i];
+    prose += text[i];
     i += 1;
   }
 
   // Check unbackticked lines for bare `git diff` commands combining `--name-status` and `--raw`.
   const proseLines = prose.replace(/\\\n/g, ' ').split('\n');
-  const gitDiffGlobal =
-    /\bgit(?:\s+-C\s+\S+|\s+--git-dir(?:=\S+|\s+\S+)|\s+--work-tree(?:=\S+|\s+\S+))*\s+diff(?=\s|$)/g;
   for (const line of proseLines) {
-    gitDiffGlobal.lastIndex = 0;
+    GIT_DIFF_GLOBAL_REGEX.lastIndex = 0;
     let m;
-    while ((m = gitDiffGlobal.exec(line)) !== null) {
+    while ((m = GIT_DIFF_GLOBAL_REGEX.exec(line)) !== null) {
       const after = line.slice(m.index + m[0].length);
-      const clauseEnd = after.search(/(?:[();,:\n|&]|__CODE_SPAN__|\.\s)/);
+      const clauseEnd = after.search(/(?:[();,\n|&]|:(?:\s|$)|__CODE_SPAN__|\.\s)/);
       const candidate = (clauseEnd === -1 ? after : after.slice(0, clauseEnd)).trim();
       if (!candidate) {
         continue;
@@ -684,6 +697,8 @@ function assertNoGitDiffNameStatusWithRaw(filePath, content) {
         } else if (
           !tok.startsWith('-') &&
           !tok.includes('..') &&
+          !tok.includes(':') &&
+          !/^\d+$/.test(tok) &&
           !/^<[^>]+>$/.test(tok) &&
           tok !== 'HEAD'
         ) {
@@ -691,7 +706,7 @@ function assertNoGitDiffNameStatusWithRaw(filePath, content) {
             break;
           }
           plainWordCount += 1;
-          if (plainWordCount > 1) {
+          if (plainWordCount > 2) {
             break;
           }
         }
@@ -703,6 +718,61 @@ function assertNoGitDiffNameStatusWithRaw(filePath, content) {
       }
     }
   }
+}
+
+function assertNoGitDiffNameStatusWithRaw(filePath, content) {
+  const normalized = content.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const outsideFenceLines = [];
+  let fenceChar = null;
+  let fenceLen = 0;
+  let fenceLang = '';
+  let fenceLines = [];
+
+  const checkFenceBlock = () => {
+    const blockText = fenceLines.join('\n');
+    if (NON_SHELL_FENCE_LANGS.has(fenceLang)) {
+      checkNonShellMarkdown(filePath, blockText);
+      return;
+    }
+    const badSeg = hasPairedNameStatusAndRaw(blockText, { stripShellComments: true });
+    if (badSeg) {
+      throw new Error(
+        `git diff command must not combine --name-status and --raw ("${badSeg}") in ${filePath}`,
+      );
+    }
+  };
+
+  for (const line of lines) {
+    if (!fenceChar) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch && (openMatch[1][0] !== '`' || !openMatch[2].includes('`'))) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        fenceLang = openMatch[2].trim().toLowerCase().split(/\s+/)[0] || '';
+        fenceLines = [];
+        continue;
+      }
+      outsideFenceLines.push(line);
+    } else {
+      const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        checkFenceBlock();
+        fenceChar = null;
+        fenceLen = 0;
+        fenceLang = '';
+        fenceLines = [];
+        outsideFenceLines.push('');
+        continue;
+      }
+      fenceLines.push(line);
+    }
+  }
+  if (fenceChar && fenceLines.length > 0) {
+    checkFenceBlock();
+  }
+
+  checkNonShellMarkdown(filePath, outsideFenceLines.join('\n'));
 }
 
 function validateMarkdownBoundaries(filePath, content) {

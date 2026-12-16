@@ -839,10 +839,25 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       'Run `git diff --raw --name-status <base_sha>..HEAD`.',
       'Run `git diff --cached --raw --no-abbrev --name-status HEAD`.',
       'Run `git diff --cached --name-status --no-renames --raw HEAD`.',
+      'Run `git diff --name-status \\\n  --raw HEAD`.',
+      'Run `git diff "--name-status" \'--raw\' HEAD`.',
+      'Run `git diff --name-status=M --raw HEAD`.',
+      'Run `git -C repo diff --name-status --raw HEAD`.',
+      'Run `git --git-dir=.git diff --raw --name-status HEAD`.',
+      'Run `git --work-tree=. diff --name-status --raw HEAD`.',
+      'Run `git --no-pager diff --name-status --raw HEAD`.',
+      'Run `git -c diff.renames=true diff --raw --name-status HEAD`.',
+      'Run `git --no-optional-locks diff --name-status --raw HEAD`.',
       '```bash\ngit diff --raw --no-abbrev --name-status <base>..HEAD\n```',
       '```sh\ngit diff --name-status \\\n  --raw HEAD\n```',
+      '~~~sh\ngit diff --raw --name-status HEAD\n~~~',
+      '```markdown\nRun `git diff --name-status --raw HEAD`.\n```',
       'Run git diff --name-status --raw HEAD.',
       'Run git diff --raw --cached --name-status HEAD',
+      'Run git diff main feature --name-status --raw',
+      'Run git diff -U 3 main --name-status --raw',
+      'Run git diff HEAD:a HEAD:b --name-status --raw',
+      'Run git diff `--name-status` `--raw` HEAD',
     ];
 
     for (const snippet of badSnippets) {
@@ -873,6 +888,11 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       // Unbackticked explanatory prose
       'Run git diff --raw HEAD (never pass --name-status because it overrides --raw).',
       'Run git diff --raw HEAD without --name-status.',
+      'Run git diff --raw HEAD without `--name-status`.',
+      // Shell fence comments and markdown/text template fences
+      '```bash\ngit diff --raw HEAD # never pass --name-status\n```',
+      '```markdown\nRun `git diff --raw HEAD` (never pass `--name-status`).\n```',
+      '```text\nRun git diff --raw HEAD without --name-status.\n```',
       // Separate commands on one line
       'Run `git diff --raw HEAD && git diff --name-status HEAD`.',
     ];

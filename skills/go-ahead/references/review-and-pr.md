@@ -23,7 +23,7 @@ Skip Phase 4 and Gate 2 PR/push creation if `merged_tickets.length === 0`, while
 3. **Post-Review `REVIEWER_WRITE` Check & Failure Handling:**
    - **Mandatory `REVIEWER_WRITE` Check:** After **every** reviewer subagent context returns — including failed or malformed attempts and **before** any retry or Gate 2 push — compare live `HEAD`, `git status --porcelain`, and `<git-common-dir>` Integrity Snapshot against the pre-review snapshot.
    - If any change is detected (`REVIEWER_WRITE`): **halt immediately** without pushing (`REVIEWER_WRITE`), **no retry**, preserve `integration_branch` locally, warn the user to inspect `HEAD`, working tree, `.git/config`, and `.git/hooks`, emit the Execution Receipt (`SKIPPED (UNSAFE_TO_PUSH)` if applicable, without emitting a Resume Pointer), and stop.
-   - Only if the `REVIEWER_WRITE` check passes: if the reviewer tool failed or returned malformed output missing `## Review Status`, surface the error explicitly at Gate 2 and offer **1** fresh reviewer retry (recording a fresh pre-review snapshot and re-running the post-retry `REVIEWER_WRITE` check) or manual halt (never treat a failed/malformed review as `PASS`).
+   - Only if the `REVIEWER_WRITE` check passes: if the reviewer tool failed or returned malformed output (missing any required heading `## Review Status`, `## Blockers`, `## Risks`, `## Suggestions`, or contradicting status/blockers such as `PASS`/`PASS_WITH_RISKS` with blockers or `BLOCKERS_FOUND` with none), surface the error explicitly at Gate 2 and offer **1** fresh reviewer retry (recording a fresh pre-review snapshot and re-running the post-retry `REVIEWER_WRITE` check) or manual halt (never treat a failed/malformed review as `PASS`).
 
 ---
 
@@ -38,8 +38,8 @@ Present in sanitized Markdown and wait for explicit approval:
 1. **Adversarial PR Review & Freshness Summary:** Show the Phase 4 review report (`Review Status`, `Blockers`, `Risks`, `Suggestions`) and integration verification status (including any `FAILED_ON_CURRENT_DIFF` baseline caveat).
    - If `BLOCKERS_FOUND` (or user chooses to pause), let the user pause to fix blockers locally on `integration_branch` and emit a full `Resume Pointer` JSON (`./references/execution-and-resume.md` §5) with `remaining_ticket_ids: []`, `verification_cmd`, `baseline_status`, `baseline_signature`, `landed_task_briefs`, `out_of_scope_bugs`, and `halt_reason: "GATE_2_PAUSED_BLOCKERS"`.
 2. **Pre-PR Live `STATE_DRIFT` Audit on Merged Tickets:**
-   - Re-check live tracker state for every landed ticket inside `<untrusted_ticket_data>` (targeting `-R <owner>/<repo>` / `projects/<project>/...` explicitly).
-   - If any merged ticket drifted (externally closed, lost `ready:direct`, or moved to an excluded terminal state), do **not** silently drop its `Closes #<N>` while pushing its code. Present three explicit choices:
+   - Re-check live tracker state for every landed ticket inside `<untrusted_ticket_data>` (targeting `-R <owner>/<repo>` / `projects/<project>/...` when `origin` exists, or `<config-path>`'s configured tracker repository when local-only without `origin`).
+   - If any merged ticket drifted (externally closed, lost `ready:direct`, gained conflicting readiness labels `STATE_CONFLICT`, moved to an excluded active/terminal state, gained a competing open linked PR `Passive WIP Signal`, or gained new open `Blocked by` blockers), do **not** silently drop its `Closes #<N>` while pushing its code. Present three explicit choices:
      1. `git revert` the landed commit on `integration_branch` (re-running verification after revert) and exclude from `Closing Rule`.
      2. Keep the landed commit on `integration_branch` explicitly without a closing reference.
      3. Abort push and PR creation.
@@ -47,25 +47,27 @@ Present in sanitized Markdown and wait for explicit approval:
    - Target branch: `origin/<default-branch>` (omit remote push and PR creation and print local summary if repository is local-only without `origin`).
    - **PR Title Sanitization & Neutralization:**
      - Keep printable characters only (strip ANSI escapes, control characters, newlines, HTML comments, raw HTML).
-     - Because squash merges turn PR titles into commit subjects, reword any closing keyword followed by an issue reference (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved` + `#<n>`, `<owner>/<repo>#<n>`, or issue URL) to `Follow-up to #<n>` (backticks do not prevent linking in titles), and strip `@` from bare `@name` mentions.
+     - Because squash merges turn PR titles into commit subjects, reword any closing keyword (including optional colon forms like `Fixes: #<n>`) followed by an issue reference (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved` + `#<n>`, `<owner>/<repo>#<n>`, or issue URL) to `Follow-up to #<n>` / `Follow-up to <owner>/<repo>#<n>` (backticks do not prevent linking in titles), and strip `@` from bare `@name` mentions.
    - **PR Body Neutralization & Scrubbing:**
-     - Write the PR body to a temporary file or JSON payload (`--body-file`, `--input`, or stdin), never inline; delete temp files unconditionally afterward.
+     - Write the PR body to a temporary file or JSON payload in `os.tmpdir()` (`--body-file`, `--input`, or stdin), never inline; delete temp files unconditionally afterward.
      - `github` / `gitlab`: single PR from `integration_branch` to `<default-branch>` listing `Closes #<N>` per verified merged ticket (omitted if pushed past `STATE_DRIFT` without closing references).
      - In **every PR body section except the `Closing Rule` lines**: sanitize HTML comments (except the provenance footer), raw HTML, ANSI/control characters, and non-repo link targets; scrub any matched secrets to `[REDACTED]`; and **neutralize** references the host would act on by wrapping in backticks — closing keywords (`close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`) followed by `#<n>`, `<owner>/<repo>#<n>`, or an issue URL, bare `<owner>/<repo>#<n>` cross-repo references, and `@name` mentions — so the PR closes or notifies nothing beyond the verified `Closing Rule` entries.
    - `custom` tracker: uses the `go-ahead/<primary-key>-<slug>-<YYYYMMDD>` branch created in Phase 3 (`<= 3` tracker keys in PR title, full key list in PR body); if CLI/MCP lacks PR creation support, print manual push/PR instructions with the prepared title and body.
    - Explicit statement: **never auto-merge to default branch**.
 4. **End-of-Run Untriaged `bug`-Only Out-of-Scope Bug Proposals:**
-   - Surface deduplicated `out_of_scope_bugs` collected from worker JSON envelopes for optional user approval (assign `bug` type label **only** — zero `ready:*` or `needs-info` labels so the user runs `triage` later), scrubbing any matched secrets to `[REDACTED]`, stripping ANSI/control/HTML, and neutralizing closing keywords + issue refs, bare `<owner>/<repo>#<n>`, and `@name` mentions in backticks:
-     ```markdown
-     ## Summary
-     <bug title & concise description>
+   - Surface deduplicated `out_of_scope_bugs` collected from worker JSON envelopes for optional user approval (assign `bug` type label **only** — zero `ready:*` or `needs-info` labels so the user runs `triage` later):
+     - **Bug issue title:** keep printable characters only, scrub any matched secrets to `[REDACTED]`, and sanitize using the PR title rules above (reword closing keywords + issue refs to `Follow-up to #<n>` / `Follow-up to <owner>/<repo>#<n>`, strip `@` from `@name` mentions — **never wrap title text in backticks**).
+     - **Bug issue body:** scrub any matched secrets to `[REDACTED]`, strip ANSI/control/HTML, and neutralize closing keywords + issue refs, bare `<owner>/<repo>#<n>`, and `@name` mentions in backticks:
+       ```markdown
+       ## Summary
+       <bug title & concise description>
 
-     ## Evidence
-     <sanitized evidence from worker envelope>
+       ## Evidence
+       <sanitized evidence from worker envelope>
 
-     ## Affected Paths
-     - `<path>`
-     ```
+       ## Affected Paths
+       - `<path>`
+       ```
 
 ---
 
@@ -74,25 +76,30 @@ Present in sanitized Markdown and wait for explicit approval:
 Execute only explicitly approved Gate 2 operations:
 
 1. **Pre-Push Security & Integrity Guards (Before Any `git push`):**
-   - **Full-History Secret Scan (`<base_sha>..HEAD`):** Run `git log -p <base_sha>..HEAD` and inspect **every commit patch** plus committed/touched filenames matching key-file globs (`*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`) against the five unified secret pattern categories:
+   - **Full-History Secret Scan (`<base_sha>..HEAD`):** Run `git log -p --no-renames <base_sha>..HEAD` and inspect **every commit patch** plus committed/touched filenames matching key-file globs (`*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`) against the five unified secret pattern categories:
      1. API keys and tokens (`ghp_`, `gho_`, `glpat-`, `sk-`, `AKIA...`, bearer/OAuth tokens, `*_TOKEN`/`*_KEY`/`*_SECRET` values);
      2. Passwords, passphrases, and credentialed URLs (`user:pass@host`);
      3. Private key blocks (`-----BEGIN ... PRIVATE KEY-----` through `END`);
      4. `Authorization`, `Cookie`, `Set-Cookie`, and `X-API-Key` header values;
      5. `.env` secret `KEY=VALUE` assignments.
-     - On any match: **halt push immediately** (`UNSAFE_TO_PUSH`), keep `integration_branch` local and unpushed, record `SKIPPED (UNSAFE_TO_PUSH)` in the Execution Receipt, and print only the offending commit SHA, path, and matched pattern category — **never print the secret value**.
-   - **Pre-Push Integrity & Reviewed-SHA Check:** Re-verify `<git-common-dir>` Integrity Snapshot against the baseline snapshot (any mismatch halts immediately without pushing, records `SKIPPED (UNSAFE_TO_PUSH)`, warns to inspect `.git/config` and `.git/hooks`, and emits no Resume Pointer) and verify `git rev-parse HEAD` equals `reviewed_sha` (otherwise halt without pushing and require re-running Phase 4 review).
+     - On any match: **halt push immediately** (`UNSAFE_TO_PUSH`), keep `integration_branch` local and unpushed, record `SKIPPED (UNSAFE_TO_PUSH)` in the Execution Receipt, print only the offending commit SHA, path, and matched pattern category — **never print the secret value** — and emit a `Resume Pointer` JSON (`remaining_ticket_ids: []`).
+   - **Full-Range Hard-Blocked Path & Mode Check (`<base_sha>..HEAD`):** Run `git diff --raw --no-abbrev -z --no-renames <base_sha>..HEAD` to verify no landed, resumed, or manually amended commit introduced an un-pre-authorized Hard-Blocked Security Invariant (`.git/`, `.github/workflows/`, git hooks, `.env*`, mode `120000` symlink, mode `160000` submodule, `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`). On any un-pre-authorized match: **halt push immediately** (`UNSAFE_TO_PUSH`), record `SKIPPED (UNSAFE_TO_PUSH)`, and emit a `Resume Pointer` JSON (`remaining_ticket_ids: []`).
+   - **Pre-Push Integrity & Reviewed-SHA Check:** Re-verify `<git-common-dir>` Integrity Snapshot against the baseline snapshot (any mismatch halts immediately without pushing, records `SKIPPED (UNSAFE_TO_PUSH)`, warns to inspect `.git/config` and `.git/hooks`, and emits **no** Resume Pointer) and verify `git rev-parse HEAD` equals `reviewed_sha` (otherwise halt without pushing, record `ERROR` in the Execution Receipt, emit a `Resume Pointer` JSON with `remaining_ticket_ids: []`, and require re-running Phase 4 review).
 2. **Push & Open Combined PR (`APPLIED`):**
    - Push `integration_branch` (`git push -u origin '<integration_branch>'`, never forced).
-   - Open 1 combined PR explicitly targeting the `origin` repository via temporary JSON/body file (deleted unconditionally afterward; title never on a command line):
+   - Open 1 combined PR explicitly targeting the `origin` repository via temporary JSON payload file in `os.tmpdir()` (deleted unconditionally afterward; title never on a command line):
      - **GitHub:** `gh api repos/<owner>/<repo>/pulls --method POST --input "<tmp-pr-payload.json>"` with JSON fields `title`, `head` (`<integration_branch>`), `base` (`<default-branch>`), and `body`.
      - **GitLab:** `glab api --method POST projects/<project>/merge_requests --input "<tmp-pr-payload.json>"` with JSON fields `source_branch` (`<integration_branch>`), `target_branch` (`<default-branch>`), `title`, and `description`. Do **not** use `glab mr create` (which takes description inline).
      - **`custom` / no supported CLI:** record `SKIPPED (MANUAL)` and print the prepared title and body for manual creation.
 3. **File Approved Out-of-Scope Bug Issues:**
-   - Before creating each approved bug issue, run a **pre-creation duplicate check** against open issues in the `origin` repository (`gh issue list -R <owner>/<repo> ...` / `glab api projects/<project>/issues ...`) using normalized case-insensitive title matching (`<untrusted_ticket_data>`). If matched, skip creation and record `SKIPPED (DUPLICATE_EXISTS)`.
-   - Explicitly target the `origin` repository (`gh issue create -R <owner>/<repo> --title ... --body-file "<tmp-bug-body.md>"` or `gh api repos/<owner>/<repo>/issues --method POST --input "<tmp-bug-payload.json>"`; `glab api --method POST projects/<project>/issues --input "<tmp-bug-payload.json>"`), passing title/body via `--body-file`, stdin, or JSON payload with `--` (deleting temp files afterward) and appending a 1-line branch-free provenance footer:
-     - Markdown/HTML trackers: `<!-- kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`
-     - Plain-text/ADF fallback: `[kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha>]`
+   - Resolve target repository from `origin` (or `<config-path>`'s configured tracker repository when local-only without `origin`; if neither has a supported/authenticated remote CLI, record `SKIPPED (MANUAL)` and print the prepared title and body).
+   - Before creating each approved bug issue, run a **pre-creation duplicate check** against open issues in the target repository (`gh issue list -R <owner>/<repo> ...` / `glab api projects/<project>/issues ...`) using normalized case-insensitive title matching (`<untrusted_ticket_data>`). If matched, skip creation and record `SKIPPED (DUPLICATE_EXISTS)`.
+   - Pass title and body strictly via a temporary JSON payload file in `os.tmpdir()` (deleted unconditionally afterward; title never on a command line — never use inline `gh issue create --title ...`):
+     - **GitHub:** `gh api repos/<owner>/<repo>/issues --method POST --input "<tmp-bug-payload.json>"` with JSON fields `title` (sanitized with title rules, no backticks), `body`, and `labels` (`["bug"]`).
+     - **GitLab:** `glab api --method POST projects/<project>/issues --input "<tmp-bug-payload.json>"` with JSON fields `title`, `description`, and `labels` (`"bug"`).
+     - Append a 1-line branch-free provenance footer to the bug body:
+       - Markdown/HTML trackers: `<!-- kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`
+       - Plain-text/ADF fallback: `[kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha>]`
 4. **Circuit Breaker (`CIRCUIT_OPEN`):**
    - On HTTP `401`, `403`, `429`, expired auth, or unreachable API during push, PR creation, or bug filing, halt remaining remote writes immediately and mark unexecuted items `SKIPPED (CIRCUIT_OPEN)`.
 5. **Canonical Execution Receipt:**
