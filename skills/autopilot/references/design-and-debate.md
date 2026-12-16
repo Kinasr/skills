@@ -9,8 +9,11 @@ Sub-protocol for `phase: "design"` across `direct`, `lite`, and `design` routes,
 Before authoring, verify `git status --porcelain` is empty on `autopilot/<id>-<slug>` and confirm `state.json.phase === "design"`.
 
 - **Resume re-entry (`--resume` with `phase === "design"`):**
-  - If `halt_reason` is `STAGE2_ESCALATE` or `STAGE2_DEADLOCK`: apply the resolved Decision Ticket / Tier 1 amendment to `intent-contract.md`, `decision-log.md`, and the spec/`lite-plan.md`, clear `halt_reason`, and resume at **§3 (Stage 2)** (or advance to **§4** if the resolution already approves the design).
-  - If `halt_reason` is `PHASE_B_BOUNDARY`: apply the resolved bounds (`declared_sensitive_paths` / `verification_cmd` + baseline re-run if changed), clear `halt_reason`, and re-enter **§4 (Phase B)** directly.
+  - Accept the pre-reset `halt_reason` / `prior_halt_reason` (or resolved design re-entry subphase `§1 | §2 | §3 | §4`) passed by `./references/escalation-and-pr.md` §5.4 (since §5.4 already applied Decision Ticket amendments and logged `[resume]` before resetting `halt_reason` to `null`):
+    - `STAGE2_ESCALATE` or `STAGE2_DEADLOCK`: apply resolved Decision Ticket / Tier 1 amendments to `intent-contract.md`, `decision-log.md`, and `spec_path` (secret-scanned and committed) or `lite-plan.md` if not already applied on resume, clear `halt_reason` / `prior_halt_reason`, and resume at **§3 (Stage 2)** (or advance to **§4 (Phase B)** if the resolution already approves the design).
+    - `PHASE_B_BOUNDARY`: apply resolved bounds (`declared_sensitive_paths` / `verification_cmd` + baseline re-run on `base_sha` if changed) if not already applied on resume, clear `halt_reason` / `prior_halt_reason`, and re-enter **§4 (Phase B)** directly.
+    - `UNSAFE_TO_PUSH` or `REVIEWER_WRITE`: re-author/secret-scan `spec_path` or `lite-plan.md` at **§1** / re-run **§3** if Stage 2 has not approved, or re-enter **§4 (Phase B)** if Stage 2 already logged `APPROVE` in `decision-log.md` (after verifying `spec_path` passes the §1.3 secret scan on `design`).
+    - `DIRTY_AFTER_VERIFY`, `INTEGRITY_CHANGED`, `STATE_DRIFT`, or `CIRCUIT_OPEN`: inspect `prior_halt_reason` (and `decision-log.md` if `prior_halt_reason` is `null`) to route deterministically back to the interrupted subphase (**§1** / **§2** / **§3** vs. **§4 (Phase B)**).
 
 - **Existing `ready:design` spec (Ticket Mode resume/re-entry from `./references/intake-and-envelope.md`):**
   - Validate `state.json.spec_path` as a repo-relative regular committed file inside the repository root (reject parent-directory traversal, absolute paths, and symlinks).
@@ -238,5 +241,5 @@ Runs uniformly across `direct`, `lite`, and `design` (`state.json.phase` remains
 
 4. **Advance to Execution:**
    - When `total_slices <= 5`, all `Sensitive Set` paths are declared, and `verification_cmd` (plus baseline if updated) is confirmed:
-     - Update `state.json`: `phase = "execute"`, `total_slices = <N>`, `completed_slices = 0`.
+     - Update `state.json`: `phase = "execute"`, `total_slices = <N>`, `completed_slices = 0`, and `skipped_slices = []` (initializing or preserving `state.json.skipped_slices`).
      - Continue with `./references/execution-and-review.md`.

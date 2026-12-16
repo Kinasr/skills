@@ -33,7 +33,7 @@ All checks in this file operate on `<git-common-dir>/autopilot/<origin-id>/` (`s
 
 ## 2. Sequential Slice Loop (`<= 5` Slices)
 
-Set `state.json.phase = "execute"` before Slice 1 begins (`total_slices` must be `1..5`; on `--resume` into `execute`, start at `completed_slices + 1` after `./references/escalation-and-pr.md` has reconciled `Autopilot-Slice:` trailers). Execute slices `k = completed_slices + 1 .. N` sequentially on `autopilot/<id>-<slug>`:
+Set `state.json.phase = "execute"` before Slice 1 begins (`total_slices` must be `1..5`; `completed_slices = M` is the highest contiguous slice index covered by `landed ∪ skipped`, and Slice 1 is never skippable so `completed_slices === 0` always means zero landed and zero skipped slices). On `--resume` into `execute`, start at `completed_slices + 1` after `./references/escalation-and-pr.md` has reconciled `Autopilot-Slice:` trailers and `state.json.skipped_slices`. Execute slices `k = completed_slices + 1 .. N` sequentially on `autopilot/<id>-<slug>`:
 
 ### 2.1 Slice Setup & Fresh-Context Dispatch (`<= 2` Local Retries)
 
@@ -66,16 +66,16 @@ Run these checks in order immediately after the slice subagent returns:
    - If `status === "ESCALATE_INTENT"` (or the subagent reports a Locked Decision conflict, unapproved `Sensitive Set` requirement, or `lite` scope expansion): do **not** commit edits.
    - Trigger **Tier 1 interactive `ESCALATE_INTENT`** in chat first, presenting the conflict and Option A / Option B:
      - **Amended / approved in-session:** update `intent-contract.md`, `state.json` (`declared_sensitive_paths`, etc.), and append `[execute] <choice> — <rationale>` to `decision-log.md`. Continue or re-dispatch Slice `k` with zero remote Decision Ticket.
-     - **Deferred or declined:** roll back uncommitted edits sequentially (`git reset --hard <slice_start_sha>` then `git clean -fd`), keep `phase: "execute"`, and hand off to Tier 2 escalation in `./references/escalation-and-pr.md`.
+     - **Deferred or declined:** roll back uncommitted edits sequentially (`git reset --hard <slice_start_sha>` then `git clean -fd`), preserve `phase: "execute"`, set `halt_reason = "EXECUTE_ESCALATE"`, and hand off to Tier 2 escalation in `./references/escalation-and-pr.md`.
 3. **Subagent `ERROR` / Malformed Return:**
-   - Roll back sequentially (`git reset --hard <slice_start_sha>` then `git clean -fd`) and retry up to `2` local retries. If all `3` attempts fail, enter Tier 1 interactive `ESCALATE_INTENT` (manual guidance/retry or Tier 2 deferral via `./references/escalation-and-pr.md`).
+   - Roll back sequentially (`git reset --hard <slice_start_sha>` then `git clean -fd`) and retry up to `2` local retries. If all `3` attempts fail, enter Tier 1 interactive `ESCALATE_INTENT` (manual guidance/retry or Tier 2 deferral with `phase: "execute"`, `halt_reason = "EXECUTE_ESCALATE"` via `./references/escalation-and-pr.md`).
 4. **Zero-Diff / `NO_CHANGES` Guard:**
    - Check `git status --porcelain`. Any zero-diff `OK` completion across slices `1..N` normalizes to `ERROR` (never create an empty slice commit).
    - Retry up to `2` local retries with explicit feedback that Slice `k` produced no working-tree changes.
    - If all `<= 2` local retries finish with zero diff:
      - **Slice `1` (`k === 1`) with `HEAD === base_sha`** (`direct` or `lite` with no committed spec on the branch): set `state.json.status = "halted"`, `state.json.halt_reason = "NO_CHANGES"`, switch away from `autopilot/<id>-<slug>` (`git switch <default-branch>`), **delete the empty branch** (`git branch -D '<branch>'`), and hand off to `./references/escalation-and-pr.md` (`delete branch` = `APPLIED`).
      - **Slice `1` (`k === 1`) with `HEAD !== base_sha`** (`design` route with `<Specs Path>/<slug>.md` already committed on `autopilot/<id>-<slug>`): set `state.json.status = "halted"`, `state.json.halt_reason = "NO_CHANGES"`, **preserve the branch** (`HOLD (NO_CHANGES)`), push nothing (`SKIPPED (UNSAFE_TO_PUSH)`), and hand off to `./references/escalation-and-pr.md`.
-     - **Slice `k >= 2`:** Never discard already-landed commits (`1..k-1`). Fire **Tier 1 interactive `ESCALATE_INTENT`** asking whether Slice `k` is already satisfied by prior slices (record skip in `decision-log.md` and advance), to retry with user guidance, or to defer via Tier 2 escalation (`./references/escalation-and-pr.md`).
+     - **Slice `k >= 2`:** Never discard already-landed commits (`1..k-1`). Fire **Tier 1 interactive `ESCALATE_INTENT`** asking whether Slice `k` is already satisfied by prior slices, to retry with user guidance, or to defer via Tier 2 escalation (`phase: "execute"`, `halt_reason = "EXECUTE_ESCALATE"` in `./references/escalation-and-pr.md`). When the user confirms Slice `k` is already satisfied by prior slices: append `k` (sorted unique) to `state.json.skipped_slices`, update `state.json.completed_slices = k` (highest contiguous slice index covered by `landed ∪ skipped`), keep `state.json.slice_start_sha` at `HEAD`, append `[execute] Skipped slice <k> — <rationale>` to `decision-log.md`, and if `k === total_slices` transition `state.json.phase = "review"`, `state.json.reviewed_sha = null`, `state.json.pre_fix_sha = null` and enter **§3**; otherwise advance to Slice `k + 1`.
 
 ### 2.3 Temporary `GIT_INDEX_FILE` Security & Secret Inspection (Pre-Commit)
 
@@ -97,7 +97,7 @@ Before staging onto the live index, committing, or running verification, inspect
    - **Secret pattern or key-file glob hit:**
      - Roll back sequentially (`git reset --hard <slice_start_sha>` then `git clean -fd`).
      - Consume `1` of the `<= 2` local retries with a `[REDACTED]` warning identifying the file and matched rule category (never printing the secret).
-     - If local retries are exhausted on secret hits: fire Tier 1 `ESCALATE_INTENT`, or halt `HOLD` with `halt_reason = "UNSAFE_TO_PUSH"` via `./references/escalation-and-pr.md`.
+     - If local retries are exhausted on secret hits: immediately set `state.json.status = "halted"`, `state.json.halt_reason = "UNSAFE_TO_PUSH"`, and halt `HOLD` via `./references/escalation-and-pr.md`.
 
 ### 2.4 Coordinator Commit Before Verify, Clean-Tree Verification & Post-Verify Trailer Amend
 
@@ -112,14 +112,14 @@ Before staging onto the live index, committing, or running verification, inspect
    - If `verification_cmd` failed beyond `baseline_signature` (any failure on `BASELINE_PASS`, or any failure outside `baseline_signature` on `BASELINE_FAIL`):
      - Roll back sequentially to `slice_start_sha`: `git reset --hard <slice_start_sha>` then `git clean -fd`.
      - Retry Slice `k` up to `<= 2` local retries, supplying the `40`-line `log_tail` and regression failure details.
-     - If local retries are exhausted: fire Tier 1 interactive `ESCALATE_INTENT` (user-guided retry, `verification_cmd` amendment with fresh `base_sha` baseline re-measurement, or Tier 2 deferral via `./references/escalation-and-pr.md`).
+     - If local retries are exhausted: fire Tier 1 interactive `ESCALATE_INTENT` (user-guided retry, `verification_cmd` amendment with fresh `base_sha` baseline re-measurement, or Tier 2 deferral with `phase: "execute"`, `halt_reason = "EXECUTE_ESCALATE"` via `./references/escalation-and-pr.md`).
    - Once `DIRTY_AFTER_VERIFY` and regression checks pass (or `verification_cmd === "UNVERIFIED"` with a clean tree):
      - Amend the coordinator commit to append the slice trailer:
        `git commit --amend --no-edit --trailer "Autopilot-Slice: <k>/<N>"`
        (if the host `git` version lacks `--trailer` on `commit`, pass the current commit message through `git interpret-trailers --trailer "Autopilot-Slice: <k>/<N>"` into `git commit --amend -F <msg-file>`).
-     - Update `state.json.completed_slices = k` and `state.json.slice_start_sha = git rev-parse HEAD`.
+     - Update `state.json.completed_slices = k` (matching the highest contiguous slice index covered by `landed ∪ skipped`) and `state.json.slice_start_sha = git rev-parse HEAD`.
 
-After Slice `N` lands, set `state.json.phase = "review"`, `state.json.reviewed_sha = null`, and proceed to §3.
+After Slice `N` lands (or is confirmed skipped), set `state.json.phase = "review"`, `state.json.reviewed_sha = null`, `state.json.pre_fix_sha = null`, and proceed to §3.
 
 ---
 
@@ -133,7 +133,7 @@ On `--resume` into `phase === "review"`, `./references/escalation-and-pr.md` cle
 
 1. Verify `git status --porcelain` is empty.
 2. Record pre-round `HEAD`, `git status --porcelain`, and `<git-common-dir>` Integrity Snapshot.
-3. Update `state.json.reviewed_sha = HEAD` **only** when a review round runs on `HEAD` (never immediately after a fix-pass commit before review inspects it).
+3. Clear `state.json.pre_fix_sha = null` when the review round begins, and update `state.json.reviewed_sha = HEAD` **only** when the review round runs on `HEAD` (never immediately after a fix-pass commit before review inspects it).
 4. **Reviewer Prompt Clauses (in this exact order):**
    1. **Role:** You are an independent, read-only reviewer of one feature's `<base_sha>..HEAD` diff. Do not edit files, create or delete files, run git write commands, or call tracker or PR tools.
    2. **Inputs (each in its own delimited block):**
@@ -188,17 +188,17 @@ On `--resume` into `phase === "review"`, `./references/escalation-and-pr.md` cle
 2. **Any prior blocker marked `PERSISTS`:** end the loop with escalation reason `PERSISTS` and evaluate Outcome Mapping (§3.5).
 3. **`PASS` or `PASS_WITH_RISKS` and zero `BUILD` blockers:** end the loop with outcome `READY` (`state.json.halt_reason = null`) and hand off to `./references/escalation-and-pr.md`.
 4. **Round `3` finished with blockers remaining:** end the loop with escalation reason `ROUND_CAP` and evaluate Outcome Mapping (§3.5).
-5. **Otherwise:** collect **remaining blockers** = current `## Blockers`, plus prior blockers marked `PERSISTS` (retaining original categories), plus one `BUILD` blocker if `verification_cmd` fails beyond `baseline_signature`. Execute a fix pass (§3.4), consuming `1` of the `2` fix-pass slots, then enter Round `r + 1`.
+5. **Otherwise:** collect **remaining blockers** = current `## Blockers`, plus prior blockers marked `PERSISTS` (retaining original categories), plus one `BUILD` blocker if `verification_cmd` fails beyond `baseline_signature`. Consume `1` of the `2` fix-pass slots here (the sole owner of fix-pass slot accounting), execute a fix pass (§3.4), and then enter Round `r + 1`.
 
 ### 3.4 Fix-Pass Protocol (`<= 2` Fix Passes)
 
-1. Record `pre_fix_sha = git rev-parse HEAD` (persisted in `state.json` or review state for clean `--resume` / Tier 2 recovery).
+1. Persist `state.json.pre_fix_sha = git rev-parse HEAD` (for clean `--resume` / Tier 2 recovery).
 2. Dispatch a fresh-context, local-only slice subagent scoped strictly to the **remaining blockers** (passing sanitized `intent-contract.md`, remaining blockers, and the `40`-line `log_tail` when `BUILD` is present; zero raw `<untrusted_ticket_data>`, zero git commits, zero remote commands).
 3. **Invariant & Escalation Check:**
-   - If `git rev-parse HEAD !== pre_fix_sha`: normalize to `ERROR`, roll back sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), consume `1` fix-pass slot, and proceed to Round `r + 1` (or halt if out of slots).
-   - If the subagent returns `ESCALATE_INTENT`: run Tier 1 interactive `ESCALATE_INTENT` first (updating `intent-contract.md` / `state.json` / `decision-log.md` if amended); on deferral/decline, reset uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`) and enter Tier 2 escalation (`./references/escalation-and-pr.md`, keeping `phase: "review"`).
+   - If `git rev-parse HEAD !== pre_fix_sha`: normalize to `ERROR`, roll back sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), clear `state.json.pre_fix_sha = null`, keep `HEAD === pre_fix_sha`, and proceed directly to Round `r + 1` reviewing `pre_fix_sha` (without duplicate slot consumption, since §3.3 item 5 already consumed the fix-pass slot).
+   - If the subagent returns `ESCALATE_INTENT`: run Tier 1 interactive `ESCALATE_INTENT` first (updating `intent-contract.md` / `state.json` / `decision-log.md` if amended); on deferral/decline, reset uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), preserve `phase: "review"`, set `halt_reason = "REVIEW_ESCALATE"`, and enter Tier 2 escalation (`./references/escalation-and-pr.md`).
 4. **Zero-Diff Fix Pass:**
-   - If `git status --porcelain` is empty: do **not** create an empty commit. Consume `1` of the `2` fix-pass slots, keep `HEAD === pre_fix_sha`, and proceed to Round `r + 1` reviewing `pre_fix_sha`.
+   - If `git status --porcelain` is empty: do **not** create an empty commit. Clear `state.json.pre_fix_sha = null`, keep `HEAD === pre_fix_sha`, and proceed directly to Round `r + 1` reviewing `pre_fix_sha` (without double-counting the slot already consumed in §3.3 item 5).
 5. **Non-Empty Fix Diff (Security Checks, Coordinator Commit & Verification):**
    - Run the exact **temporary `GIT_INDEX_FILE` inspection** from §2.3 (`git add -A`, `git diff --cached --raw --no-abbrev -z --no-renames HEAD`, patch + key-glob secret scan, `finally` delete `<tmp-index>`).
    - **Pre-commit security & integrity gates:**
@@ -206,11 +206,12 @@ On `--resume` into `phase === "review"`, `./references/escalation-and-pr.md` cle
      - `<git-common-dir>` Integrity Snapshot mismatch: resets uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), sets `halt_reason = "INTEGRITY_CHANGED"`, and halts `HOLD` via `./references/escalation-and-pr.md`.
      - Secret pattern or key-file glob hit: resets uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), sets `halt_reason = "UNSAFE_TO_PUSH"`, and halts `HOLD` via `./references/escalation-and-pr.md`.
    - **Coordinator Commit (Without `Autopilot-Slice:` Trailer):**
-     - Coordinator stages all fix edits (`git add -A`) and commits locally **without** an `Autopilot-Slice:` trailer. Do **not** update `reviewed_sha` here; `reviewed_sha` updates only when Round `r + 1` inspects the new `HEAD`.
+     - Coordinator stages all fix edits (`git add -A`) and commits locally **without** an `Autopilot-Slice:` trailer. Clear `state.json.pre_fix_sha = null` when Round `r + 1` begins (in §3.1; also clear after clean-tree verification passes below before entering Round `r + 1`), and do **not** update `reviewed_sha` here; `reviewed_sha` updates only when Round `r + 1` inspects the new `HEAD`.
    - **Clean-Tree Verification:**
      - Run `verification_cmd` on the clean tree, capturing `40`-line `log_tail`, failure signature, and 4-state Verification Freshness.
      - If `git status --porcelain` is non-empty after verification: halt `HOLD` with `state.json.halt_reason = "DIRTY_AFTER_VERIFY"` via `./references/escalation-and-pr.md`.
-     - If `verification_cmd` fails beyond `baseline_signature`: **keep the fix commit committed** (do not roll back) and carry one `BUILD` blocker into Round `r + 1`.
+     - If `verification_cmd` fails beyond `baseline_signature`: **keep the fix commit committed** (do not roll back), clear `state.json.pre_fix_sha = null`, and carry one `BUILD` blocker into Round `r + 1`.
+     - Otherwise clear `state.json.pre_fix_sha = null` and enter Round `r + 1`.
 
 ### 3.5 Loop Result & Handoff to `./references/escalation-and-pr.md`
 
