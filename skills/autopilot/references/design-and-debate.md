@@ -92,7 +92,7 @@ Author according to `state.json.route`:
    - After **every** Stage 1 subagent (including failed attempts before retry), verify:
      1. `git status --porcelain` is empty.
      2. `HEAD` equals the pre-Stage-1 `HEAD` SHA.
-     3. `<git-common-dir>` Integrity Snapshot (`git config --local --list` and non-`.sample` files under `<git-common-dir>/hooks`) matches the recorded snapshot.
+     3. `<git-common-dir>` Integrity Snapshot (`git config --local --list` and content digests via `git hash-object` / SHA-256 of all non-`.sample` files under `<git-common-dir>/hooks` and any configured `core.hooksPath`) matches the recorded snapshot.
    - Any unexpected mutation triggers immediate `HOLD`: set `status = "halted"`, `halt_reason = "REVIEWER_WRITE"`, perform **no retry**, instruct the user to inspect `HEAD`, working tree, `.git/config`, and `.git/hooks`, and exit via `./references/escalation-and-pr.md`.
 
 6. **Triage & Stage 2 Trigger (`ready:lite` Low-Risk vs. High-Risk Gating):**
@@ -115,7 +115,7 @@ If `delegate_setup` was absent/invalid at Phase A Gate and the user already appr
    - Create `<tmp-clone>` and a **separate** `<tmp-out>` directory under `os.tmpdir()` (never nest `<tmp-out>` inside `<tmp-clone>`).
    - If `os.tmpdir()` creation is blocked by a host sandbox, **fail fast**: display the sandbox-escalation instructions and prompt the user whether to retry outside the sandbox or fall back to host-native read-only subagents.
    - Populate `<tmp-clone>`:
-     - `git clone --local "<repo-root>" "<tmp-clone>"`
+     - `git clone --local --no-hardlinks "<repo-root>" "<tmp-clone>"`
      - `git -C "<tmp-clone>" checkout --detach <current-head-sha>`
      - `git -C "<tmp-clone>" remote remove origin` (ensuring no remote pointer leads back to `<repo-root>`).
    - **On `lite`:** Write the current sanitized `lite-plan.md` to `<tmp-clone>/.autopilot-lite-plan.md` and commit it onto `<tmp-clone>`'s detached `HEAD` (after removing `origin` and **before** recording `<tmp-clone>`'s pre-run `HEAD` SHA). `<repo-root>` remains completely clean and untouched.
@@ -232,7 +232,7 @@ Runs uniformly across `direct`, `lite`, and `design` (`state.json.phase` remains
        - Offer either committing the plan as `<Specs Path>/<slug>.md` (after §1.3 secret scan) on `autopilot/<id>-<slug>` using the same `merge spec PR -> to-tickets -> branch cleanup` sequence (plus Idea Mode `epic` relabel if committed as a spec), or printing the inline-plan `to-tickets (/kinasr-skills:to-tickets or /to-tickets)` command and deleting the empty branch if no commits were made on it; emit Execution Receipt and stop.
 
 3. **Declared `Sensitive Set` & Verification Command Bounds:**
-   - Check every path in `## Planned Touched Files` and slice target lists against `Sensitive Set`: `.git/`, `.github/workflows/`, git hooks, `.env*`, symlinks (`120000`), submodules (`160000`), `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`.
+   - Check every path in `## Planned Touched Files` and slice target lists against `Sensitive Set`: `.git/`, `.github/workflows/`, git hooks (including any resolved `core.hooksPath` directory), `.env*`, symlinks (`120000`), submodules (`160000`), `.agents/`, `.claude/`, `AGENTS.md`, `CLAUDE.md`.
    - Check whether `## Verification Command` changes `state.json.verification_cmd`.
    - If any undeclared `Sensitive Set` path appears or `verification_cmd` changes:
      - Fire **Tier 1 interactive `ESCALATE_INTENT`** first (`./references/escalation-and-pr.md`).

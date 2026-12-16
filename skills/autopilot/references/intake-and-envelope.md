@@ -41,7 +41,7 @@ Personal CLI names and model strings never belong in repo config, and `~/.agents
    - **Skill Path & No Implicit Seat-Skipping:** Resolve `<delegate-skill-dir>` from `~/.agents/skills/<implementer>-delegate` or `~/.claude/skills/<implementer>-delegate` (skip and warn if uninstalled). Do not skip shared lanes via implicit host-seat guessing; instead warn in Phase A Gate about potential same-model echo when a shared lane matches the active host.
    - If zero valid Debate lanes remain, record no usable external lanes and ask to confirm host-subagent fallback at Phase A Gate.
 5. **Required Phase A Platform Sandbox & Cost Disclosures:** Always surface at Phase A Gate when external Debate lanes are configured:
-   - Stage 2 external relays run with tripwire-verified isolation inside a disposable `os.tmpdir()` `git clone --local` (never the active working tree or a linked worktree sharing `<git-common-dir>`).
+   - Stage 2 external relays run with tripwire-verified isolation inside a disposable `os.tmpdir()` `git clone --local --no-hardlinks` (never the active working tree or a linked worktree sharing `<git-common-dir>`).
    - `agy --read-only` keeps `Edit` active under `--dangerously-skip-permissions`.
    - `claude` loads repository hooks and ignored files (and ignores `AGENTS.md` unless forwarded in `--brief` or imported).
    - `claude-delegate` lacks Claude's shell sandbox on native Windows.
@@ -76,7 +76,7 @@ When in Ticket Mode, fetch the ticket's title, body, labels, state, type, linked
 The first match halts with zero repo, branch, or tracker edits:
 1. **Closed or Excluded State** (closed or carrying any `Excluded Active/Terminal States` label): `HALT (EXCLUDED_STATE): ticket <id> is <state>.`
 2. **Decision Ticket** (carries non-`none` `Decision Label`, or `Parent:` plus `Resume Pointer` block) invoked without `--resume`: `HALT (DECISION_TICKET): ticket <id> is a Decision Ticket; run autopilot --resume <id>.`
-3. **Existing Work:** An open linked PR (`Passive WIP Signal`: `closingIssuesReferences` or a `Closes`/`Fixes`/`Resolves` line on an open PR/MR) or an existing branch from `git ls-remote --heads origin 'refs/heads/autopilot/<id>-*'` or `git branch --list 'autopilot/<id>-*'`: `HALT (EXISTING_WORK): ticket <id> already has <PR <url> | branch <branch>>.` Print the PR URL or `autopilot --resume <branch>`.
+3. **Existing Work:** An open linked PR (`Passive WIP Signal`: `closingIssuesReferences` or a `Closes`/`Fixes`/`Resolves` line on an open PR/MR) or an existing branch from `git ls-remote --heads origin 'refs/heads/autopilot/<id>-*'` or `git branch --list 'autopilot/<id>-*'` (validating any discovered branch name against `^autopilot/<validated-origin-id>-[a-z0-9-]{1,40}$`): `HALT (EXISTING_WORK): ticket <id> already has <PR <url> | branch <branch>>.` Print the PR URL or `autopilot --resume <branch>`.
 4. **Epic** (ticket type is `epic`): `HALT (EPIC): ticket <id> is an epic; select a child ticket.` List open child tickets (`Parent: <id>`).
 5. **State Conflict** (two or more `Workflow States` labels): `HALT (STATE_CONFLICT): ticket <id> has <labels>.` Print `run triage (/kinasr-skills:triage or /triage) <id>`.
 6. **Open `Blocked by` Items:** Union native blocking links (when `native_deps=true`) with prose `Blocked by <ID>` lines outside fenced code blocks (validated via the ID allowlist): `HALT (BLOCKED): ticket <id> is blocked by <open IDs>.`
@@ -191,7 +191,7 @@ Execute strictly in this order after Phase A Gate approval:
      git switch -c autopilot/<id>-<slug> --no-track <base_sha>
      ```
 5. **Integrity Snapshot:**
-   Capture `<git-common-dir>` Integrity Snapshot (`git config --local --list` plus filenames and byte sizes of all non-`.sample` files under `<git-common-dir>/hooks`, empty list if absent).
+   Capture `<git-common-dir>` Integrity Snapshot (`git config --local --list` plus filenames and content digests via `git hash-object` / SHA-256 of all non-`.sample` files under `<git-common-dir>/hooks` and any configured `core.hooksPath` directory, empty list if absent).
 6. **Initialize Out-of-Tree State (`<git-common-dir>/autopilot/<origin-id>/`):**
    Keep all transient files out of the repository working tree and PR commits:
    - `intent-contract.md`: `Goal & User-Facing Behavior`, `Intent Summary` (`Objective`, `AC1..ACn`, `Constraints`), and `Locked Decisions`.

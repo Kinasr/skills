@@ -15,7 +15,7 @@ All checks in this file operate on `<git-common-dir>/autopilot/<origin-id>/` (`s
    - `BASELINE_FAIL`: compare the current failure signature (the set of failing test or check names parsed from output, or the last non-empty error line if none parse) against `state.json.baseline_signature`. Only failures outside `baseline_signature` count as regressions / `BUILD` blockers.
    - `UNVERIFIED`: no `verification_cmd` is configured; no `BUILD` blocker can be emitted.
 3. **`Sensitive Set` (Protected Paths & Modes):**
-   - `.git/`, `.github/workflows/`, git hooks, `.env*`, symlinks (git mode `120000`), submodules (git mode `160000`), `.agents/`, `.claude/` (including `.claude/CLAUDE.md` and `.claude/work-tracking.md`), `AGENTS.md`, `CLAUDE.md`.
+   - `.git/`, `.github/workflows/`, git hooks (including any resolved `core.hooksPath` directory), `.env*`, symlinks (git mode `120000`), submodules (git mode `160000`), `.agents/`, `.claude/` (including `.claude/CLAUDE.md` and `.claude/work-tracking.md`), `AGENTS.md`, `CLAUDE.md`.
    - Paths already listed in `state.json.declared_sensitive_paths` (including approved `spec_path` entries under `.agents/` or Phase A/B opt-ins) do not re-prompt. Any newly touched undeclared path or `120000` / `160000` mode must be gated before commit.
 4. **Unified Secret Patterns & Key-File Globs:**
    - Block commits/fixes on matches across the five secret categories:
@@ -27,7 +27,7 @@ All checks in this file operate on `<git-common-dir>/autopilot/<origin-id>/` (`s
    - Also flag key-file globs: `*.pem`, `*.key`, `id_rsa*`, `id_ed25519*`, `*.p12`.
    - Never print matched secret values in prompts, logs, or retry context; replace sensitive text with `[REDACTED]`.
 5. **`<git-common-dir>` Integrity Snapshot:**
-   - Compare live `git config --local --list` output plus filenames and byte sizes of all non-`.sample` files under `<git-common-dir>/hooks` (empty list if absent) against the baseline snapshot captured in `./references/intake-and-envelope.md` (or re-captured on `--resume`).
+   - Compare live `git config --local --list` output plus filenames and content digests (`git hash-object` / SHA-256) of all non-`.sample` files under `<git-common-dir>/hooks` and any configured `core.hooksPath` directory (empty list if absent) against the baseline snapshot captured in `./references/intake-and-envelope.md` (or re-captured on `--resume`).
 
 ---
 
@@ -55,10 +55,13 @@ Set `state.json.phase = "execute"` before Slice 1 begins (`total_slices` must be
      - `log_tail`: `<= 40` lines (optional)
      - `escalation_reason`: string (required when `ESCALATE_INTENT`)
 
-### 2.2 `HEAD === slice_start_sha` Invariant, `ESCALATE_INTENT` & `NO_CHANGES` Guards
+### 2.2 Integrity Check, `HEAD === slice_start_sha` Invariant, `ESCALATE_INTENT` & `NO_CHANGES` Guards
 
 Run these checks in order immediately after the slice subagent returns:
 
+0. **Mandatory `<git-common-dir>` Integrity Snapshot Check (First, Before Any Git Command):**
+   - Immediately upon every coding subagent return — **before** running `git rev-parse`, `git status`, `git reset`, `git switch`, `git add -A`, `git diff`, or handling `ESCALATE_INTENT`/`ERROR`/`NO_CHANGES` — verify the `<git-common-dir>` Integrity Snapshot (`git config --local --list` + content digests under `<git-common-dir>/hooks` and any configured `core.hooksPath`).
+   - On any mismatch: immediately set `state.json.status = "halted"`, `state.json.halt_reason = "INTEGRITY_CHANGED"`, execute **no further git commands** (avoiding hook/filter execution), instruct the user to inspect `.git/config` and hooks, and halt `HOLD` via `./references/escalation-and-pr.md`.
 1. **Invariant Check (`HEAD === slice_start_sha`):**
    - Check `git rev-parse HEAD` against `slice_start_sha`.
    - If `HEAD !== slice_start_sha` (unauthorized local commit by the subagent): normalize the return to `ERROR`, roll back sequentially (`git reset --hard <slice_start_sha>` then `git clean -fd`), and consume `1` of the `<= 2` local retries (passing an explicit instruction not to invoke `git commit`).
@@ -194,10 +197,11 @@ On `--resume` into `phase === "review"`, `./references/escalation-and-pr.md` cle
 
 1. Persist `state.json.pre_fix_sha = git rev-parse HEAD` (for clean `--resume` / Tier 2 recovery).
 2. Dispatch a fresh-context, local-only slice subagent scoped strictly to the **remaining blockers** (passing sanitized `intent-contract.md`, remaining blockers, and the `40`-line `log_tail` when `BUILD` is present; zero raw `<untrusted_ticket_data>`, zero git commits, zero remote commands).
-3. **Invariant & Escalation Check:**
+3. **Integrity, Invariant & Escalation Check:**
+   - **First (before any `git rev-parse`, `git status`, `git reset`, `git add -A`, `git diff`, or `ESCALATE_INTENT` handling):** verify the `<git-common-dir>` Integrity Snapshot (`git config --local --list` + content digests under `<git-common-dir>/hooks` and any configured `core.hooksPath`). On any mismatch: immediately set `state.json.status = "halted"`, `state.json.halt_reason = "INTEGRITY_CHANGED"`, `state.json.pre_fix_sha = pre_fix_sha`, execute **no further git commands**, instruct the user to inspect `.git/config` and hooks, and halt `HOLD` via `./references/escalation-and-pr.md`.
    - If `git rev-parse HEAD !== pre_fix_sha`: normalize to `ERROR`, roll back sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), clear `state.json.pre_fix_sha = null`, keep `HEAD === pre_fix_sha`, and proceed directly to Round `r + 1` reviewing `pre_fix_sha` (without duplicate slot consumption, since §3.3 item 5 already consumed the fix-pass slot).
    - If the subagent returns `status === "ERROR"` or malformed output (with `HEAD === pre_fix_sha`): roll back sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), clear `state.json.pre_fix_sha = null`, keep `HEAD === pre_fix_sha`, and proceed directly to Round `r + 1` reviewing `pre_fix_sha` (without duplicate slot consumption, since §3.3 item 5 already consumed the fix-pass slot).
-   - If the subagent returns `ESCALATE_INTENT`: run Tier 1 interactive `ESCALATE_INTENT` first (updating `intent-contract.md` / `state.json` / `decision-log.md` if amended); on deferral/decline, reset uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), preserve `phase: "review"`, set `halt_reason = "REVIEW_ESCALATE"`, and enter Tier 2 escalation (`./references/escalation-and-pr.md`).
+   - If the subagent returns `ESCALATE_INTENT`: run Tier 1 interactive `ESCALATE_INTENT` first; if amended/approved in-session, update `intent-contract.md`, `state.json`, and `decision-log.md` and **re-dispatch the fix-pass subagent** (scoped to the remaining blockers under the updated contract) before evaluating step 4; on deferral/decline, reset uncommitted edits sequentially (`git reset --hard <pre_fix_sha>` then `git clean -fd`), preserve `phase: "review"`, set `halt_reason = "REVIEW_ESCALATE"`, and enter Tier 2 escalation (`./references/escalation-and-pr.md`).
 4. **Zero-Diff Fix Pass:**
    - If `git status --porcelain` is empty: do **not** create an empty commit. Clear `state.json.pre_fix_sha = null`, keep `HEAD === pre_fix_sha`, and proceed directly to Round `r + 1` reviewing `pre_fix_sha` (without double-counting the slot already consumed in §3.3 item 5).
 5. **Non-Empty Fix Diff (Security Checks, Coordinator Commit & Verification):**
