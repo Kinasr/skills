@@ -170,7 +170,7 @@ Execute strictly in this order after Phase A Gate approval:
      - `BASELINE_FAIL`: record `baseline_signature` (set of parsed failing test/check names, or last non-empty error line if none parse). Ask user: continue (only failures outside `baseline_signature` count as `BUILD` blockers) or cancel (zero Origin Ticket or branch created).
 2. **Idea Mode Origin Ticket Creation (Idea Mode Only):**
    - Create Origin Ticket `#<id>` **after** baseline verification passes (or user continues after `BASELINE_FAIL`) with a clean tree, and before running `Pre-Implementation Check` writes or branching.
-   - Apply inferred `Ticket Types` label and routed readiness label (`ready:direct` | `ready:lite` | `ready:design`), warning and omitting any label absent on the target repo.
+   - Probe existing tracker labels and apply only existing inferred `Ticket Types` and routed readiness labels (`ready:direct` | `ready:lite` | `ready:design`): autonomous skills are probe-only and never create labels mid-run (interactive label creation is restricted to `setup-flow`, `triage`, and `to-tickets` under `Propose -> Approve -> Apply`). Warn and omit any label absent on the target repo, pointing to `setup-flow`, `triage`, or manual creation.
    - Body: `## Intent Summary` plus provenance footer (`<!-- kinasr-skills: autopilot | <YYYY-MM-DDTHH:MM:SSZ> | no-sha -->` or `[kinasr-skills: ...]`). Pass via temp file (`--body-file`, stdin, or JSON API payload) and delete the temp file immediately.
    - If ticket creation fails (`CIRCUIT_OPEN` or offline), halt immediately with zero local branch or state-dir writes.
 3. **Approved `Pre-Implementation Check` Writes:**

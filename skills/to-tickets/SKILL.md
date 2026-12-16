@@ -24,7 +24,7 @@ Use `./references/slice-rules.md` for heading anchor normalization, `epic`/origi
 3. **Print Run Context Header (before any halt or proposal):**
    `to-tickets | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (<remote>) | none> | Branch: <branch-or-fallback>`
    - If `Config: none`, **halt** immediately after emitting the header and instruct the user: `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)`.
-4. **Probe CLI/MCP & Labels:** Verify tracker CLI/MCP auth and repo/board binding. Probe target-repo labels (`ready:direct`, `epic`, configured `Ticket Types`) and note any missing labels (to preview for creation) or unsupported native operations.
+4. **Probe CLI/MCP & Labels:** Verify tracker CLI/MCP auth and repo/board binding. Probe target-repo labels (`ready:direct`, `epic`, configured `Ticket Types`) and note any missing labels or unsupported native operations. As an interactive planning skill, `to-tickets` may preview and create approved missing labels from the subset it assigns (`ready:direct`, `epic`, configured `Ticket Types`) under `Propose -> Approve -> Apply` (while autonomous/execution and audit skills never create labels).
 
 ## 2. Untrusted Data & Query Safety
 
@@ -60,9 +60,9 @@ Accept one of three modes:
    - Mint **1** parent `epic` (with **no** `ready:*` intake label) when `>= 3` spec slices share a spec and no existing parent `epic` ID is provided, or optionally for `>= 3` inline Lite plan slices upon user confirmation.
    - Handle an optional planned origin ticket (`<origin-ID>`): use `Parent: <origin-ID>` only if `<origin-ID>` is already an `epic`; otherwise attach `Supersedes <origin-ID>` on the minted `epic` (or on each slice when no `epic` is minted) and recommend follow-up `backlog-audit (/kinasr-skills:backlog-audit or /backlog-audit)`.
    - Order slices topologically by `Blocked by` dependencies (parents and unblocked slices first).
-2. **Propose (Dry-Run Preview):** Present the sanitized proposal table/tree: Run Context, scan/truncation telemetry, overlap resolutions (`link` / `skip` / `supersede`), parent `epic` (if any), ordered slices (`title`, `type`, `labels`, `Blocked by`, `Parent`, `Supersedes`, `Related to`, `## Summary` / `## Acceptance Criteria` / `## Links`), and any missing workflow labels to create. Wait for explicit user approval.
+2. **Propose (Dry-Run Preview):** Present the sanitized proposal table/tree: Run Context, scan/truncation telemetry, overlap resolutions (`link` / `skip` / `supersede`), parent `epic` (if any), ordered slices (`title`, `type`, `labels`, `Blocked by`, `Parent`, `Supersedes`, `Related to`, `## Summary` / `## Acceptance Criteria` / `## Links`), and any missing labels from the subset `to-tickets` assigns (`ready:direct`, `epic`, configured `Ticket Types`) to create under `Propose -> Approve -> Apply`. Wait for explicit user approval.
 3. **Apply (Topological Creation & Safety Guards):**
-   - Create any approved missing workflow labels, then the parent `epic` (if minted), then slices in topological order so real IDs exist before downstream slices reference them.
+   - Create any approved missing labels (`ready:direct`, `epic`, configured `Ticket Types`), then the parent `epic` (if minted), then slices in topological order so real IDs exist before downstream slices reference them.
    - **Pre-Creation Duplicate Check:** Immediately before creating each `epic` or slice, check open tickets for a matching normalized title / spec anchor. On collision, skip creation, bind the existing ID into `created_ids` and all dependent edges, and log `SKIPPED (DUPLICATE_EXISTS)`.
    - **Prose + Native Dependencies:** Always write prose `Blocked by <resolved-ID>` (and `Parent:`, `Supersedes`, `Related to`) in the ticket body at creation even when `native_deps=true`, then bind native blocking/parent edges via `--body-file`, stdin, or JSON API payloads.
    - **Circuit Breaker (`CIRCUIT_OPEN`):** On systemic write errors (`401`, `403`, `429`, auth expiry, or unreachable API), stop further mutations immediately, mark remaining unapplied slices/edges `SKIPPED (CIRCUIT_OPEN)`, and record them in the resume receipt.

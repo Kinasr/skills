@@ -15,7 +15,7 @@ Work-orchestration and session-hygiene skills around AI coding agents and extern
 
 | Skill | Purpose |
 | --- | --- |
-| `setup-flow` | Initialize or idempotently update `.agents/work-tracking.md` + `./AGENTS.md` (default) or Claude-only `.claude/work-tracking.md` + `CLAUDE.md`, opt-in imports, and workflow labels. |
+| `setup-flow` | Initialize or idempotently update `.agents/work-tracking.md` + `./AGENTS.md` (default) or Claude-only `.claude/work-tracking.md` + `CLAUDE.md`, opt-in imports, and workflow, non-native lifecycle, type, priority, and decision labels. |
 | `triage` | Classify 1 ticket or a bounded batch (`<=10` tickets in topological waves) into `needs-info`, `ready:direct` (with a 3-line plan), `ready:lite`, or `ready:design`, recording `Blocked by` edges. |
 | `backlog-audit` | Run a bounded single-repo dependency graph, open PR/WIP, conflict, and staleness audit without deep code reads; separates **Actionable Frontier**, **Active WIP (Open PR / In-Progress)**, and **Blocked Queue**; reports a compact summary, numbered fixes, and next steps by default (`detailed` for full queue tables). |
 | `to-tickets` | Slice a finished design spec or inline Lite plan into vertical `ready:direct` tickets in topological order without mutating existing tickets (supports `--resume`). |
@@ -161,14 +161,15 @@ Schema: 1
 - **Stale Days:** 30
 ```
 
-*(Optional `- **ID Pattern:** ...` can be added for custom tracker keys. `autopilot` also reads two optional repo-shared `Schema: 1` policy keys without breaking existing configs: `- **Decision Label:** needs-decision` [default `needs-decision` kept outside `Workflow States`, or `none` to use `needs-info` alone] and `- **Max Debate Rounds:** 2` [positive integer cap for Stage 2 Debate]. Optional external Stage 2 cross-model Debate lanes—`debate` and optional `debate-2`, restricted in v1 to `claude`, `agy`, `opencode`, and `codex`—are resolved from global/agent `delegate-setup` config rather than stored in `.agents/work-tracking.md` or `.claude/work-tracking.md`.)*
+*(**`Workflow States` (`needs-info, ready:direct, ready:lite, ready:design`) are fixed `Schema: 1` protocol constants** — non-customizable in `setup-flow` and retained in the config file for backward compatibility. On label-capable trackers, `setup-flow` initializes missing labels across `Workflow States`, non-native `Excluded Active/Terminal States` [such as `in-progress`, `in-review`, `done`, skipping native `open`/`closed`/`opened`], `Ticket Types`, configured `Priority Labels` [when non-`none`], and effective `Decision Label` [`needs-decision` unless explicitly `none`]. Optional `- **ID Pattern:** ...` can be added for custom tracker keys after regex validation. `autopilot` also reads two optional repo-shared `Schema: 1` policy keys without breaking existing configs: `- **Decision Label:** needs-decision` [default `needs-decision` kept outside `Workflow States`, or `none` to use `needs-info` alone] and `- **Max Debate Rounds:** 2` [positive integer cap for Stage 2 Debate]. Optional external Stage 2 cross-model Debate lanes—`debate` and optional `debate-2`, restricted in v1 to `claude`, `agy`, `opencode`, and `codex`—are resolved from global/agent `delegate-setup` config rather than stored in `.agents/work-tracking.md` or `.claude/work-tracking.md`.)*
 
 ### Zero-Config Fallback (`gh` / `glab`)
 
 When no config file resolves (`.agents/work-tracking.md` and `.claude/work-tracking.md` are both absent), skills inspect `git remote -v` and authenticated `gh`/`glab` CLIs:
 
 - If multiple GitHub or GitLab remotes exist (e.g., `origin` and `upstream`), the skill prompts you to disambiguate before continuing.
-- On a matched repository, standard defaults are inferred (`native_deps=false` unless native blocking queries probe available, `Excluded Active/Terminal States` `in-progress, in-review, done, closed`, `epic` exclusion from the Actionable Frontier, `Passive WIP Signal` `open linked PRs`, `needs-info`/`ready:*` workflow labels, and `docs/designs/`), and target-repo workflow labels are probed during Preflight.
+- On a matched repository, standard defaults are inferred (`native_deps=false` unless native blocking queries probe available, fixed `Workflow States` `needs-info, ready:direct, ready:lite, ready:design`, `Excluded Active/Terminal States` `in-progress, in-review, done, closed`, `epic` exclusion from the Actionable Frontier, `Passive WIP Signal` `open linked PRs`, and `docs/designs/`), and target-repo workflow labels are probed during Preflight.
+- **Two-tier label-creation contract:** Interactive planning/triage skills (`setup-flow`, `triage`, `to-tickets`) may preview and create approved missing labels under `Propose -> Approve -> Apply` (`setup-flow` initializes full lifecycle labels; `triage` and `to-tickets` only preview/create the subset of labels each skill assigns, preserving zero-config ergonomics), whereas autonomous/execution and audit skills (`implement`, `autopilot`, `go-ahead`, `backlog-audit`) are probe-only and never create labels (warning/omitting or recording `SKIPPED (UNSUPPORTED)` with manual/setup guidance; `handoff` is label-free).
 - If neither a config file nor a remote matches, tracking skills halt and instruct you to run `setup-flow`—except `handoff`, which runs local-only without a tracker.
 
 ---
