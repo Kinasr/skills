@@ -538,32 +538,69 @@ function collectMarkdownFiles(dirPath) {
 
 const GIT_OPT_ARG_PATTERN = '(?:"[^"]*"|\'[^\']*\'|\\S+)';
 const GIT_GLOBAL_OPTS_PATTERN =
-  `(?:\\s+(?:-C\\s+${GIT_OPT_ARG_PATTERN}|-c\\s+${GIT_OPT_ARG_PATTERN}|--git-dir(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--work-tree(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--no-pager|-P|--no-optional-locks|--bare|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs))*`;
-
-const GIT_DIFF_CMD_PREFIX_REGEX = new RegExp(
-  `(?:^|[\\s('"\`&])git${GIT_GLOBAL_OPTS_PATTERN}\\s+diff(?=$|\\s)`,
-);
+  `(?:\\s+(?:-C(?:${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|-c(?:${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--git-dir(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--work-tree(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--namespace(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--super-prefix(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--config-env(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--no-pager|-P|-p|--paginate|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs))*`;
 
 const GIT_DIFF_GLOBAL_REGEX = new RegExp(
   `\\bgit${GIT_GLOBAL_OPTS_PATTERN}\\s+diff(?=\\s|$)`,
   'g',
 );
 
-const VALUE_TAKING_SHORT_DIFF_FLAGS = new Set(['-U', '-C', '-l', '-S', '-G']);
+const GIT_SEPARATE_VALUE_GLOBAL_FLAGS = new Set([
+  '-C',
+  '-c',
+  '--git-dir',
+  '--work-tree',
+  '--namespace',
+  '--super-prefix',
+  '--config-env',
+]);
+
+const GIT_SINGLE_GLOBAL_FLAGS = new Set([
+  '--no-pager',
+  '-P',
+  '-p',
+  '--paginate',
+  '--bare',
+  '--no-replace-objects',
+  '--no-lazy-fetch',
+  '--no-optional-locks',
+  '--literal-pathspecs',
+  '--glob-pathspecs',
+  '--noglob-pathspecs',
+  '--icase-pathspecs',
+]);
+
+const DIFF_VALUE_FLAGS = new Set([
+  '-S',
+  '-G',
+  '-U',
+  '-C',
+  '-M',
+  '-l',
+  '-O',
+  '--diff-filter',
+  '--output',
+  '--line-prefix',
+  '--src-prefix',
+  '--dst-prefix',
+]);
 
 const INLINE_SPAN_PRESERVE_REGEX =
-  /^(?:--[a-z0-9-]+(?:=[^\s`]+)?|<[^>]+>|\S+\.\.\S+)(?:\s+(?:--[a-z0-9-]+(?:=[^\s`]+)?|<[^>]+>|\S+\.\.\S+))*$/;
+  /^(?:--?[A-Za-z0-9][A-Za-z0-9-]*(?:=[^\s`]+)?|<[^>]+>|\S+\.\.\S+)(?:\s+(?:--?[A-Za-z0-9][A-Za-z0-9-]*(?:=[^\s`]+)?|<[^>]+>|\S+\.\.\S+))*$/;
 
-const NON_SHELL_FENCE_LANGS = new Set([
-  'markdown',
-  'md',
-  'text',
-  'txt',
-  'plain',
-  'json',
-  'yaml',
-  'yml',
+const SHELL_FENCE_LANGS = new Set([
+  '',
+  'sh',
+  'bash',
+  'zsh',
+  'shell',
+  'console',
+  'powershell',
+  'pwsh',
+  'cmd',
 ]);
+
+const PROSE_FENCE_LANGS = new Set(['markdown', 'md', 'text', 'txt', 'plain']);
 
 const GIT_DIFF_PROSE_CONNECTORS = new Set([
   'and',
@@ -590,108 +627,267 @@ const GIT_DIFF_PROSE_CONNECTORS = new Set([
   'combine',
 ]);
 
-function stripShellLineComment(line) {
+function extractShellCommands(text, { stripShellComments = true } = {}) {
+  const normalized = text.replace(/\r\n/g, '\n');
+  const commands = [];
+  let currentTokens = [];
+  let currentTok = null;
   let quote = null;
   let escaped = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (quote !== "'" && ch === '\\') {
-      escaped = true;
-      continue;
-    }
-    if (quote) {
-      if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
-      return line.slice(0, i);
-    }
-  }
-  return line;
-}
 
-function splitShellSegments(text) {
-  const segments = [];
-  let start = 0;
-  let quote = null;
-  let escaped = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
+  const pushToken = () => {
+    if (currentTok !== null) {
+      currentTokens.push(currentTok);
+      currentTok = null;
+    }
+  };
+
+  const pushCommand = () => {
+    pushToken();
+    if (currentTokens.length > 0) {
+      commands.push(currentTokens);
+      currentTokens = [];
+    }
+  };
+
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
     if (escaped) {
+      currentTok ??= { value: '', quoted: false };
+      currentTok.value += ch;
       escaped = false;
       continue;
     }
-    if (quote !== "'" && ch === '\\') {
-      escaped = true;
-      continue;
-    }
     if (quote) {
+      if (quote === '"' && ch === '\\') {
+        if (normalized[i + 1] === '\n') {
+          i += 1;
+          continue;
+        }
+        escaped = true;
+        continue;
+      }
       if (ch === quote) {
         quote = null;
+        continue;
       }
+      currentTok ??= { value: '', quoted: true };
+      currentTok.value += ch;
+      continue;
+    }
+
+    if (ch === '\\') {
+      if (normalized[i + 1] === '\n') {
+        pushToken();
+        i += 1;
+        continue;
+      }
+      currentTok ??= { value: '', quoted: false };
+      escaped = true;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
+      currentTok ??= { value: '', quoted: false };
+      currentTok.quoted = true;
       continue;
     }
-    if (ch === '\n' || ch === ';' || ch === '|') {
-      segments.push(text.slice(start, i));
-      if (ch === '|' && text[i + 1] === '|') {
+    if (stripShellComments && ch === '#' && currentTok === null) {
+      while (i + 1 < normalized.length && normalized[i + 1] !== '\n') {
         i += 1;
       }
-      start = i + 1;
-    } else if (ch === '&' && text[i + 1] === '&') {
-      segments.push(text.slice(start, i));
+      continue;
+    }
+    if (ch === '\n' || ch === ';' || ch === '(' || ch === ')' || ch === '`') {
+      pushCommand();
+      continue;
+    }
+    if (ch === '|') {
+      if (normalized[i + 1] === '|') {
+        i += 1;
+      }
+      pushCommand();
+      continue;
+    }
+    if (ch === '&' && normalized[i + 1] === '&') {
       i += 1;
-      start = i + 1;
+      pushCommand();
+      continue;
+    }
+    if ((ch === '<' || ch === '>' || ch === '$') && normalized[i + 1] === '(') {
+      i += 1;
+      pushCommand();
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      pushToken();
+      continue;
+    }
+    currentTok ??= { value: '', quoted: false };
+    currentTok.value += ch;
+  }
+
+  pushCommand();
+  return commands;
+}
+
+function isAttachedGlobalGitFlag(val) {
+  return (
+    /^-C.+$/.test(val) ||
+    /^-c.+$/.test(val) ||
+    /^--(?:git-dir|work-tree|namespace|super-prefix|config-env)=/.test(val)
+  );
+}
+
+function findPairedDiffInCommand(tokens) {
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (
+      !tok.quoted &&
+      (tok.value === '$' || tok.value === '>' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok.value))
+    ) {
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+  if (idx >= tokens.length || tokens[idx].value !== 'git') {
+    return null;
+  }
+  idx += 1;
+  while (idx < tokens.length) {
+    const val = tokens[idx].value;
+    if (GIT_SEPARATE_VALUE_GLOBAL_FLAGS.has(val)) {
+      idx += 2;
+      continue;
+    }
+    if (GIT_SINGLE_GLOBAL_FLAGS.has(val) || isAttachedGlobalGitFlag(val)) {
+      idx += 1;
+      continue;
+    }
+    break;
+  }
+  if (idx >= tokens.length || tokens[idx].value !== 'diff') {
+    return null;
+  }
+
+  let seenNameStatus = false;
+  let seenRaw = false;
+  for (let j = idx + 1; j < tokens.length; j += 1) {
+    const val = tokens[j].value;
+    if (val === '--') {
+      break;
+    }
+    if (val === '--name-status' || val.startsWith('--name-status=')) {
+      seenNameStatus = true;
+    } else if (val === '--raw') {
+      seenRaw = true;
+    }
+    if (DIFF_VALUE_FLAGS.has(val)) {
+      j += 1;
     }
   }
-  segments.push(text.slice(start));
-  return segments;
+  return seenNameStatus && seenRaw ? tokens.map((t) => t.value).join(' ') : null;
 }
 
 export function hasPairedNameStatusAndRaw(commandText, { stripShellComments = true } = {}) {
-  let text = commandText.replace(/\r\n/g, '\n');
-  if (stripShellComments) {
-    text = text.split('\n').map(stripShellLineComment).join('\n');
-  }
-  text = text.replace(/\\\n/g, ' ');
-  const segments = splitShellSegments(text);
-  for (const seg of segments) {
-    if (!GIT_DIFF_CMD_PREFIX_REGEX.test(seg)) {
-      continue;
-    }
-    const hasNameStatus = /(?:^|[\s('"])--name-status(?=$|\s|=|[)'"`.,:])/.test(seg);
-    const hasRaw = /(?:^|[\s('"])--raw(?=$|\s|[)'"`.,:])/.test(seg);
-    if (hasNameStatus && hasRaw) {
-      return seg.trim();
+  const commands = extractShellCommands(commandText, { stripShellComments });
+  for (const tokens of commands) {
+    const matched = findPairedDiffInCommand(tokens);
+    if (matched) {
+      return matched;
     }
   }
   return null;
 }
 
+function tokenizeProseDiffTail(tail) {
+  const tokens = [];
+  let tok = null;
+  let quote = null;
+  let escaped = false;
+
+  const flush = () => {
+    if (tok !== null) {
+      tokens.push(tok);
+      tok = null;
+    }
+  };
+
+  for (let i = 0; i < tail.length; i += 1) {
+    const ch = tail[i];
+    if (escaped) {
+      tok ??= { value: '', quoted: false, fromSpan: false };
+      tok.value += ch;
+      escaped = false;
+      continue;
+    }
+    if (quote) {
+      if (quote === '"' && ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      tok ??= { value: '', quoted: true, fromSpan: false };
+      tok.value += ch;
+      continue;
+    }
+    if (ch === '\\') {
+      escaped = true;
+      tok ??= { value: '', quoted: false, fromSpan: false };
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      tok ??= { value: '', quoted: false, fromSpan: false };
+      tok.quoted = true;
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')' || ch === ',' || ch === '\n') {
+      break;
+    }
+    if (ch === '.' && (i + 1 >= tail.length || /\s/.test(tail[i + 1]))) {
+      break;
+    }
+    if (ch === ':' && (i + 1 >= tail.length || /\s/.test(tail[i + 1]))) {
+      break;
+    }
+    if (/\s/.test(ch)) {
+      flush();
+      continue;
+    }
+    if (ch === '\u0001') {
+      tok ??= { value: '', quoted: false, fromSpan: true };
+      tok.fromSpan = true;
+      continue;
+    }
+    tok ??= { value: '', quoted: false, fromSpan: false };
+    tok.value += ch;
+    if (tok.value === '__CODE_SPAN__') {
+      tok = null;
+      break;
+    }
+  }
+  flush();
+  return tokens;
+}
+
 function checkNonShellMarkdown(filePath, text) {
+  const unquotedBlockquote = text.replace(/^[ \t]*>[ \t]?/gm, '');
   let prose = '';
   let i = 0;
-  while (i < text.length) {
-    if (text[i] === '`') {
+  while (i < unquotedBlockquote.length) {
+    if (unquotedBlockquote[i] === '`') {
       let tickCount = 1;
-      while (i + tickCount < text.length && text[i + tickCount] === '`') {
+      while (i + tickCount < unquotedBlockquote.length && unquotedBlockquote[i + tickCount] === '`') {
         tickCount += 1;
       }
       const closeRe = new RegExp(`(^|[^\`])\`{${tickCount}}(?!\`)`);
-      const rest = text.slice(i + tickCount);
+      const rest = unquotedBlockquote.slice(i + tickCount);
       const match = closeRe.exec(rest);
       if (match) {
         const closeOffset = match.index + match[1].length;
@@ -704,18 +900,22 @@ function checkNonShellMarkdown(filePath, text) {
         }
         const trimmedSpan = span.trim();
         if (INLINE_SPAN_PRESERVE_REGEX.test(trimmedSpan)) {
-          prose += ` ${trimmedSpan} `;
+          const marked = trimmedSpan
+            .split(/\s+/)
+            .map((t) => `\u0001${t}`)
+            .join(' ');
+          prose += ` ${marked} `;
         } else {
           prose += ' __CODE_SPAN__ ';
         }
         i += tickCount + closeOffset + tickCount;
         continue;
       }
-      prose += text.slice(i, i + tickCount);
+      prose += unquotedBlockquote.slice(i, i + tickCount);
       i += tickCount;
       continue;
     }
-    prose += text[i];
+    prose += unquotedBlockquote[i];
     i += 1;
   }
 
@@ -726,29 +926,38 @@ function checkNonShellMarkdown(filePath, text) {
     let m;
     while ((m = GIT_DIFF_GLOBAL_REGEX.exec(line)) !== null) {
       const after = line.slice(m.index + m[0].length);
-      const clauseEnd = after.search(/(?:[();,\n|&]|:(?:\s|$)|__CODE_SPAN__|\.\s)/);
-      const candidate = (clauseEnd === -1 ? after : after.slice(0, clauseEnd)).trim();
-      if (!candidate) {
+      const tokens = tokenizeProseDiffTail(after);
+      if (tokens.length === 0) {
         continue;
       }
-      const tokens = candidate.split(/\s+/);
       let seenNameStatus = false;
       let seenRaw = false;
+      let seenSpanFlag = false;
       let plainWordCount = 0;
-      let prevTokenWasValueFlag = false;
-      for (const rawTok of tokens) {
-        const tok = rawTok.replace(/^[('"]+|[.'")]+$/g, '');
+      for (let j = 0; j < tokens.length; j += 1) {
+        const { value: rawVal, quoted, fromSpan } = tokens[j];
+        const tok = quoted ? rawVal : rawVal.replace(/^[('"]+|[.'")]+$/g, '');
         if (!tok) {
           continue;
         }
-        const consumesFlagValue = prevTokenWasValueFlag;
-        prevTokenWasValueFlag = VALUE_TAKING_SHORT_DIFF_FLAGS.has(tok);
+        if (tok === '--') {
+          break;
+        }
         if (tok === '--name-status' || tok.startsWith('--name-status=')) {
           seenNameStatus = true;
+          if (fromSpan) {
+            seenSpanFlag = true;
+          }
         } else if (tok === '--raw') {
           seenRaw = true;
+          if (fromSpan) {
+            seenSpanFlag = true;
+          }
+        } else if (DIFF_VALUE_FLAGS.has(tok)) {
+          j += 1;
         } else if (
-          !consumesFlagValue &&
+          !quoted &&
+          !fromSpan &&
           !tok.startsWith('-') &&
           !tok.includes('..') &&
           !tok.includes(':') &&
@@ -757,7 +966,7 @@ function checkNonShellMarkdown(filePath, text) {
           !/^<[^>]+>$/.test(tok) &&
           tok !== 'HEAD'
         ) {
-          if (seenNameStatus || seenRaw || GIT_DIFF_PROSE_CONNECTORS.has(tok.toLowerCase())) {
+          if (seenSpanFlag || GIT_DIFF_PROSE_CONNECTORS.has(tok.toLowerCase())) {
             break;
           }
           plainWordCount += 1;
@@ -767,7 +976,7 @@ function checkNonShellMarkdown(filePath, text) {
         }
         if (seenNameStatus && seenRaw) {
           throw new Error(
-            `git diff command must not combine --name-status and --raw ("${m[0]} ${candidate}") in ${filePath}`,
+            `git diff command must not combine --name-status and --raw ("${m[0]} ${tokens.map((t) => t.value).join(' ')}") in ${filePath}`,
           );
         }
       }
@@ -786,8 +995,11 @@ export function assertNoGitDiffNameStatusWithRaw(filePath, content) {
 
   const checkFenceBlock = () => {
     const blockText = fenceLines.join('\n');
-    if (NON_SHELL_FENCE_LANGS.has(fenceLang)) {
+    if (PROSE_FENCE_LANGS.has(fenceLang)) {
       checkNonShellMarkdown(filePath, blockText);
+      return;
+    }
+    if (!SHELL_FENCE_LANGS.has(fenceLang)) {
       return;
     }
     const badSeg = hasPairedNameStatusAndRaw(blockText, { stripShellComments: true });
