@@ -1150,10 +1150,28 @@ function extractMarkdownSection(content, headingRegex) {
   const lines = content.replace(/\r\n/g, '\n').split('\n');
   let startIdx = -1;
   let headingLevel = 0;
+  let fenceChar = null;
+  let fenceLen = 0;
   for (let i = 0; i < lines.length; i += 1) {
-    const match = /^(#{1,6})\s+/.exec(lines[i]);
+    const line = lines[i];
+    if (!fenceChar) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch && (openMatch[1][0] !== '`' || !openMatch[2].includes('`'))) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        continue;
+      }
+    } else {
+      const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const match = /^(#{1,6})\s+/.exec(line);
     if (startIdx === -1) {
-      if (match && headingRegex.test(lines[i])) {
+      if (match && headingRegex.test(line)) {
         startIdx = i;
         headingLevel = match[1].length;
       }
@@ -1307,7 +1325,7 @@ function validateToTicketsContracts(skillMdContent, sliceRulesContent) {
       (line) =>
         /strip/i.test(line) &&
         /non-alphanumeric/i.test(line) &&
-        /(?:underscores?\s*\(\s*`?_`?\s*\)|except[^\n]*`?_`?)/i.test(line) &&
+        /(?:underscores?\s*\(\s*`?_`?\s*\)|\(\s*`_`\s*\))/i.test(line) &&
         line.includes('_'),
     );
   if (!anchorStripLineOk) {
@@ -1454,6 +1472,17 @@ function validateToTicketsContracts(skillMdContent, sliceRulesContent) {
       .map((slice) => slice.key)
       .filter((key) => typeof key === 'string' && key.length > 0),
   );
+  const knownKeys = new Set([...createdKeys, ...pendingSliceKeys]);
+  if (
+    parsedReceipt.pending_epic &&
+    typeof parsedReceipt.pending_epic.key === 'string' &&
+    parsedReceipt.pending_epic.key.length > 0
+  ) {
+    knownKeys.add(parsedReceipt.pending_epic.key);
+  }
+  const syntacticIdRe = /^(?:#?\d+|[A-Z][A-Z0-9]+-\d+)$/;
+  const isKnownKeyOrId = (val) => knownKeys.has(val) || syntacticIdRe.test(val);
+
   for (const edge of parsedReceipt.pending_edges) {
     if (pendingSliceKeys.has(edge.child_key)) {
       throw new Error(
@@ -1475,6 +1504,11 @@ function validateToTicketsContracts(skillMdContent, sliceRulesContent) {
           'Skill "to-tickets" Execution Receipt schema "blocked_by" pending_edges entry must define blocker_key and omit parent_key in references/slice-rules.md',
         );
       }
+      if (!isKnownKeyOrId(edge.blocker_key)) {
+        throw new Error(
+          `Skill "to-tickets" Execution Receipt schema pending_edges[].blocker_key ("${edge.blocker_key}") must reference a known key or valid ticket ID in references/slice-rules.md`,
+        );
+      }
     } else if (edge.edge_type === 'parent') {
       if (
         typeof edge.parent_key !== 'string' ||
@@ -1483,6 +1517,11 @@ function validateToTicketsContracts(skillMdContent, sliceRulesContent) {
       ) {
         throw new Error(
           'Skill "to-tickets" Execution Receipt schema "parent" pending_edges entry must define parent_key and omit blocker_key in references/slice-rules.md',
+        );
+      }
+      if (!isKnownKeyOrId(edge.parent_key)) {
+        throw new Error(
+          `Skill "to-tickets" Execution Receipt schema pending_edges[].parent_key ("${edge.parent_key}") must reference a known key or valid ticket ID in references/slice-rules.md`,
         );
       }
     }

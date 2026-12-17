@@ -1395,8 +1395,20 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
         /Skill "triage" must document Blocked by deduplication and ## Links handling/,
       ],
       [
+        'missing ## Links in Blocked by deduplication in batch-wave.md',
+        path.join('references', 'batch-wave.md'),
+        (c) => c.replace('## Links', '## Related'),
+        /Skill "triage" must document Blocked by deduplication and ## Links handling/,
+      ],
+      [
         'missing ERROR in Execution Receipt outcome tokens',
         'SKILL.md',
+        (c) => c.replace(', `ERROR`)', ')'),
+        /Skill "triage" must include ERROR in Execution Receipt outcome tokens/,
+      ],
+      [
+        'missing ERROR in Execution Receipt outcome tokens in batch-wave.md',
+        path.join('references', 'batch-wave.md'),
         (c) => c.replace(', `ERROR`)', ')'),
         /Skill "triage" must include ERROR in Execution Receipt outcome tokens/,
       ],
@@ -1438,6 +1450,12 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
         'missing PARTIAL_OVERLAP_SCAN in SKILL.md',
         'SKILL.md',
         (c) => c.replace('PARTIAL_OVERLAP_SCAN', 'PARTIAL_SCAN'),
+        /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429\/5xx\/timeout Pass-1 fallback/,
+      ],
+      [
+        'missing 15-search cap in SKILL.md',
+        'SKILL.md',
+        (c) => c.replace('capped at `15` searches', 'unbounded searches'),
         /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429\/5xx\/timeout Pass-1 fallback/,
       ],
       [
@@ -1552,6 +1570,12 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
             };
           }),
         /"blocked_by" pending_edges entry must define blocker_key and omit parent_key/,
+      ],
+      [
+        'pending_edges entry referencing unknown non-ID target',
+        path.join('references', 'slice-rules.md'),
+        (c) => replaceSchemaJson(c, (obj) => (obj.pending_edges[0].parent_key = 'unknown-target')),
+        /pending_edges\[\]\.parent_key \("unknown-target"\) must reference a known key or valid ticket ID/,
       ],
     ];
 
