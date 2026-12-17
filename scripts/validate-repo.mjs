@@ -1146,6 +1146,301 @@ function validateSetupFlowContracts(combinedText, skillMdContent) {
   }
 }
 
+function extractMarkdownSection(content, headingRegex) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  let startIdx = -1;
+  let headingLevel = 0;
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = /^(#{1,6})\s+/.exec(lines[i]);
+    if (startIdx === -1) {
+      if (match && headingRegex.test(lines[i])) {
+        startIdx = i;
+        headingLevel = match[1].length;
+      }
+      continue;
+    }
+    if (match && match[1].length <= headingLevel) {
+      return lines.slice(startIdx, i).join('\n');
+    }
+  }
+  return startIdx === -1 ? '' : lines.slice(startIdx).join('\n');
+}
+
+function validateTriageContracts(combinedText, skillMdContent, batchWaveContent) {
+  const normalizedSkill = skillMdContent.replace(/\r\n/g, '\n');
+  const normalizedBatch = batchWaveContent.replace(/\r\n/g, '\n');
+
+  const autoInvokeLine = /^[ \t]*[-*][ \t]+Never auto-invoke other skills\b[^\n]*/im.exec(
+    normalizedSkill,
+  );
+  if (!autoInvokeLine || !/\bgo-ahead\b/.test(autoInvokeLine[0])) {
+    throw new Error(
+      'Skill "triage" must include "go-ahead" in the "Never auto-invoke other skills" boundary bullet in SKILL.md',
+    );
+  }
+
+  const batchHeader = normalizedBatch.split(/\n---\n/)[0];
+  if (
+    !/bare\s+`?triage`?\s*\(no arguments\)\s*(?:defaults\s+to|->)\s*`?untriaged`?[^\n]*Batch Mode/i.test(
+      normalizedSkill,
+    ) ||
+    !/no arguments\s*\(\s*bare\s+`?triage`?\s*->\s*`?untriaged`?\s*\)/i.test(batchHeader)
+  ) {
+    throw new Error(
+      'Skill "triage" must document bare "triage" (no arguments) -> "untriaged" Batch Mode default in SKILL.md and batch-wave.md header',
+    );
+  }
+
+  const hasMaintainerAllowlist = (text) => {
+    const lines = text.split('\n');
+    const allowlistOk = lines.some(
+      (line) =>
+        /needs-info/i.test(line) &&
+        /maintainer/i.test(line) &&
+        /\bOWNER\b/.test(line) &&
+        /\bMEMBER\b/.test(line) &&
+        /\bCOLLABORATOR\b/.test(line) &&
+        /access_level\s*>=\s*40/.test(line),
+    );
+    const nonMaintainerTagOk = lines.some(
+      (line) => /needs-info/i.test(line) && /\(non-maintainer\)/.test(line),
+    );
+    return allowlistOk && nonMaintainerTagOk;
+  };
+  if (!hasMaintainerAllowlist(normalizedSkill) || !hasMaintainerAllowlist(normalizedBatch)) {
+    throw new Error(
+      'Skill "triage" must enforce needs-info maintainer allowlists (OWNER, MEMBER, COLLABORATOR, >= 40, (non-maintainer)) in SKILL.md and batch-wave.md',
+    );
+  }
+
+  if (!/\bbug\b[\s\S]{0,300}Priority Labels[\s\S]{0,300}created_at/.test(normalizedBatch)) {
+    throw new Error(
+      'Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at in references/batch-wave.md',
+    );
+  }
+
+  const hasCleanTreeCheck = normalizedBatch
+    .split('\n')
+    .some(
+      (line) =>
+        /git status --porcelain/.test(line) &&
+        /pre-wave/i.test(line) &&
+        /post-wave/i.test(line),
+    );
+  if (!hasCleanTreeCheck) {
+    throw new Error(
+      'Skill "triage" must require pre-wave and post-wave "git status --porcelain" clean-tree checks in references/batch-wave.md',
+    );
+  }
+
+  const postWaveSection = extractMarkdownSection(
+    normalizedBatch,
+    /^##\s+5\.\s+Cross-Wave Propagation/i,
+  );
+  if (
+    !postWaveSection ||
+    !/Post-Wave/i.test(postWaveSection) ||
+    !postWaveSection.includes('wave(blocker)') ||
+    !postWaveSection.includes('CYCLE_BLOCKED') ||
+    !postWaveSection.includes('UPSTREAM_UNRESOLVED') ||
+    !postWaveSection.includes('NEEDS_RECHECK')
+  ) {
+    throw new Error(
+      'Skill "triage" must document post-wave reconciliation (wave(blocker), CYCLE_BLOCKED, UPSTREAM_UNRESOLVED, NEEDS_RECHECK) in references/batch-wave.md',
+    );
+  }
+
+  const hasBlockedByDedupe = (text) =>
+    text
+      .split('\n')
+      .some(
+        (line) =>
+          /deduplicat/i.test(line) &&
+          /Blocked by/i.test(line) &&
+          line.includes('## Links') &&
+          /fenced code blocks/i.test(line),
+      );
+  if (!hasBlockedByDedupe(normalizedSkill) || !hasBlockedByDedupe(normalizedBatch)) {
+    throw new Error(
+      'Skill "triage" must document Blocked by deduplication and ## Links handling outside fenced code blocks in SKILL.md and batch-wave.md',
+    );
+  }
+
+  const hasReceiptErrorToken = (text) => {
+    for (const line of text.split('\n')) {
+      const m = /Execution Receipt[^\n]*outcome tokens([^\n]*)/i.exec(line);
+      if (m && /\bAPPLIED\b/.test(m[1]) && /\bERROR\b/.test(m[1])) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (!hasReceiptErrorToken(normalizedSkill) || !hasReceiptErrorToken(normalizedBatch)) {
+    throw new Error(
+      'Skill "triage" must include ERROR in Execution Receipt outcome tokens in SKILL.md and batch-wave.md',
+    );
+  }
+}
+
+function validateToTicketsContracts(combinedText, skillMdContent, sliceRulesContent) {
+  const normalizedSkill = skillMdContent.replace(/\r\n/g, '\n');
+  const normalizedSliceRules = sliceRulesContent.replace(/\r\n/g, '\n');
+
+  const anchorSection = extractMarkdownSection(
+    normalizedSliceRules,
+    /^##\s+1\.\s+GitHub Heading Anchor Normalization\b/i,
+  );
+  const anchorStripLineOk = anchorSection
+    .split('\n')
+    .some(
+      (line) =>
+        /strip/i.test(line) &&
+        /non-alphanumeric/i.test(line) &&
+        /(?:underscores?\s*\(\s*`?_`?\s*\)|except[^\n]*`?_`?)/i.test(line) &&
+        line.includes('_'),
+    );
+  if (!anchorStripLineOk) {
+    throw new Error(
+      'Skill "to-tickets" must preserve underscores (_) in the heading anchor normalization step in references/slice-rules.md',
+    );
+  }
+
+  const scanSection = extractMarkdownSection(
+    normalizedSkill,
+    /^##\s+4\.\s+Bounded Backlog Scan/i,
+  );
+  const overlapSearchOk =
+    scanSection.includes('PARTIAL_OVERLAP_SCAN') &&
+    /(?:capped at `?15`? searches|`?15`?-search cap)/i.test(scanSection) &&
+    /403[^\n]*429/.test(scanSection) &&
+    /fall back to Pass[- ]1/i.test(scanSection);
+  if (!overlapSearchOk) {
+    throw new Error(
+      'Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403/429 Pass-1 fallback in SKILL.md',
+    );
+  }
+
+  const skillResumeOk = /--resume[^\n]*(?:re-verify|live)[^\n]*created_ids[^\n]*origin_ticket/i.test(
+    normalizedSkill,
+  );
+  const resumeSection = extractMarkdownSection(
+    normalizedSliceRules,
+    /^###\s+`?--resume\b/i,
+  );
+  const rulesResumeOk = /Live Re-Verification[\s\S]{0,200}created_ids[^\n]*origin_ticket/i.test(
+    resumeSection,
+  );
+  if (!skillResumeOk || !rulesResumeOk) {
+    throw new Error(
+      'Skill "to-tickets" must require --resume live verification of created_ids and origin_ticket in SKILL.md and references/slice-rules.md',
+    );
+  }
+
+  const hasToTicketsReceiptTokens = (text) => {
+    for (const line of text.split('\n')) {
+      const m = /Execution Receipt[^\n]*uppercase(?:\s+outcome)?\s+tokens([^\n]*)/i.exec(line);
+      if (
+        m &&
+        /\bAPPLIED\b/.test(m[1]) &&
+        m[1].includes('SKIPPED (UPSTREAM_UNRESOLVED)') &&
+        /\bERROR\b/.test(m[1])
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (
+    !hasToTicketsReceiptTokens(normalizedSkill) ||
+    !hasToTicketsReceiptTokens(normalizedSliceRules)
+  ) {
+    throw new Error(
+      'Skill "to-tickets" must include ERROR and SKIPPED (UPSTREAM_UNRESOLVED) in Execution Receipt outcome tokens in SKILL.md and references/slice-rules.md',
+    );
+  }
+
+  const receiptSchemaSection = extractMarkdownSection(
+    normalizedSliceRules,
+    /^###\s+Execution Receipt Table & Fenced JSON Schema\b/i,
+  );
+  const jsonFenceMatch = /```json[ \t]*\n([\s\S]*?)\n```/.exec(receiptSchemaSection);
+  if (!jsonFenceMatch) {
+    throw new Error(
+      'Skill "to-tickets" is missing fenced JSON Execution Receipt schema block in references/slice-rules.md',
+    );
+  }
+
+  let parsedReceipt;
+  try {
+    parsedReceipt = JSON.parse(jsonFenceMatch[1]);
+  } catch (err) {
+    throw new Error(
+      `Skill "to-tickets" has invalid JSON in Execution Receipt schema block in references/slice-rules.md: ${err.message}`,
+    );
+  }
+
+  if (!parsedReceipt || typeof parsedReceipt !== 'object' || Array.isArray(parsedReceipt)) {
+    throw new Error(
+      'Skill "to-tickets" Execution Receipt schema block must be a JSON object in references/slice-rules.md',
+    );
+  }
+
+  if (
+    !Object.hasOwn(parsedReceipt, 'pending_epic') ||
+    (parsedReceipt.pending_epic !== null &&
+      (typeof parsedReceipt.pending_epic !== 'object' ||
+        Array.isArray(parsedReceipt.pending_epic)))
+  ) {
+    throw new Error(
+      'Skill "to-tickets" Execution Receipt schema must define pending_epic (null or object) in references/slice-rules.md',
+    );
+  }
+
+  if (
+    !Array.isArray(parsedReceipt.pending_slices) ||
+    parsedReceipt.pending_slices.some(
+      (slice) =>
+        !slice ||
+        typeof slice !== 'object' ||
+        Array.isArray(slice) ||
+        !Object.hasOwn(slice, 'spec_ref'),
+    )
+  ) {
+    throw new Error(
+      'Skill "to-tickets" Execution Receipt schema pending_slices entries must each include spec_ref in references/slice-rules.md',
+    );
+  }
+
+  const allowedEdgeTypes = new Set(['blocked_by', 'parent']);
+  if (
+    !Array.isArray(parsedReceipt.pending_edges) ||
+    parsedReceipt.pending_edges.some(
+      (edge) =>
+        !edge ||
+        typeof edge !== 'object' ||
+        Array.isArray(edge) ||
+        !allowedEdgeTypes.has(edge.edge_type),
+    )
+  ) {
+    throw new Error(
+      'Skill "to-tickets" Execution Receipt schema pending_edges entries must each have edge_type in ["blocked_by", "parent"] in references/slice-rules.md',
+    );
+  }
+
+  const pendingSliceKeys = new Set(
+    parsedReceipt.pending_slices
+      .map((slice) => slice.key)
+      .filter((key) => typeof key === 'string' && key.length > 0),
+  );
+  for (const edge of parsedReceipt.pending_edges) {
+    if (pendingSliceKeys.has(edge.child_key)) {
+      throw new Error(
+        `Skill "to-tickets" Execution Receipt schema pending_edges[].child_key ("${edge.child_key}") must not duplicate pending_slices[].key in references/slice-rules.md`,
+      );
+    }
+  }
+}
+
 /**
  * Validates a single self-contained skill directory.
  * @param {string} skillDir
@@ -1247,6 +1542,24 @@ export function validateSkillDir(skillDir) {
 
   if (dirName === 'setup-flow') {
     validateSetupFlowContracts(combinedText, skillMdContent);
+  }
+
+  if (dirName === 'triage') {
+    const batchWavePath = path.join(absSkillDir, 'references', 'batch-wave.md');
+    const batchWaveContent = assertNonEmptyRegularFile(
+      batchWavePath,
+      'triage/references/batch-wave.md',
+    );
+    validateTriageContracts(combinedText, skillMdContent, batchWaveContent);
+  }
+
+  if (dirName === 'to-tickets') {
+    const sliceRulesPath = path.join(absSkillDir, 'references', 'slice-rules.md');
+    const sliceRulesContent = assertNonEmptyRegularFile(
+      sliceRulesPath,
+      'to-tickets/references/slice-rules.md',
+    );
+    validateToTicketsContracts(combinedText, skillMdContent, sliceRulesContent);
   }
 
   if (dirName === 'autopilot' && /never create labels outside\s+`?setup-flow`?/i.test(combinedText)) {
