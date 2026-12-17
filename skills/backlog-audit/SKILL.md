@@ -30,7 +30,7 @@ Audit a single repository's open backlog dependency graph, PR/WIP signals, label
 3. **Probe Capabilities & Labels:**
    - Verify CLI/MCP installation, auth status, and target repo/board binding.
    - Probe whether native dependency links (`native_deps`), open PR/MR inspection, and slice query filters (`priority`/label/`updated_at`) are supported; explicitly disclose any unsupported capability.
-   - Probe target-repo workflow labels before proposing label-based writes; warn on missing permissions or missing labels.
+   - Probe target-repo workflow labels before proposing label-based writes (`backlog-audit` is probe-only and never creates labels; interactive label creation is restricted to `setup-flow`, `triage`, and `to-tickets` under `Propose -> Approve -> Apply`); warn on missing permissions or missing labels.
 
 ## 2. Untrusted Data & Query/Preview Safety
 

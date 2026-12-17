@@ -43,6 +43,7 @@ const UNTRUSTED_DATA_SKILLS = new Set([
 ]);
 const STATE_DRIFT_SKILLS = new Set(['triage', 'backlog-audit', 'go-ahead', 'implement', 'autopilot']);
 const CIRCUIT_OPEN_SKILLS = new Set([
+  'setup-flow',
   'triage',
   'backlog-audit',
   'to-tickets',
@@ -1066,6 +1067,85 @@ function validateMarkdownBoundaries(filePath, content) {
   assertNoGitDiffNameStatusWithRaw(filePath, content);
 }
 
+function validateSetupFlowContracts(combinedText, skillMdContent) {
+  if (
+    !combinedText.includes('needs-info, ready:direct, ready:lite, ready:design') ||
+    !/protocol constant/i.test(combinedText)
+  ) {
+    throw new Error('Skill "setup-flow" must lock canonical Workflow States as protocol constants');
+  }
+
+  if (
+    !combinedText.includes('Excluded Active/Terminal States') ||
+    !/non-native/i.test(combinedText) ||
+    !/effective\s+`?Decision Label`?/i.test(combinedText) ||
+    !combinedText.includes('needs-decision')
+  ) {
+    throw new Error(
+      'Skill "setup-flow" must document Excluded Active/Terminal States and Decision Label initialization',
+    );
+  }
+
+  if (!/level\s+`?<= 2`?/i.test(combinedText)) {
+    throw new Error('Skill "setup-flow" must stop ## Work Tracking edits at level <= 2 headings');
+  }
+
+  if (!combinedText.includes('ID Pattern') || !/RegExp/i.test(combinedText)) {
+    throw new Error('Skill "setup-flow" must document custom ID Pattern regex validation');
+  }
+
+  const applyLines = skillMdContent.replace(/\r\n/g, '\n').split('\n');
+  let inApply = false;
+  let fenceChar = null;
+  let fenceLen = 0;
+  const applySteps = [];
+  for (const line of applyLines) {
+    if (!inApply) {
+      if (/^### Apply(?:\s|$)/.test(line)) {
+        inApply = true;
+      }
+      continue;
+    }
+    if (!fenceChar) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch && (openMatch[1][0] !== '`' || !openMatch[2].includes('`'))) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        if (applySteps.length > 0) {
+          applySteps[applySteps.length - 1] += `\n${line}`;
+        }
+        continue;
+      }
+      if (/^#{1,3}\s/.test(line)) {
+        break;
+      }
+      if (/^\d+\.\s+/.test(line)) {
+        applySteps.push(line);
+      } else if (applySteps.length > 0) {
+        applySteps[applySteps.length - 1] += `\n${line}`;
+      }
+    } else {
+      if (applySteps.length > 0) {
+        applySteps[applySteps.length - 1] += `\n${line}`;
+      }
+      const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+    }
+  }
+  const cleanupIdx = applySteps.findIndex((step) => /mode-switch|stale counterpart/i.test(step));
+  const importIdx = applySteps.findIndex((step) =>
+    /\binsert(?:ing|ion)?\b[^\n]*@AGENTS\.md/i.test(step),
+  );
+  if (cleanupIdx === -1 || importIdx === -1 || cleanupIdx >= importIdx) {
+    throw new Error(
+      'Skill "setup-flow" must sequence mode-switch cleanup before @AGENTS.md insertion',
+    );
+  }
+}
+
 /**
  * Validates a single self-contained skill directory.
  * @param {string} skillDir
@@ -1163,6 +1243,16 @@ export function validateSkillDir(skillDir) {
         `Skill "${dirName}" is missing required "CONFIG_CONFLICT" contract marker`,
       );
     }
+  }
+
+  if (dirName === 'setup-flow') {
+    validateSetupFlowContracts(combinedText, skillMdContent);
+  }
+
+  if (dirName === 'autopilot' && /never create labels outside\s+`?setup-flow`?/i.test(combinedText)) {
+    throw new Error(
+      'Skill "autopilot" must not contradict triage/to-tickets interactive label creation',
+    );
   }
 
   return {

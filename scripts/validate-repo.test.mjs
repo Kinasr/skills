@@ -109,6 +109,14 @@ function createValidManifests(rootDir) {
   );
 }
 
+function setupFlowApplySection() {
+  return [
+    '### Apply',
+    '1. Apply mode-switch stale counterpart cleanup if approved.',
+    '2. Insert `@AGENTS.md` in `./CLAUDE.md` or `@../AGENTS.md` in `.claude/CLAUDE.md` if opted in.',
+  ].join('\n');
+}
+
 function createValidSkill(skillsBaseDir, skillName) {
   const skillDir = path.join(skillsBaseDir, skillName);
   const configs = {
@@ -119,8 +127,20 @@ function createValidSkill(skillsBaseDir, skillName) {
         'Use `./references/templates.md` for templates.',
         'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
         'Insert `@AGENTS.md` in `./CLAUDE.md` or `@../AGENTS.md` in `.claude/CLAUDE.md` if opted in.',
+        '',
+        setupFlowApplySection(),
       ].join('\n'),
-      refBody: '# Templates\n\n`Schema: 1`\n',
+      refBody: [
+        '# Templates',
+        '',
+        '`Schema: 1`',
+        'Workflow States: `needs-info, ready:direct, ready:lite, ready:design` (protocol constant).',
+        'Initialize non-native Excluded Active/Terminal States and effective Decision Label (`needs-decision`).',
+        'Stop `## Work Tracking` edits at level <= 2 headings.',
+        'Validate custom `ID Pattern` with JavaScript `RegExp`.',
+        'Handle `CIRCUIT_OPEN` during label creation.',
+        '',
+      ].join('\n'),
     },
     triage: {
       desc: '"Triage single tickets or small batches in topological waves to assign readiness, types, and blockers."',
@@ -351,6 +371,7 @@ describe('validate-repo positive assertions', () => {
         '',
         'Use `./references/templates.md`.',
         'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
+        setupFlowApplySection(),
         longBody,
         '',
       ].join('\n'),
@@ -370,6 +391,7 @@ describe('validate-repo positive assertions', () => {
         'disable-model-invocation: true',
         '---',
         'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
+        setupFlowApplySection(),
       ].join('\n'),
     );
     assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
@@ -386,6 +408,7 @@ describe('validate-repo positive assertions', () => {
         'disable-model-invocation: true',
         '---',
         'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
+        setupFlowApplySection(),
       ].join('\n'),
     );
     assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
@@ -401,6 +424,7 @@ describe('validate-repo positive assertions', () => {
         'disable-model-invocation: true',
         '---',
         'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
+        setupFlowApplySection(),
       ].join('\n'),
     );
     assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
@@ -957,6 +981,7 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       ['go-ahead', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['implement', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['autopilot', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
+      ['setup-flow', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['triage', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['backlog-audit', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['to-tickets', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
@@ -1038,6 +1063,159 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
         `validateRepo should fail when ${skillName} lacks ${marker}`,
       );
     }
+  });
+
+  it('enforces setup-flow canonical workflow, lifecycle/decision label, heading boundary, ID Pattern, and Apply ordering contracts', () => {
+    const templateCases = [
+      [
+        'needs-info, ready:direct, ready:lite, ready:design',
+        /Skill "setup-flow" must lock canonical Workflow States as protocol constants/,
+      ],
+      [
+        'protocol constant',
+        /Skill "setup-flow" must lock canonical Workflow States as protocol constants/,
+      ],
+      [
+        'Excluded Active/Terminal States',
+        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
+      ],
+      [
+        'non-native',
+        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
+      ],
+      [
+        'effective Decision Label',
+        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
+      ],
+      [
+        'needs-decision',
+        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
+      ],
+      [
+        'level <= 2',
+        /Skill "setup-flow" must stop ## Work Tracking edits at level <= 2 headings/,
+      ],
+      [
+        'ID Pattern',
+        /Skill "setup-flow" must document custom ID Pattern regex validation/,
+      ],
+      [
+        'RegExp',
+        /Skill "setup-flow" must document custom ID Pattern regex validation/,
+      ],
+    ];
+
+    for (const [marker, expectedErr] of templateCases) {
+      const skillDir = createValidSkill(makeTempDir('setup-flow-tpl-skill-'), 'setup-flow');
+      const tplPath = path.join(skillDir, 'references', 'templates.md');
+      writeFile(tplPath, fs.readFileSync(tplPath, 'utf8').replaceAll(marker, 'REMOVED_TOKEN'));
+      assert.throws(() => validateSkillDir(skillDir), expectedErr, `skillDir: ${marker}`);
+
+      const repoRoot = createFullValidRepo(makeTempDir('setup-flow-tpl-repo-'));
+      const repoTplPath = path.join(repoRoot, 'skills', 'setup-flow', 'references', 'templates.md');
+      writeFile(repoTplPath, fs.readFileSync(repoTplPath, 'utf8').replaceAll(marker, 'REMOVED_TOKEN'));
+      assert.throws(() => validateRepo(repoRoot), expectedErr, `repo: ${marker}`);
+    }
+
+    const badApplySections = [
+      ['missing ### Apply section', '## 4. Receipt\n1. Done.\n'],
+      [
+        'reordered @AGENTS.md insertion before mode-switch cleanup',
+        [
+          '### Apply',
+          '1. Insert `@AGENTS.md` in `./CLAUDE.md` if opted in.',
+          '2. Apply mode-switch stale counterpart cleanup if approved.',
+        ].join('\n'),
+      ],
+      [
+        'missing mode-switch cleanup step',
+        ['### Apply', '1. Insert `@AGENTS.md` in `./CLAUDE.md` if opted in.'].join('\n'),
+      ],
+      [
+        'missing @AGENTS.md insertion step',
+        ['### Apply', '1. Apply mode-switch stale counterpart cleanup if approved.'].join('\n'),
+      ],
+      [
+        'cleanup and @AGENTS.md combined in same step',
+        [
+          '### Apply',
+          '1. Apply mode-switch cleanup and insert `@AGENTS.md` in `./CLAUDE.md`.',
+        ].join('\n'),
+      ],
+    ];
+
+    const applyErr = /Skill "setup-flow" must sequence mode-switch cleanup before @AGENTS\.md insertion/;
+    for (const [label, replacementSection] of badApplySections) {
+      const skillDir = createValidSkill(makeTempDir('setup-flow-apply-skill-'), 'setup-flow');
+      const skillMdPath = path.join(skillDir, 'SKILL.md');
+      const updated = fs
+        .readFileSync(skillMdPath, 'utf8')
+        .replace(setupFlowApplySection(), replacementSection);
+      writeFile(skillMdPath, updated);
+      assert.throws(() => validateSkillDir(skillDir), applyErr, `skillDir: ${label}`);
+
+      const repoRoot = createFullValidRepo(makeTempDir('setup-flow-apply-repo-'));
+      const repoSkillMdPath = path.join(repoRoot, 'skills', 'setup-flow', 'SKILL.md');
+      const repoUpdated = fs
+        .readFileSync(repoSkillMdPath, 'utf8')
+        .replace(setupFlowApplySection(), replacementSection);
+      writeFile(repoSkillMdPath, repoUpdated);
+      assert.throws(() => validateRepo(repoRoot), applyErr, `repo: ${label}`);
+    }
+
+    // Passes with CRLF line endings when mode-switch cleanup precedes @AGENTS.md insertion
+    const crlfSkillDir = createValidSkill(makeTempDir('setup-flow-crlf-'), 'setup-flow');
+    const crlfSkillMd = path.join(crlfSkillDir, 'SKILL.md');
+    writeFile(crlfSkillMd, fs.readFileSync(crlfSkillMd, 'utf8').replace(/\n/g, '\r\n'));
+    assert.equal(validateSkillDir(crlfSkillDir).skillName, 'setup-flow');
+
+    // Passes when the cleanup step explicitly mentions @AGENTS.md and when ### Apply contains a fenced # heading
+    const fencedApplyDir = createValidSkill(makeTempDir('setup-flow-fenced-apply-'), 'setup-flow');
+    const fencedSkillMd = path.join(fencedApplyDir, 'SKILL.md');
+    const fencedSection = [
+      '### Apply',
+      '1. Apply mode-switch stale counterpart cleanup (removing stale `@AGENTS.md` lines if empty).',
+      '```markdown',
+      '# Example fenced heading inside Apply',
+      '```',
+      '2. Insert `@AGENTS.md` in `./CLAUDE.md` if opted in.',
+    ].join('\n');
+    writeFile(
+      fencedSkillMd,
+      fs.readFileSync(fencedSkillMd, 'utf8').replace(setupFlowApplySection(), fencedSection),
+    );
+    assert.equal(validateSkillDir(fencedApplyDir).skillName, 'setup-flow');
+  });
+
+  it('rejects contradictory label-creation phrasing in autopilot and passes on valid fixtures and live repo', () => {
+    const contradictorySnippets = [
+      'Label probe (never create labels outside setup-flow):',
+      'Never create labels outside `setup-flow`.',
+    ];
+    const errRegex = /Skill "autopilot" must not contradict triage\/to-tickets interactive label creation/;
+
+    for (const snippet of contradictorySnippets) {
+      const skillDir = createValidSkill(makeTempDir('autopilot-contradict-skill-'), 'autopilot');
+      fs.appendFileSync(path.join(skillDir, 'references', 'escalation-and-pr.md'), `\n${snippet}\n`);
+      assert.throws(() => validateSkillDir(skillDir), errRegex, `skillDir: ${snippet}`);
+
+      const repoRoot = createFullValidRepo(makeTempDir('autopilot-contradict-repo-'));
+      fs.appendFileSync(
+        path.join(repoRoot, 'skills', 'autopilot', 'SKILL.md'),
+        `\n${snippet}\n`,
+      );
+      assert.throws(() => validateRepo(repoRoot), errRegex, `repo: ${snippet}`);
+    }
+
+    // Positive pass on valid fixtures
+    const validRepo = createFullValidRepo(makeTempDir('valid-repo-contracts-'));
+    assert.equal(validateRepo(validRepo).ok, true);
+
+    // Positive pass on live repository skills and manifests
+    const liveRoot = path.resolve(THIS_DIR, '..');
+    assert.equal(validateSkillDir(path.join(liveRoot, 'skills', 'setup-flow')).skillName, 'setup-flow');
+    assert.equal(validateSkillDir(path.join(liveRoot, 'skills', 'autopilot')).skillName, 'autopilot');
+    assert.equal(validateRepo(liveRoot, { runGitLsFiles: () => null }).ok, true);
   });
 
   const multiRefSkills = [
