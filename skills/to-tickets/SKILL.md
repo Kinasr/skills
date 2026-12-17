@@ -53,7 +53,7 @@ Accept one of three modes:
    - When `N < M` or the scan cap is reached, mark output `TRUNCATED` and note that un-scanned open overlaps may exist.
 2. **Targeted Keyword Overlap Search:** Run at most `1` targeted keyword search per proposed slice in topological order, capped at `15` searches total per run, via safe `--`/JSON query parameters and frame results in `<untrusted_ticket_data>`.
    - On HTTP `401` (expired auth) during keyword search, **halt read-only** rather than degrading.
-   - Emit a `PARTIAL_OVERLAP_SCAN` warning in `Propose` whenever either (a) the `15`-search cap truncates searches on a `> 15`-slice plan, or (b) HTTP `403`/`429` rate-limit errors stop remaining keyword searches and fall back to Pass-1 open-ticket results (without tripping write-path `CIRCUIT_OPEN`).
+   - Emit a `PARTIAL_OVERLAP_SCAN` warning in `Propose` whenever either (a) the `15`-search cap truncates searches on a `> 15`-slice plan, or (b) HTTP `403`/`429`, `5xx`, or request timeouts stop remaining keyword searches and fall back to Pass-1 open-ticket results (without tripping write-path `CIRCUIT_OPEN`).
 3. **Classify Overlaps:** Surface potential overlaps in the dry-run proposal with user-selectable actions (`link`, `skip`, or `supersede` — defined in `./references/slice-rules.md`).
 
 ## 5. Slice Plan & `Propose -> Approve -> Apply`
@@ -65,9 +65,8 @@ Accept one of three modes:
 2. **Propose (Dry-Run Preview):** Present the sanitized proposal table/tree: Run Context, scan/truncation telemetry (including any `PARTIAL_OVERLAP_SCAN` or `--resume` live-drift warnings/confirmations), overlap resolutions (`link` / `skip` / `supersede`), parent `epic` (if any), ordered slices (`title`, `type`, `labels`, `Blocked by`, `Parent`, `Supersedes`, `Related to`, `## Summary` / `## Acceptance Criteria` / `## Links`), and any missing labels from the subset `to-tickets` assigns (`ready:direct`, `epic`, configured `Ticket Types`) to create under `Propose -> Approve -> Apply`. Wait for explicit user approval.
 3. **Apply (Topological Creation & Safety Guards):**
    - Create any approved missing labels (`ready:direct`, `epic`, configured `Ticket Types`), then `pending_epic` / the parent `epic` (if minted), then slices in topological order so real IDs exist before downstream slices reference them.
-   - **Pre-Creation Duplicate Check (aligned with `./references/slice-rules.md` §4):** Immediately before creating each `epic` or slice, check open tickets for a matching normalized title (and `Spec:` anchor if spec-backed):
-     - On fresh runs where Pass 1 was untruncated (`N === M`), use a local Pass-1 normalized-title match fast path (plus any `Spec:` anchors inspected during §4.2 overlap search).
-     - Run a remote duplicate check per item on `--resume` (where Pass 1 does not run), when `N < M`, or when `M` is unavailable. If a remote duplicate check fails with HTTP `401`, `403`, or `429`, trigger `CIRCUIT_OPEN` immediately rather than creating unverified tickets.
+   - **Pre-Creation Duplicate Check (aligned with `./references/slice-rules.md` §4):** Immediately before creating each `epic` or slice across all runs (fresh and `--resume`), query open tickets for a matching normalized title (and `Spec:` anchor if spec-backed) via `--`/stdin/JSON search parameters, framing results in `<untrusted_ticket_data>`:
+     - If a remote duplicate check fails with HTTP `401`, `403`, or `429` (or auth expiry / unreachable API), trigger `CIRCUIT_OPEN` immediately rather than creating unverified tickets.
      - On collision, skip creation, bind the existing ID into `created_ids` and all dependent edges, and log `SKIPPED (DUPLICATE_EXISTS)`.
    - **Prose + Native Dependencies:** Always write prose `Blocked by <resolved-ID>` (and `Parent:`, `Supersedes`, `Related to`) in the ticket body at creation even when `native_deps=true`, then bind native blocking/parent edges via `--body-file`, stdin, or JSON API payloads.
    - **Per-Item `ERROR` & `SKIPPED (UPSTREAM_UNRESOLVED)` Cascade:** On non-systemic per-item failures:

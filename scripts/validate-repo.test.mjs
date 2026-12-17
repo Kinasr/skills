@@ -163,7 +163,12 @@ function createValidSkill(skillsBaseDir, skillName) {
         '',
         '---',
         '',
+        '## 1. Subagent Availability Probe',
         'Rank candidates by `bug`, configured `Priority Labels`, and `created_at`.',
+        '',
+        '## 2. Batch Cap',
+        'For > 10 untriaged tickets, rank candidates by `bug`, configured `Priority Labels`, and `created_at`.',
+        'For > 10 explicit IDs, prioritize top 10 by `bug`, configured `Priority Labels`, and `created_at`.',
         'For `needs-info`, enforce maintainer allowlists (`OWNER`, `MEMBER`, `COLLABORATOR`; `access_level >= 40`), tagging opted-in `needs-info` replies `(non-maintainer)`.',
         'Snapshot `git status --porcelain` pre-wave and verify post-wave `git status --porcelain` matches baseline.',
         '',
@@ -200,7 +205,7 @@ function createValidSkill(skillsBaseDir, skillName) {
         '- Resume (`--resume`): re-verify live `created_ids` and `origin_ticket` state before `Propose -> Approve -> Apply`.',
         '',
         '## 4. Bounded Backlog Scan & Overlap Search',
-        '- Targeted Keyword Overlap Search: capped at `15` searches; emit `PARTIAL_OVERLAP_SCAN` when truncated or when `403`/`429` errors fall back to Pass-1 results.',
+        '- Targeted Keyword Overlap Search: capped at `15` searches; emit `PARTIAL_OVERLAP_SCAN` when truncated or when `403`/`429`, `5xx`, or timeouts fall back to Pass-1 results.',
         '',
         '## 5. Execution Receipt',
         '- Emit Execution Receipt table (`outcome` uppercase tokens: `APPLIED`, `SKIPPED (DUPLICATE_EXISTS)`, `SKIPPED (UPSTREAM_UNRESOLVED)`, `SKIPPED (CIRCUIT_OPEN)`, `ERROR`).',
@@ -1348,10 +1353,22 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
         /Skill "triage" must enforce needs-info maintainer allowlists/,
       ],
       [
-        'missing Priority Labels ranking in batch-wave.md',
+        'missing Priority Labels ranking in §1 Subagent Availability Probe',
         path.join('references', 'batch-wave.md'),
-        (c) => c.replace('configured `Priority Labels`, ', ''),
-        /Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at/,
+        (c) => c.replace('Rank candidates by `bug`, configured `Priority Labels`, and `created_at`.', 'Rank by date.'),
+        /Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at across §1 and §2/,
+      ],
+      [
+        'missing Priority Labels ranking in §2 untriaged selection',
+        path.join('references', 'batch-wave.md'),
+        (c) => c.replace('For > 10 untriaged tickets, rank candidates by `bug`, configured `Priority Labels`, and `created_at`.', 'Select first 10.'),
+        /Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at across §1 and §2/,
+      ],
+      [
+        'missing Priority Labels ranking in §2 explicit IDs',
+        path.join('references', 'batch-wave.md'),
+        (c) => c.replace('For > 10 explicit IDs, prioritize top 10 by `bug`, configured `Priority Labels`, and `created_at`.', 'Take first 10 explicit IDs.'),
+        /Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at across §1 and §2/,
       ],
       [
         'missing pre/post-wave git status --porcelain check in batch-wave.md',
@@ -1421,13 +1438,13 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
         'missing PARTIAL_OVERLAP_SCAN in SKILL.md',
         'SKILL.md',
         (c) => c.replace('PARTIAL_OVERLAP_SCAN', 'PARTIAL_SCAN'),
-        /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429 Pass-1 fallback/,
+        /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429\/5xx\/timeout Pass-1 fallback/,
       ],
       [
-        'missing 403/429 fallback in SKILL.md',
+        'missing 403/429/5xx/timeout fallback in SKILL.md',
         'SKILL.md',
-        (c) => c.replace('`403`/`429`', '`500`'),
-        /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429 Pass-1 fallback/,
+        (c) => c.replace('`403`/`429`, `5xx`, or timeouts', '`200`'),
+        /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429\/5xx\/timeout Pass-1 fallback/,
       ],
       [
         'missing --resume live verification of created_ids/origin_ticket in SKILL.md',
@@ -1488,6 +1505,53 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
         path.join('references', 'slice-rules.md'),
         (c) => replaceSchemaJson(c, (obj) => (obj.pending_edges[0].child_key = obj.pending_slices[0].key)),
         /pending_edges\[\]\.child_key \("slice-2"\) must not duplicate pending_slices\[\]\.key/,
+      ],
+      [
+        'pending_edges[].child_key missing from created_ids',
+        path.join('references', 'slice-rules.md'),
+        (c) => replaceSchemaJson(c, (obj) => (obj.pending_edges[0].child_key = 'slice-99')),
+        /pending_edges\[\]\.child_key \("slice-99"\) must reference a key in created_ids/,
+      ],
+      [
+        'parent pending_edges entry missing parent_key',
+        path.join('references', 'slice-rules.md'),
+        (c) =>
+          replaceSchemaJson(c, (obj) => {
+            delete obj.pending_edges[0].parent_key;
+          }),
+        /"parent" pending_edges entry must define parent_key and omit blocker_key/,
+      ],
+      [
+        'parent pending_edges entry carrying blocker_key',
+        path.join('references', 'slice-rules.md'),
+        (c) =>
+          replaceSchemaJson(c, (obj) => {
+            obj.pending_edges[0].blocker_key = 'slice-0';
+          }),
+        /"parent" pending_edges entry must define parent_key and omit blocker_key/,
+      ],
+      [
+        'blocked_by pending_edges entry missing blocker_key',
+        path.join('references', 'slice-rules.md'),
+        (c) =>
+          replaceSchemaJson(c, (obj) => {
+            obj.pending_edges[0] = { edge_type: 'blocked_by', child_key: 'slice-1' };
+          }),
+        /"blocked_by" pending_edges entry must define blocker_key and omit parent_key/,
+      ],
+      [
+        'blocked_by pending_edges entry carrying parent_key',
+        path.join('references', 'slice-rules.md'),
+        (c) =>
+          replaceSchemaJson(c, (obj) => {
+            obj.pending_edges[0] = {
+              edge_type: 'blocked_by',
+              child_key: 'slice-1',
+              blocker_key: 'epic-1',
+              parent_key: 'epic-1',
+            };
+          }),
+        /"blocked_by" pending_edges entry must define blocker_key and omit parent_key/,
       ],
     ];
 

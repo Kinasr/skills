@@ -1166,7 +1166,7 @@ function extractMarkdownSection(content, headingRegex) {
   return startIdx === -1 ? '' : lines.slice(startIdx).join('\n');
 }
 
-function validateTriageContracts(combinedText, skillMdContent, batchWaveContent) {
+function validateTriageContracts(skillMdContent, batchWaveContent) {
   const normalizedSkill = skillMdContent.replace(/\r\n/g, '\n');
   const normalizedBatch = batchWaveContent.replace(/\r\n/g, '\n');
 
@@ -1213,9 +1213,20 @@ function validateTriageContracts(combinedText, skillMdContent, batchWaveContent)
     );
   }
 
-  if (!/\bbug\b[\s\S]{0,300}Priority Labels[\s\S]{0,300}created_at/.test(normalizedBatch)) {
+  const rankingRegex = /\bbug\b[\s\S]{0,300}?Priority Labels[\s\S]{0,300}?created_at/g;
+  const subagentLessSection = extractMarkdownSection(
+    normalizedBatch,
+    /^##\s+1\.\s+Subagent Availability Probe\b/i,
+  );
+  const batchCapSection = extractMarkdownSection(
+    normalizedBatch,
+    /^##\s+2\.\s+Batch Cap\b/i,
+  );
+  const section1Matches = subagentLessSection.match(rankingRegex) || [];
+  const section2Matches = batchCapSection.match(rankingRegex) || [];
+  if (section1Matches.length < 1 || section2Matches.length < 2) {
     throw new Error(
-      'Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at in references/batch-wave.md',
+      'Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at across §1 and §2 (untriaged + explicit IDs) in references/batch-wave.md',
     );
   }
 
@@ -1282,7 +1293,7 @@ function validateTriageContracts(combinedText, skillMdContent, batchWaveContent)
   }
 }
 
-function validateToTicketsContracts(combinedText, skillMdContent, sliceRulesContent) {
+function validateToTicketsContracts(skillMdContent, sliceRulesContent) {
   const normalizedSkill = skillMdContent.replace(/\r\n/g, '\n');
   const normalizedSliceRules = sliceRulesContent.replace(/\r\n/g, '\n');
 
@@ -1312,11 +1323,11 @@ function validateToTicketsContracts(combinedText, skillMdContent, sliceRulesCont
   const overlapSearchOk =
     scanSection.includes('PARTIAL_OVERLAP_SCAN') &&
     /(?:capped at `?15`? searches|`?15`?-search cap)/i.test(scanSection) &&
-    /403[^\n]*429/.test(scanSection) &&
+    /403[^\n]*429[^\n]*5xx[^\n]*timeout/i.test(scanSection) &&
     /fall back to Pass[- ]1/i.test(scanSection);
   if (!overlapSearchOk) {
     throw new Error(
-      'Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403/429 Pass-1 fallback in SKILL.md',
+      'Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403/429/5xx/timeout Pass-1 fallback in SKILL.md',
     );
   }
 
@@ -1427,6 +1438,17 @@ function validateToTicketsContracts(combinedText, skillMdContent, sliceRulesCont
     );
   }
 
+  if (
+    !parsedReceipt.created_ids ||
+    typeof parsedReceipt.created_ids !== 'object' ||
+    Array.isArray(parsedReceipt.created_ids)
+  ) {
+    throw new Error(
+      'Skill "to-tickets" Execution Receipt schema must define created_ids as an object in references/slice-rules.md',
+    );
+  }
+
+  const createdKeys = new Set(Object.keys(parsedReceipt.created_ids));
   const pendingSliceKeys = new Set(
     parsedReceipt.pending_slices
       .map((slice) => slice.key)
@@ -1437,6 +1459,32 @@ function validateToTicketsContracts(combinedText, skillMdContent, sliceRulesCont
       throw new Error(
         `Skill "to-tickets" Execution Receipt schema pending_edges[].child_key ("${edge.child_key}") must not duplicate pending_slices[].key in references/slice-rules.md`,
       );
+    }
+    if (!createdKeys.has(edge.child_key)) {
+      throw new Error(
+        `Skill "to-tickets" Execution Receipt schema pending_edges[].child_key ("${edge.child_key}") must reference a key in created_ids in references/slice-rules.md`,
+      );
+    }
+    if (edge.edge_type === 'blocked_by') {
+      if (
+        typeof edge.blocker_key !== 'string' ||
+        edge.blocker_key.trim().length === 0 ||
+        Object.hasOwn(edge, 'parent_key')
+      ) {
+        throw new Error(
+          'Skill "to-tickets" Execution Receipt schema "blocked_by" pending_edges entry must define blocker_key and omit parent_key in references/slice-rules.md',
+        );
+      }
+    } else if (edge.edge_type === 'parent') {
+      if (
+        typeof edge.parent_key !== 'string' ||
+        edge.parent_key.trim().length === 0 ||
+        Object.hasOwn(edge, 'blocker_key')
+      ) {
+        throw new Error(
+          'Skill "to-tickets" Execution Receipt schema "parent" pending_edges entry must define parent_key and omit blocker_key in references/slice-rules.md',
+        );
+      }
     }
   }
 }
@@ -1550,7 +1598,7 @@ export function validateSkillDir(skillDir) {
       batchWavePath,
       'triage/references/batch-wave.md',
     );
-    validateTriageContracts(combinedText, skillMdContent, batchWaveContent);
+    validateTriageContracts(skillMdContent, batchWaveContent);
   }
 
   if (dirName === 'to-tickets') {
@@ -1559,7 +1607,7 @@ export function validateSkillDir(skillDir) {
       sliceRulesPath,
       'to-tickets/references/slice-rules.md',
     );
-    validateToTicketsContracts(combinedText, skillMdContent, sliceRulesContent);
+    validateToTicketsContracts(skillMdContent, sliceRulesContent);
   }
 
   if (dirName === 'autopilot' && /never create labels outside\s+`?setup-flow`?/i.test(combinedText)) {
