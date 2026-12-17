@@ -1077,7 +1077,8 @@ function validateSetupFlowContracts(combinedText, skillMdContent) {
 
   if (
     !combinedText.includes('Excluded Active/Terminal States') ||
-    !combinedText.includes('Decision Label') ||
+    !/non-native/i.test(combinedText) ||
+    !/effective\s+`?Decision Label`?/i.test(combinedText) ||
     !combinedText.includes('needs-decision')
   ) {
     throw new Error(
@@ -1095,6 +1096,8 @@ function validateSetupFlowContracts(combinedText, skillMdContent) {
 
   const applyLines = skillMdContent.replace(/\r\n/g, '\n').split('\n');
   let inApply = false;
+  let fenceChar = null;
+  let fenceLen = 0;
   const applySteps = [];
   for (const line of applyLines) {
     if (!inApply) {
@@ -1103,17 +1106,39 @@ function validateSetupFlowContracts(combinedText, skillMdContent) {
       }
       continue;
     }
-    if (/^#{1,3}\s/.test(line)) {
-      break;
-    }
-    if (/^\d+\.\s+/.test(line)) {
-      applySteps.push(line);
-    } else if (applySteps.length > 0) {
-      applySteps[applySteps.length - 1] += `\n${line}`;
+    if (!fenceChar) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
+      if (openMatch && (openMatch[1][0] !== '`' || !openMatch[2].includes('`'))) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        if (applySteps.length > 0) {
+          applySteps[applySteps.length - 1] += `\n${line}`;
+        }
+        continue;
+      }
+      if (/^#{1,3}\s/.test(line)) {
+        break;
+      }
+      if (/^\d+\.\s+/.test(line)) {
+        applySteps.push(line);
+      } else if (applySteps.length > 0) {
+        applySteps[applySteps.length - 1] += `\n${line}`;
+      }
+    } else {
+      if (applySteps.length > 0) {
+        applySteps[applySteps.length - 1] += `\n${line}`;
+      }
+      const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
     }
   }
   const cleanupIdx = applySteps.findIndex((step) => /mode-switch|stale counterpart/i.test(step));
-  const importIdx = applySteps.findIndex((step) => step.includes('@AGENTS.md'));
+  const importIdx = applySteps.findIndex((step) =>
+    /\binsert(?:ing|ion)?\b[^\n]*@AGENTS\.md/i.test(step),
+  );
   if (cleanupIdx === -1 || importIdx === -1 || cleanupIdx >= importIdx) {
     throw new Error(
       'Skill "setup-flow" must sequence mode-switch cleanup before @AGENTS.md insertion',

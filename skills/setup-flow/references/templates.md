@@ -83,7 +83,7 @@ Always-on passive rules for coding turns. Keep this block strictly at these 4 li
 
 - If the target file does not exist, create it with the 4-line `## Work Tracking` block above.
 - If the target file already exists without `## Work Tracking`, append the 4-line block cleanly (separated by a blank line).
-- If the target file already has a `## Work Tracking` section, replace only from `## Work Tracking` up to (not including) the next CommonMark ATX heading of level <= 2 (`# ` or `## ` with at most 3 leading spaces, outside fenced code blocks) or EOF, leaving all other sections untouched. Setext headings and `---` thematic breaks are **not** section boundaries.
+- If the target file already has a `## Work Tracking` section, replace only from `## Work Tracking` up to (not including) the next CommonMark ATX heading of level <= 2 (`# ` or `## ` with at most 3 leading spaces, outside fenced code blocks) or EOF, leaving all other sections untouched. Setext headings and `---` thematic breaks are **not** section boundaries; in `Propose`, explicitly flag any non-blank lines in the replaced range beyond the known 4-line block before approval.
 - For `gitlab` or `custom` trackers where `Closes #<N>` differs (e.g., Jira/Linear key or custom closing keyword), adapt only the value of `Closing Rule` if requested by the user while keeping the exact 4-line structure.
 
 ---
@@ -113,7 +113,7 @@ When the user switches layout modes and files from the other layout already exis
 
 - **Switching `multi-agent` -> `claude-only`:** Stale counterpart artifacts are `.agents/work-tracking.md` and the `## Work Tracking` section in `./AGENTS.md`. Only treat an `@AGENTS.md` / `@../AGENTS.md` import line in `./CLAUDE.md` or `.claude/CLAUDE.md` as stale if `./AGENTS.md` is deleted or becomes empty after cleanup; otherwise keep the import line.
 - **Switching `claude-only` -> `multi-agent`:** Stale counterpart artifacts are `.claude/work-tracking.md` and the `## Work Tracking` section in `./CLAUDE.md` or `.claude/CLAUDE.md`.
-- **Section & File Removal Rules:** Remove a stale `## Work Tracking` section from `## Work Tracking` up to (not including) the next CommonMark ATX heading of level <= 2 (`# ` or `## ` with at most 3 leading spaces, outside fenced code blocks) or EOF, preserving all other sections (Setext headings and `---` thematic breaks are **not** section boundaries). Delete a stale passive-rules file (`./AGENTS.md`, `./CLAUDE.md`, or `.claude/CLAUDE.md`) **only** if removing `## Work Tracking` leaves it completely empty (whitespace only). Never delete a `./CLAUDE.md` or `.claude/CLAUDE.md` that holds an `@AGENTS.md` / `@../AGENTS.md` import when the target mode is `multi-agent`. In `Apply`, execute mode-switch stale counterpart removals before any opt-in `@AGENTS.md` / `@../AGENTS.md` insertion, and never recreate a file deleted as empty.
+- **Section & File Removal Rules:** Remove a stale `## Work Tracking` section from `## Work Tracking` up to (not including) the next CommonMark ATX heading of level <= 2 (`# ` or `## ` with at most 3 leading spaces, outside fenced code blocks) or EOF, preserving all other sections (Setext headings and `---` thematic breaks are **not** section boundaries; in `Propose`, explicitly flag any non-blank lines in the removed range beyond the known 4-line block before approval). Delete a stale passive-rules file (`./AGENTS.md`, `./CLAUDE.md`, or `.claude/CLAUDE.md`) **only** if removing `## Work Tracking` leaves it completely empty (whitespace only). Never delete a `./CLAUDE.md` or `.claude/CLAUDE.md` that holds an `@AGENTS.md` / `@../AGENTS.md` import when the target mode is `multi-agent`. In `Apply`, execute mode-switch stale counterpart removals before any opt-in `@AGENTS.md` / `@../AGENTS.md` insertion, and never recreate a file deleted as empty.
 
 ---
 
@@ -123,12 +123,12 @@ When the user switches layout modes and files from the other layout already exis
   - Archive to `.agents/archive/<original-relative-path>` (multi-agent mode) or `.claude/archive/<original-relative-path>` (claude-only mode), or
   - Remove the obsolete legacy file, or
   - Leave untouched.
-- **Workflow Labels (`github` / `gitlab` / label-capable `custom`):** Probe existing labels once via a single paginated query (`gh label list -R <owner>/<repo> --limit 100 --json name` or `gh api repos/<owner>/<repo>/labels --paginate`; `glab api projects/<project>/labels --paginate`). Propose creating any missing labels from:
+- **Workflow Labels (`github` / `gitlab` / label-capable `custom`):** Probe existing labels once via a single paginated query (`gh api repos/<owner>/<repo>/labels --paginate` or `glab api projects/<project>/labels --paginate`; `gh label list -R <owner>/<repo> --limit 1000 --json name` as an optional high-limit GitHub alternative). Propose creating any missing labels from:
   1. `Workflow States` (`needs-info`, `ready:direct`, `ready:lite`, `ready:design`),
-  2. non-native `Excluded Active/Terminal States` (skip this category whenever the tracker is not label-capable or `Untriaged Signal` is not `missing workflow label`, e.g., `column:...` or `status:...`; on label-capable trackers, skip native tracker issue states case-insensitively—`open`/`closed` on GitHub, `opened`/`closed` on GitLab—creating `in-progress`, `in-review`, `done`, etc.),
+  2. non-native `Excluded Active/Terminal States` (skip this category whenever `Untriaged Signal` is not `missing workflow label`, e.g., `column:...` or `status:...`; skip native tracker issue states case-insensitively—`open`/`closed` on GitHub, `opened`/`closed` on GitLab—and on label-capable `custom` trackers assume no native states unless confirmed by the user, creating `in-progress`, `in-review`, `done`, etc.),
   3. `Ticket Types` (`bug`, `feature`, `enhancement`, `chore`, `docs`, `epic`),
   4. configured `Priority Labels` (when non-`none`), and
-  5. effective `Decision Label` (`needs-decision` whenever omitted from an existing `Schema: 1` config OR set to a non-`none` value; skipped only when explicitly `none`).
+  5. effective `Decision Label` (the configured `Decision Label` value when set and non-`none`; `needs-decision` when omitted from an existing `Schema: 1` config; skipped only when explicitly `none`).
   Create approved labels using safe `--` / JSON arguments:
   - If Preflight (§1.3) detects missing label-write permission, `Propose` warns, skips label creation (zero label-create API calls), and records `SKIPPED (UNSUPPORTED)`.
   - During `Apply`, treat **only** GitHub `422` (`already_exists` error code) or GitLab `409 Conflict` (label already exists) as idempotent (`SKIPPED (ALREADY_DONE)`); record other `422` validation errors as `ERROR`.

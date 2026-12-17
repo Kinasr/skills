@@ -41,7 +41,7 @@ Evaluate a single ticket or a small batch (`<= 10`) to assign mutually exclusive
    `triage | Config: <.agents/work-tracking.md | .claude/work-tracking.md | inferred (<remote>)> | Branch: <branch-or-fallback>`
 5. **CLI/MCP Auth & Label Probe:**
    - Verify configured CLI/MCP installation, authentication, and target repo/board binding. Disclose unsupported capabilities (such as PR linkage or native dependency APIs on `custom` trackers).
-   - Probe target-repo existence of the workflow labels (`Workflow States`: `needs-info`, `ready:direct`, `ready:lite`, `ready:design`) and configured `Ticket Types` / `Priority Labels`. As an interactive triage skill, `triage` may preview and create approved missing labels from the subset it assigns (`Workflow States`, `Ticket Types`, `Priority Labels`) under `Propose -> Approve -> Apply` (or warn on insufficient permissions) before proposing ticket label mutations, whereas autonomous/execution and audit skills (`implement`, `autopilot`, `go-ahead`, `backlog-audit`) never create labels.
+   - Probe target-repo existence of the workflow labels (`Workflow States`: `needs-info`, `ready:direct`, `ready:lite`, `ready:design`) and configured `Ticket Types` / `Priority Labels`. As an interactive triage skill, `triage` may preview and create approved missing labels from the subset it assigns (`Workflow States`, `Ticket Types`) under `Propose -> Approve -> Apply` (or warn on insufficient permissions) before proposing ticket label mutations, whereas autonomous/execution and audit skills (`implement`, `autopilot`, `go-ahead`, `backlog-audit`) never create labels.
 
 ---
 

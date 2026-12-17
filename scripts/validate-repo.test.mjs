@@ -1080,7 +1080,11 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
         /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
       ],
       [
-        'Decision Label',
+        'non-native',
+        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
+      ],
+      [
+        'effective Decision Label',
         /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
       ],
       [
@@ -1164,6 +1168,23 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     const crlfSkillMd = path.join(crlfSkillDir, 'SKILL.md');
     writeFile(crlfSkillMd, fs.readFileSync(crlfSkillMd, 'utf8').replace(/\n/g, '\r\n'));
     assert.equal(validateSkillDir(crlfSkillDir).skillName, 'setup-flow');
+
+    // Passes when the cleanup step explicitly mentions @AGENTS.md and when ### Apply contains a fenced # heading
+    const fencedApplyDir = createValidSkill(makeTempDir('setup-flow-fenced-apply-'), 'setup-flow');
+    const fencedSkillMd = path.join(fencedApplyDir, 'SKILL.md');
+    const fencedSection = [
+      '### Apply',
+      '1. Apply mode-switch stale counterpart cleanup (removing stale `@AGENTS.md` lines if empty).',
+      '```markdown',
+      '# Example fenced heading inside Apply',
+      '```',
+      '2. Insert `@AGENTS.md` in `./CLAUDE.md` if opted in.',
+    ].join('\n');
+    writeFile(
+      fencedSkillMd,
+      fs.readFileSync(fencedSkillMd, 'utf8').replace(setupFlowApplySection(), fencedSection),
+    );
+    assert.equal(validateSkillDir(fencedApplyDir).skillName, 'setup-flow');
   });
 
   it('rejects contradictory label-creation phrasing in autopilot and passes on valid fixtures and live repo', () => {
