@@ -8,8 +8,9 @@ Reference specification for `backlog-audit` bounded discovery, prose dependency 
 
 ### 1.1 Pass 1: Open Ticket Scan (`<= Max Backlog Scan`, default `150`)
 
+- **Explicit Repository Targeting:** Every CLI/API read call must target the resolved repository explicitly (`gh ... -R <owner>/<repo>`, `gh api repos/<owner>/<repo>/...`, `glab api projects/<project>/...`, or the configured `custom` project/board); never rely on implicit working-directory defaults.
 - **Projected Fields:** Fetch only minimal fields needed for graph and queue analysis:
-  `id`, `title`, `state`, `labels` / `type`, `created_at`, `updated_at`.
+  `id`, `title`, `state`, `labels` / `type`, `created_at`, `updated_at`, and `author_association` / author role (for `Supersedes` screening).
 - **Dependency Extraction by Mode:**
   - When `native_deps=true`: include native `Blocked by` / `Parent` / relation fields from the tracker API, plus a `<= 512`-char body snippet when available.
   - When `native_deps=false`: extract `Blocked by`, `Parent:`, and `Supersedes` lines/edges across the **full body** on the CLI/API/query side *before* truncating body text to a `<= 512`-char preview snippet (for example via `gh api` / `jq` / GraphQL field filtering or MCP projection) so dependency lines near the bottom of an issue body are not silently lost.
@@ -22,15 +23,22 @@ Reference specification for `backlog-audit` bounded discovery, prose dependency 
 
 ### 1.2 Open PR / MR Inspection (`<= Max Backlog Scan`)
 
-- Fetch up to `Max Backlog Scan` open pull requests / merge requests with minimal fields (`id/number`, `title`, `head_branch`, `closingIssuesReferences` or structured linked issue IDs, and `<= 512`-char body lines matching `Closes` / `Fixes` / `Resolves` if closing refs are not natively exposed).
+- Fetch up to `Max Backlog Scan` open pull requests / merge requests from the resolved target repository with minimal fields (`id/number`, `title`, `head_branch`, `closingIssuesReferences` or structured linked issue IDs, and `<= 512`-char body lines matching `Closes` / `Fixes` / `Resolves` if closing refs are not natively exposed).
 - If the configured CLI/MCP cannot list open PRs/MRs or linked issues, emit an explicit notice (`Open PR inspection: unsupported on current tooling`) and continue without guessing WIP links.
+- If open PR/MR inspection fails due to HTTP `401`, `403`, `429`, expired auth, or an unreachable API, stop further read calls, emit `Open PR inspection: failed (LOOKUP_ERROR)`, and do not treat the empty result as zero open PRs.
 
-### 1.3 Pass 1.5: Cross-Status Reference Closure (`<= 30` IDs)
+### 1.3 Pass 1.5: Cross-Status Reference Closure & Closed-Child Epic Verification (`<= 30` IDs/Lookups)
 
 - Collect every unique allowlisted ID referenced in Pass 1 (`Blocked by`, `Parent:`, `Supersedes`) or linked by an open PR/MR that was **not** already returned in Pass 1.
-- Deduplicate and look up up to **`30`** missing IDs across **all** statuses (open and closed/terminal) using safe CLI/MCP batch or individual queries with `--` / JSON arguments.
-- Prioritize open-PR-linked IDs and `Blocked by` targets first if more than `30` missing references exist.
-- Mark every reference ID beyond the `30`-ID cap as `UNVERIFIED (REF_CAP_REACHED)`.
+- Look up missing IDs across **all** statuses (open and closed/terminal) using safe CLI/MCP batch or individual queries against the target repository (`--` / JSON arguments), fetching `state`, `author_association` / author role, and close reason (`state_reason` on GitHub; closed-vs-merged status on GitLab or `custom`) so `Supersedes` targets `<Y>` can be screened.
+- **Closed-Child `Parent:` Lookup (`native_deps=false` Epics):** For every open `epic` in Pass 1 that has `0` known open children when `native_deps=false`, run a bounded closed-child lookup searching closed/terminal tickets in the target repository for `Parent: <epic-ID>` (passing query parameters safely via `--`, URL-encoded query args, or JSON payloads, and inspecting up to `30` returned closed candidates to verify each body contains a valid `Parent:? <epic-ID>` directive outside fenced code blocks per §2.2).
+- Share the bounded **`30`**-lookup budget across Pass 1.5 reference lookups and `native_deps=false` closed-child epic queries, prioritized in this order:
+  1. Open-PR-linked IDs
+  2. `Blocked by` targets
+  3. `Parent:` and `Supersedes` targets
+  4. Closed-child `Parent: <epic-ID>` lookups for `native_deps=false` open `epic` items with `0` known open children
+- Mark every missing reference ID or unqueried open `epic` beyond the `30`-lookup cap as `UNVERIFIED (REF_CAP_REACHED)` (and never propose closure for it).
+- Mark any lookup that fails with HTTP `401`, `403`, `429`, expired auth, or unreachable API—plus all remaining unqueried IDs/epics after halting reads—as `UNVERIFIED (LOOKUP_ERROR)`.
 
 ### 1.4 Pass 2: Ambiguous Candidate Excerpts (`<= 30` IDs)
 
@@ -46,13 +54,17 @@ Always report exact scan coverage at the top of the report:
 
 - Total open count `M` known: `Scanned N of M open tickets`
 - Total open count unavailable from tracker: `Scanned N+ open tickets; total unavailable`
-- When `N < M`, or pagination hit `Max Backlog Scan` with more pages remaining: append **`TRUNCATED / PARTIAL GRAPH`**.
+- When `N < M`, pagination hit `Max Backlog Scan` with more pages remaining, or Pass 1 stopped mid-pagination on a read error: append **`TRUNCATED / PARTIAL GRAPH`**.
 
-Mandatory truncation safeguards:
+Mandatory truncation & read-error safeguards:
 
-1. **Dangling-ID Suppression:** Never report an unverified reference as a confirmed dangling ID when the graph is `TRUNCATED / PARTIAL GRAPH` or when the ID is tagged `UNVERIFIED (REF_CAP_REACHED)`. Report a dangling ID only after a direct Pass 1.5 lookup confirms the ID does not exist.
-2. **Closeable-Epic Verification:** When an open `epic` has `>= 1` known closed child and zero known open children under a `TRUNCATED / PARTIAL GRAPH`, run a targeted child lookup for that epic (within remaining Pass 1.5 / targeted query budget). Only mark it closeable if all children are confirmed closed; otherwise mark it `UNVERIFIED (TRUNCATED_GRAPH)` and do not propose closure.
-3. **Filter Prompt:** Whenever `TRUNCATED / PARTIAL GRAPH` is active, prompt the user with scoping filters (`label`, `milestone`, or `assignee`) to run a narrower, untruncated audit.
+1. **Read-Phase Auth & Rate-Limit Safeguards (`401` / `403` / `429`):**
+   - If any read-phase CLI/API call fails with HTTP `401`, `403`, `429`, expired auth, or an unreachable API, stop further read lookups immediately rather than continuing with degraded/empty responses.
+   - If Pass 1 fails before completing page 1, halt with the error and emit no graph report. If Pass 1 fails mid-pagination, mark **`TRUNCATED / PARTIAL GRAPH`** and disclose the partial scan.
+   - Tag failed and remaining unqueried Pass 1.5, closed-child epic, and Pass 2 targets as **`UNVERIFIED (LOOKUP_ERROR)`**; exclude them from `Verified Dangling IDs` and `Closeable Epics`; and treat any `UNVERIFIED (LOOKUP_ERROR)` `Blocked by` edge as blocking (excluded from Actionable Frontier).
+2. **Dangling-ID Suppression:** Never report an unverified reference as a confirmed dangling ID when the graph is `TRUNCATED / PARTIAL GRAPH` or when the ID is tagged `UNVERIFIED (REF_CAP_REACHED)` or `UNVERIFIED (LOOKUP_ERROR)`. Report a dangling ID only after a direct Pass 1.5 lookup returns an explicit HTTP `404` / tracker-confirmed not-found response (never an empty or errored response).
+3. **Closeable-Epic Verification:** When `native_deps=false`, run the bounded closed-child `Parent: <epic-ID>` lookup (§1.3) for open `epic` items with `0` known open children; and when an open `epic` has `>= 1` known closed child and zero known open children under a `TRUNCATED / PARTIAL GRAPH`, run a targeted open-child lookup for that epic (within remaining Pass 1.5 / targeted query budget). Only mark an `epic` closeable if `>= 1` child is confirmed closed and all children are confirmed closed; otherwise mark overflow `UNVERIFIED (REF_CAP_REACHED)`, lookup failures `UNVERIFIED (LOOKUP_ERROR)`, or truncated open-child uncertainty `UNVERIFIED (TRUNCATED_GRAPH)`, and do not propose closure.
+4. **Filter Prompt:** Whenever `TRUNCATED / PARTIAL GRAPH` is active, prompt the user with scoping filters (`label`, `milestone`, or `assignee`) to run a narrower, untruncated audit.
 
 ---
 
@@ -77,10 +89,12 @@ Validate every ID extracted from prose or branch/title text before display or lo
 
 ### 2.3 `CONFIRMED` vs. `SUSPECTED` Signal Separation
 
+**Author Allowlist (for `Supersedes` Screening):** Maintainers are GitHub `author_association` values `OWNER`, `MEMBER`, or `COLLABORATOR`; GitLab project access level `>= 40`; or `custom` tracker accounts with verified maintainer/admin role metadata. All other roles (`CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `MANNEQUIN`, `NONE`, `null`, or absent/unqueryable role metadata) count as non-maintainer.
+
 | Signal Class | Qualifying Sources | Allowed Actions |
 | :--- | :--- | :--- |
-| **`CONFIRMED`** | Native tracker blocking/parent edges, `closingIssuesReferences` / structured PR-to-issue links (`Closes #N` in PR body), Pass 1.5-verified issue states, explicit `Blocked by` / `Parent:` / `Supersedes` prose directives matching allowlisted IDs | Drives queue placement, anomaly classification, and `Propose -> Approve -> Apply` fixes |
-| **`SUSPECTED`** | PR head branch name key match, PR title keyword/ID match, prose `Related to <ID>`, or ambiguous prose mentions outside structured directives | Summarized as a count in the compact report and listed in the `Suspected Signals` subsection of the Detailed View (§4.3) for human review only; **never** drives automated closure or label swaps |
+| **`CONFIRMED`** | Native tracker blocking/parent edges, `closingIssuesReferences` / structured PR-to-issue links (`Closes #N` in PR body), Pass 1.5-verified issue states, explicit `Blocked by` / `Parent:` prose directives matching allowlisted IDs, and **maintainer-authored** `Supersedes <X>` prose directives from `<Y>` whose state is open or closed as `completed`/merged | Drives queue placement, anomaly classification, and `Propose -> Approve -> Apply` fixes |
+| **`SUSPECTED`** | PR head branch name key match, PR title keyword/ID match, prose `Related to <ID>`, ambiguous prose mentions outside structured directives, **non-maintainer** (or unknown-author) `Supersedes` prose directives (flagged `[non-maintainer]`), and `Supersedes` directives whose `<Y>` closed with a non-completion reason (e.g., `not_planned` / `wontfix`, flagged with `<Y>`'s close reason) | Summarized as a count in the compact report and listed in the `Suspected Signals` subsection of the Detailed View (§4.3) for human review only; **never** drives automated closure, queue eviction, or label swaps |
 
 ---
 
@@ -93,19 +107,20 @@ Validate every ID extracted from prose or branch/title text before display or lo
    - Open ticket with a `CONFIRMED` `Blocked by <ID>` edge whose target `<ID>` is verified in a terminal/closed state (`done` / `closed`).
    - Action: Propose removing the closed blocker reference (native unlink and/or exact body diff).
 3. **Verified Dangling IDs:**
-   - Syntactically valid `Blocked by`, `Parent:`, or `Supersedes` reference ID that was explicitly queried in Pass 1.5 and confirmed not to exist (404 / empty result).
-   - Unqueried IDs due to `REF_CAP_REACHED` or `TRUNCATED_GRAPH` are excluded from this class and counted in the compact report's Unverified line (§4.2), with the full list in the Detailed View's Unverified Warnings (§4.3).
+   - Syntactically valid `Blocked by`, `Parent:`, or `Supersedes` reference ID that was explicitly queried in Pass 1.5 and confirmed not to exist via an explicit HTTP `404` / tracker-confirmed not-found response (never an empty or errored response from a `401`/`403`/`429` or unreachable-API lookup).
+   - Unqueried or failed IDs due to `REF_CAP_REACHED`, `TRUNCATED_GRAPH`, or `LOOKUP_ERROR` are excluded from this class and counted in the compact report's Unverified line (§4.2), with the full list in the Detailed View's Unverified Warnings (§4.3).
 4. **Native-vs-Prose Drift:**
    - Applicable when `native_deps=true`: the set of native `Blocked by` or `Parent` edges differs from the prose `Blocked by:` / `Parent:` edges extracted from the ticket body.
    - Action: Propose `link sync` after asking the user to select the winning source of truth (`native -> prose` or `prose -> native`).
 5. **Closeable Epics:**
-   - Open ticket typed as `epic` (`Ticket Types`) that has `>= 1` child (`Parent: <epic-ID>` or native sub-issue link) and **all** children are verified closed/terminal.
-   - Epics with `0` known children are not flagged closeable. Under `TRUNCATED / PARTIAL GRAPH`, verify child list first or tag `UNVERIFIED (TRUNCATED_GRAPH)`.
+   - Open ticket typed as `epic` (`Ticket Types`) that has `>= 1` verified child (`Parent: <epic-ID>` — including closed children discovered via the §1.3 bounded lookup when `native_deps=false` — or native sub-issue link) and **all** children are verified closed/terminal.
+   - Epics with `0` verified children are not flagged closeable. Suppress closure proposals whenever child completeness is tagged `UNVERIFIED (REF_CAP_REACHED)`, `UNVERIFIED (LOOKUP_ERROR)`, or `UNVERIFIED (TRUNCATED_GRAPH)`.
 6. **Open Superseded Tickets:**
-   - Open ticket `<X>` targeted by a `CONFIRMED` `Supersedes <X>` directive from another ticket `<Y>` (open or closed/merged).
-   - Action: Propose closing `<X>` with a rationale comment citing `<Y>`.
+   - Open ticket `<X>` targeted by a `CONFIRMED` `Supersedes <X>` directive (§2.3) authored by a maintainer on another ticket `<Y>` whose state is open or closed with a completion/merged reason (`completed` / merged).
+   - Non-maintainer `Supersedes` directives and directives from tickets closed with non-completion reasons (`not_planned`, `wontfix`, etc.) are downgraded to `SUSPECTED` with an explicit warning rather than proposed for closure.
+   - Action: Propose closing `<X>` with a rationale comment citing `<Y>`, its state, close reason (if closed), and maintainer authorship.
 7. **`STATE_CONFLICT`:**
-   - Open ticket carrying `>= 2` mutually exclusive Triage Readiness labels (`needs-info`, `ready:direct`, `ready:lite`, `ready:design`) simultaneously.
+   - Open ticket carrying `>= 2` simultaneous canonical `Workflow States` protocol constants (`needs-info`, `ready:direct`, `ready:lite`, `ready:design` — fixed `Schema: 1` constants locked by `setup-flow`). If a legacy config lists non-canonical values under `Workflow States`, emit a warning advising `run setup-flow (/kinasr-skills:setup-flow or /setup-flow)` to normalize the config while evaluating conflicts against the canonical four labels.
    - Action: Propose normalizing to the single appropriate readiness label (or prompt the user to pick the winning readiness state).
 8. **Stale Items:**
    - Open ticket whose `updated_at` timestamp is older than `Stale Days` (`30` default) from the current UTC date.
@@ -123,20 +138,31 @@ Queue classification always runs in full across the scanned graph; only renderin
 
 | Queue | Inclusion Predicate | Ordering & Badges |
 | :--- | :--- | :--- |
-| **Actionable Frontier** | Open ticket with `ready:direct`, **not** in `Excluded Active/Terminal States`, **not** `epic`, zero open or unverified `Blocked by` edges, and zero `CONFIRMED` open linked PRs | `bug` type first, then configured `Priority Labels` order (when not `none`), then oldest `updated_at` ascending |
+| **Actionable Frontier** | Open ticket with single canonical `ready:direct` label, **not** `STATE_CONFLICT`, **not** in `Excluded Active/Terminal States`, **not** `epic`, **not** a `CONFIRMED` open superseded ticket, zero open or `UNVERIFIED` (`REF_CAP_REACHED` / `LOOKUP_ERROR`) `Blocked by` edges, and zero `CONFIRMED` open linked PRs | `bug` type first, then configured `Priority Labels` order (when not `none`), then oldest `updated_at` ascending |
 | **Active WIP (Open PR / In-Progress)** | Open ticket with a `CONFIRMED` open linked PR/MR **or** in an active excluded state (`in-progress`, `in-review`) | List `CONFIRMED` WIP items with PR/state details and `[STALE]` flag if past `Stale Days`; list `SUSPECTED` PR matches separately |
-| **Blocked Queue** | Open ticket with `>= 1` open or `UNVERIFIED` `Blocked by` edge | List blocking IDs + status; attach **`WIP`** badge if the item also has an open linked PR or active `in-progress`/`in-review` state |
-| **Secondary Queues** | `needs-info`, `ready:lite`, `ready:design`, untriaged items, open `epic` containers, open superseded tickets | Group compactly by queue; highlight `STATE_CONFLICT` and anomalies |
+| **Blocked Queue** | Open ticket with `>= 1` open or `UNVERIFIED` (`REF_CAP_REACHED` / `LOOKUP_ERROR`) `Blocked by` edge | List blocking IDs + status; attach **`WIP`** badge if the item also has an open linked PR or active `in-progress`/`in-review` state |
+| **Secondary Queues** | `STATE_CONFLICT`, `needs-info`, `ready:lite`, `ready:design`, untriaged items (evaluated by configured `Untriaged Signal`, default `missing workflow label`, or configured board column/status rule when non-default; disclose if tooling cannot query that signal), open `epic` containers, and `CONFIRMED` open superseded tickets | Group compactly by queue; highlight `STATE_CONFLICT` and anomalies |
+
+**Deterministic Queue Partition Precedence (for §4.2 Counts):** Every scanned open ticket maps to **exactly one** primary count bucket in §4.2 (first match wins, so queue counts sum strictly to `N`):
+1. **Open Superseded** (`CONFIRMED` open superseded ticket)
+2. **Epics** (open `epic` container)
+3. **Blocked** (`>= 1` open or `UNVERIFIED` `Blocked by` edge; retains its **`WIP`** badge in §4.3 when also paired with active WIP)
+4. **Active WIP** (`CONFIRMED` open linked PR/MR or in `Excluded Active/Terminal States`)
+5. **State Conflict** (`>= 2` canonical `Workflow States` labels simultaneously)
+6. **Actionable Frontier** (single canonical `ready:direct` label passing all exclusions above)
+7. **`needs-info`** (single `needs-info` label)
+8. **Planning (`ready:lite` / `ready:design`)** (single `ready:lite` or `ready:design` label)
+9. **Untriaged** (matches configured `Untriaged Signal`, defaulting to missing all canonical `Workflow States` labels; also catches any remaining open ticket without a canonical `Workflow States` label)
 
 ### 4.2 Default Compact Report
 
 Emit the following three sections in fixed order immediately after the Run Context Header:
 
 1. **Backlog Summary** (aim for `<= 8` lines):
-   - **Coverage line:** `Scanned N of M open tickets` (or `Scanned N+ open tickets; total unavailable`) `· Checked K open PRs/MRs`. Append `TRUNCATED / PARTIAL GRAPH` and the §1.5 scoping filter prompt only when truncated. When open PR inspection is unsupported, replace `· Checked K open PRs/MRs` with `· Open PR inspection: unsupported on current tooling`.
-   - **Queue counts line:** `Frontier X · Active WIP X · Blocked X · needs-info X · Planning X (lite a / design b) · Untriaged X`; append `· Epics X` and `· Open Superseded X` only when their count is `> 0`.
+   - **Coverage line:** `Scanned N of M open tickets` (or `Scanned N+ open tickets; total unavailable`) `· Checked K open PRs/MRs`. Append `TRUNCATED / PARTIAL GRAPH` and the §1.5 scoping filter prompt only when truncated. When open PR inspection is unsupported or failed, replace `· Checked K open PRs/MRs` with `· Open PR inspection: unsupported on current tooling` or `· Open PR inspection: failed (LOOKUP_ERROR)`.
+   - **Queue counts line:** `Frontier X · Active WIP X · Blocked X · needs-info X · Planning X (lite a / design b) · Untriaged X` (partitioned by §4.1 precedence so counts are mutually exclusive and sum to `N`); append `· State Conflict X`, `· Epics X`, and `· Open Superseded X` only when their count is `> 0`.
    - **Frontier highlight:** `Top Frontier:` followed by up to 3 `#ID title` items in Actionable Frontier order, or `Frontier: empty`. All other queues show counts only.
-   - **Unverified line (only when count `> 0`):** counts of `UNVERIFIED (REF_CAP_REACHED)` and `UNVERIFIED (TRUNCATED_GRAPH)`.
+   - **Unverified line (only when count `> 0`):** counts of `UNVERIFIED (REF_CAP_REACHED)`, `UNVERIFIED (TRUNCATED_GRAPH)`, and `UNVERIFIED (LOOKUP_ERROR)`.
 
 2. **Issues Found & Proposed Fixes:**
    - Omit zero-count anomaly classes. If there are zero `CONFIRMED` anomalies, print `No anomalies detected.` (followed by the `SUSPECTED` line only when `K > 0`).
@@ -161,7 +187,7 @@ Trigger the Detailed View when invocation arguments contain `detailed`, `verbose
 - **Rendering Only:** A follow-up request re-renders the already-computed §4.1 analysis without re-fetching; a direct `detailed`/`verbose`/`full` invocation runs the normal §1–§3 discovery once. Neither path triggers writes, and fixes still route through §5.
 - **Placement:** On a direct invocation, emit the Detailed View contents in place of §4.2 section 1, then still emit §4.2 sections 2 (numbered fix groups and selection prompt) and 3 (Recommended Next Steps).
 - **Contents:**
-  - Full **Quantitative Health Summary** including zero-count rows: counts by queue and by anomaly class (`CONFIRMED`, `SUSPECTED`, `UNVERIFIED (REF_CAP_REACHED)`, `UNVERIFIED (TRUNCATED_GRAPH)`).
+  - Full **Quantitative Health Summary** including zero-count rows: counts by queue and by anomaly class (`CONFIRMED`, `SUSPECTED`, `UNVERIFIED (REF_CAP_REACHED)`, `UNVERIFIED (TRUNCATED_GRAPH)`, `UNVERIFIED (LOOKUP_ERROR)`).
   - Per-queue item tables: Actionable Frontier; Active WIP (`CONFIRMED` WIP items, with `SUSPECTED` PR matches listed separately); Blocked Queue (with blocking IDs/status and `WIP` badge); Secondary Queues (grouped).
   - Per-item anomaly breakdown.
   - `Suspected Signals` subsection.
@@ -173,19 +199,19 @@ Trigger the Detailed View when invocation arguments contain `detailed`, `verbose
 
 ### 5.1 Concrete Fix Proposal Templates
 
-Proposals are first presented as the numbered anomaly groups in §4.2 section 2. Selecting `none` ends the run with no writes. When the user selects groups by number or `all`: (1) first ask any required choices for the selected groups (the winner for `link sync`, the readiness label to keep for `STATE_CONFLICT`, the edge to drop for `cycle`); (2) then show exact mutation previews for the selected groups (label swaps, native link changes, body diffs, comment text); (3) wait for one final confirmation before running `Apply`. `SUSPECTED` signals are never numbered as fixes.
+Proposals are first presented as the numbered anomaly groups in §4.2 section 2. Selecting `none` ends the run with no writes. When the user selects groups by number or `all`: (1) first ask any required choices for the selected groups (the winner for `link sync`, the readiness label to keep for `STATE_CONFLICT`, the edge to drop for `cycle`); (2) **before generating any body diff preview for selected body-editing fix groups** (`link sync` writing prose, `closed blockers`, `cycle`, `dangling ID`), fetch each target item's **full untruncated current body** from the target repository (wrapped in `<untrusted_ticket_data>...</untrusted_ticket_data>`)—never use Pass 1's `512`-char or Pass 2's `2 KB` truncated discovery buffer—and record that full untruncated body as **both** the exact diff-preview base here and the §5.2 pre-apply `STATE_DRIFT` baseline (if a fetch fails with `401`/`403`/`429`, expired auth, or unreachable API, stop further fetches, tag affected items `UNVERIFIED (LOOKUP_ERROR)`, and do not preview diffs from truncated buffers); (3) then show exact sanitized mutation previews for the selected groups (label swaps, native link changes, full-body diffs, comment text); (4) wait for one final confirmation before running `Apply`. `SUSPECTED` signals are never numbered as fixes.
 
 - **`STATE_CONFLICT`:** Normalize labels -> keep user-confirmed readiness label, remove conflicting readiness label(s).
-- **`link sync` (Drift):** Prompt user to select winner (`native -> prose` or `prose -> native`); preview exact native link add/remove or exact body line diff.
-- **`closed blockers`:** Remove closed `<blocker-ID>` from native blocking links and/or prose `Blocked by` line via exact previewed diff.
-- **`cycle`:** Ask the user which `Blocked by` edge to drop to break each cycle; preview the exact native unlink and/or prose `Blocked by` line diff. Never choose the edge automatically.
-- **`dangling ID`:** Remove the verified-nonexistent `<ID>` from the native link and/or prose `Blocked by` / `Parent:` / `Supersedes` line via exact previewed diff (verified dangling IDs only; never `UNVERIFIED`).
+- **`link sync` (Drift):** Prompt user to select winner (`native -> prose` or `prose -> native`); preview exact native link add/remove or exact full-body line diff.
+- **`closed blockers`:** Remove closed `<blocker-ID>` from native blocking links and/or prose `Blocked by` line via exact previewed full-body diff.
+- **`cycle`:** Ask the user which `Blocked by` edge to drop to break each cycle; preview the exact native unlink and/or prose `Blocked by` line full-body diff. Never choose the edge automatically.
+- **`dangling ID`:** Remove the verified-nonexistent `<ID>` from the native link and/or prose `Blocked by` / `Parent:` / `Supersedes` line via exact previewed full-body diff (verified dangling IDs only; never `UNVERIFIED`).
 - **`stale`:** Propose a non-destructive ping/re-triage comment (recommending `triage` for code-level re-evaluation); close only if the user explicitly asks to close.
-- **`open superseded` / Closeable `epic`:** Propose `comment -> close` with explicit rationale citing the superseding ticket `<Y>` or verified closed children.
+- **`open superseded` / Closeable `epic`:** Propose `comment -> close` with explicit rationale citing the superseding ticket `<Y>` (for `CONFIRMED` maintainer-authored directives only, displaying `<Y>`'s state, close reason if closed, and maintainer role) or verified closed children.
 
 ### 5.2 Fail-Safe Apply Protocol
 
-1. **Pre-Apply State Re-Verification:** Immediately before writing each approved item, re-fetch its current state, labels, and body/links. If any mutated target changed since the approval preview, record **`SKIPPED (STATE_DRIFT)`** and skip it for re-proposal.
+1. **Pre-Apply State Re-Verification:** Immediately before writing each approved item, re-fetch its current state, labels, and full untruncated body/links from the target repository, comparing against the full untruncated baseline captured during §5.1 preview (never against truncated discovery buffers). If any mutated target changed since the approval preview, record **`SKIPPED (STATE_DRIFT)`** and skip it for re-proposal.
 2. **Mutation Ordering:**
    - **Label swaps:** Use a single atomic add+remove call if supported; otherwise execute `add-new -> remove-old` so an item never loses all readiness labels mid-flight.
    - **Closures:** Execute `comment -> close` strictly in order so the rationale comment and provenance footer land before closure.
