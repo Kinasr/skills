@@ -7,7 +7,7 @@
     {
       "name": "kinasr-skills",
       "source": "./",
-      "description": "Work-orchestration and session-hygiene skills around AI coding agents and planners."
+      "description": "Guardrail and review companion skills for AI coding agents, designed to run alongside mattpocock/skills."
     }
   ]
 }
