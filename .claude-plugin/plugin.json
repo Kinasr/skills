@@ -1,20 +1,19 @@
 {
   "name": "kinasr-skills",
   "displayName": "Kinasr Skills",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "license": "MIT",
   "author": {
     "name": "kinasr"
   },
-  "description": "Work-orchestration and session-hygiene skills around AI coding agents and planners.",
+  "description": "Guardrail and review companion skills for AI coding agents, designed to run alongside mattpocock/skills.",
   "homepage": "https://github.com/Kinasr/skills",
   "repository": "https://github.com/Kinasr/skills",
   "keywords": [
-    "work-tracking",
-    "triage",
-    "backlog",
-    "orchestration",
-    "agent-skills"
+    "agent-skills",
+    "guardrails",
+    "code-review",
+    "mattpocock-skills"
   ],
   "documentationUrl": "https://github.com/Kinasr/skills#readme",
   "supportUrl": "https://github.com/Kinasr/skills/issues"

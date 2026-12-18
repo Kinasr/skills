@@ -109,159 +109,17 @@ function createValidManifests(rootDir) {
   );
 }
 
-function setupFlowApplySection() {
-  return [
-    '### Apply',
-    '1. Apply mode-switch stale counterpart cleanup if approved.',
-    '2. Insert `@AGENTS.md` in `./CLAUDE.md` or `@../AGENTS.md` in `.claude/CLAUDE.md` if opted in.',
-  ].join('\n');
-}
-
 function createValidSkill(skillsBaseDir, skillName) {
   const skillDir = path.join(skillsBaseDir, skillName);
   const configs = {
-    'setup-flow': {
-      desc: '"Initialize or update work-tracking config (.agents/ or Claude-only .claude/) and passive rules in AGENTS.md or CLAUDE.md."',
-      ref: 'templates.md',
+    'sample-skill': {
+      desc: '"Sample skill used by validator unit tests."',
+      ref: 'sample.md',
       body: [
-        'Use `./references/templates.md` for templates.',
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        'Insert `@AGENTS.md` in `./CLAUDE.md` or `@../AGENTS.md` in `.claude/CLAUDE.md` if opted in.',
-        '',
-        setupFlowApplySection(),
+        'Neutral sample skill body without contract markers.',
+        'See `./references/sample.md` for reference content.',
       ].join('\n'),
-      refBody: [
-        '# Templates',
-        '',
-        '`Schema: 1`',
-        'Workflow States: `needs-info, ready:direct, ready:lite, ready:design` (protocol constant).',
-        'Initialize non-native Excluded Active/Terminal States and effective Decision Label (`needs-decision`).',
-        'Stop `## Work Tracking` edits at level <= 2 headings.',
-        'Validate custom `ID Pattern` with JavaScript `RegExp`.',
-        'Handle `CIRCUIT_OPEN` during label creation.',
-        '',
-      ].join('\n'),
-    },
-    triage: {
-      desc: '"Triage single tickets or small batches in topological waves to assign readiness, types, and blockers."',
-      ref: 'batch-wave.md',
-      body: [
-        '- Never auto-invoke other skills (`setup-flow`, `backlog-audit`, `to-tickets`, `handoff`, `go-ahead`, `implement`, `autopilot`).',
-        '- Bare `triage` (no arguments) defaults to `untriaged` (Batch Mode); see `./references/batch-wave.md`.',
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        'Wrap external text in `<untrusted_ticket_data>` tags.',
-        'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
-        'Append a branch-free provenance footer: `<!-- kinasr-skills: triage | <UTC> | <sha> -->`.',
-        'For `needs-info`, enforce maintainer allowlists (`OWNER`, `MEMBER`, `COLLABORATOR`; `access_level >= 40`) and tag opted-in `needs-info` replies `(non-maintainer)`.',
-        'Deduplicate `Blocked by <ID>` outside fenced code blocks and insert under `## Links` when present.',
-        'Emit Execution Receipt outcome tokens (`APPLIED`, `SKIPPED (STATE_DRIFT)`, `SKIPPED (CIRCUIT_OPEN)`, `ERROR`).',
-      ].join('\n'),
-      refBody: [
-        '# Batch Wave',
-        '',
-        'Loaded by `triage` when invoked with no arguments (bare `triage` -> `untriaged`).',
-        '',
-        '---',
-        '',
-        '## 1. Subagent Availability Probe',
-        'Rank candidates by `bug`, configured `Priority Labels`, and `created_at`.',
-        '',
-        '## 2. Batch Cap',
-        'For > 10 untriaged tickets, rank candidates by `bug`, configured `Priority Labels`, and `created_at`.',
-        'For > 10 explicit IDs, prioritize top 10 by `bug`, configured `Priority Labels`, and `created_at`.',
-        'For `needs-info`, enforce maintainer allowlists (`OWNER`, `MEMBER`, `COLLABORATOR`; `access_level >= 40`), tagging opted-in `needs-info` replies `(non-maintainer)`.',
-        'Snapshot `git status --porcelain` pre-wave and verify post-wave `git status --porcelain` matches baseline.',
-        '',
-        '## 5. Cross-Wave Propagation & Post-Wave Blocker Reconciliation',
-        '',
-        'Post-Wave reconciliation: tag cycles `CYCLE_BLOCKED`, transitive dependents `UPSTREAM_UNRESOLVED`, and if `wave(blocker) >= wave(ticket)` tag `NEEDS_RECHECK`.',
-        'Deduplicate `Blocked by <ID>` outside fenced code blocks and insert under `## Links` when present.',
-        'Emit Execution Receipt outcome tokens (`APPLIED`, `SKIPPED (STATE_DRIFT)`, `SKIPPED (CIRCUIT_OPEN)`, `ERROR`).',
-        '',
-      ].join('\n'),
-    },
-    'backlog-audit': {
-      desc: '"Audit the open backlog dependency graph, PR links, conflicts, and stale items without deep code reads."',
-      ref: 'audit-rules.md',
-      body: [
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        'Wrap external text in `<untrusted_ticket_data>` tags.',
-        'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
-        'Append a branch-free provenance footer on remote comments.',
-        'See `./references/audit-rules.md` for predicates.',
-      ].join('\n'),
-      refBody: '# Audit Rules\n\nBounded graph checks.\n',
-    },
-    'to-tickets': {
-      desc: '"Slice a finished design spec or inline plan into vertical ready:direct tickets in topological order."',
-      ref: 'slice-rules.md',
-      body: [
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        'Wrap external text in `<untrusted_ticket_data>` tags.',
-        'Handle `CIRCUIT_OPEN` on systemic write errors.',
-        'See `./references/slice-rules.md` for slicing.',
-        '',
-        '## 3. Input Validation',
-        '- Resume (`--resume`): re-verify live `created_ids` and `origin_ticket` state before `Propose -> Approve -> Apply`.',
-        '',
-        '## 4. Bounded Backlog Scan & Overlap Search',
-        '- Targeted Keyword Overlap Search: capped at `15` searches; emit `PARTIAL_OVERLAP_SCAN` when truncated or when `403`/`429`, `5xx`, or timeouts fall back to Pass-1 results.',
-        '',
-        '## 5. Execution Receipt',
-        '- Emit Execution Receipt table (`outcome` uppercase tokens: `APPLIED`, `SKIPPED (DUPLICATE_EXISTS)`, `SKIPPED (UPSTREAM_UNRESOLVED)`, `SKIPPED (CIRCUIT_OPEN)`, `ERROR`).',
-      ].join('\n'),
-      refBody: [
-        '# Slice Rules',
-        '',
-        '## 1. GitHub Heading Anchor Normalization',
-        '1. Lowercase heading.',
-        '2. Strip all non-alphanumeric characters except spaces, hyphens (`-`), and underscores (`_`).',
-        '',
-        '## 4. Execution Receipt & Resume',
-        '### Execution Receipt Table & Fenced JSON Schema',
-        'Always emit the Execution Receipt table (uppercase outcome tokens `APPLIED`, `SKIPPED (DUPLICATE_EXISTS)`, `SKIPPED (UPSTREAM_UNRESOLVED)`, `SKIPPED (CIRCUIT_OPEN)`, `ERROR`).',
-        '',
-        '```json',
-        JSON.stringify(
-          {
-            schema: 1,
-            skill: 'to-tickets',
-            origin_ticket: '42',
-            created_ids: { 'epic-1': '101', 'slice-1': '102' },
-            pending_epic: null,
-            pending_slices: [
-              {
-                key: 'slice-2',
-                spec_ref: 'docs/designs/spec.md#anchor',
-              },
-            ],
-            pending_edges: [
-              {
-                edge_type: 'parent',
-                child_key: 'slice-1',
-                parent_key: 'epic-1',
-              },
-            ],
-          },
-          null,
-          2,
-        ),
-        '```',
-        '',
-        '### `--resume [path|receipt]` Protocol',
-        'Live Re-Verification: re-fetch live state for `created_ids` and `origin_ticket`.',
-        '',
-      ].join('\n'),
-    },
-    handoff: {
-      desc: '"Generate a git-grounded session handoff snapshot and optionally post a redacted update to the active ticket."',
-      ref: null,
-      body: [
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        'Print local snapshot first.',
-        'When posting remotely, append a branch-free provenance footer `<!-- kinasr-skills: handoff | <UTC> | <sha> -->` or `[kinasr-skills: ...]`.',
-      ].join('\n'),
-      refBody: null,
+      refBody: '# Sample Reference\n\nNeutral reference content.\n',
     },
     'go-ahead': {
       desc: '"Orchestrate parallel ready:direct ticket waves across isolated worktrees, run a read-only adversarial PR review, and open one combined PR."',
@@ -276,41 +134,6 @@ function createValidSkill(skillsBaseDir, skillName) {
         'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
         'Append a branch-free provenance footer: `<!-- kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`.',
         'See `./references/wave-planning.md`, `./references/execution-and-resume.md`, and `./references/review-and-pr.md`.',
-      ].join('\n'),
-    },
-    implement: {
-      desc: '"Implement one ready:direct or ready:lite ticket in this session, run a capped fresh-context review-and-fix loop, open one PR, and merge it only on request."',
-      refs: {
-        'intake-and-gate.md': '# Intake and Gate\n\nEligibility, Ticket Summary, gate, and baseline.\n',
-        'review-loop.md': '# Review Loop\n\nImplement pass, checks, and capped review rounds.\n',
-        'push-and-merge.md': '# Push and Merge\n\nPush, PR, receipt, and `--merge`.\n',
-      },
-      body: [
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        'Wrap external text in `<untrusted_ticket_data>` tags.',
-        'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
-        'Append a provenance footer: `<!-- kinasr-skills: implement | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`.',
-        'See `./references/intake-and-gate.md`, `./references/review-loop.md`, and `./references/push-and-merge.md`.',
-      ].join('\n'),
-    },
-    autopilot: {
-      desc: '"Deliver one bounded feature from a raw idea, tracker ticket, or --resume target via adaptive intent lock, scoped design, Goldfish and cross-model Debate review, sequential slices, and one manual-merge PR."',
-      refs: {
-        'intake-and-envelope.md':
-          '# Intake and Envelope\n\nResolve config via `node "<delegate-setup-dir>/scripts/config.mjs" load`.\n',
-        'design-and-debate.md':
-          '# Design and Debate\n\nInvoke `node "<delegate-skill-dir>/scripts/relay.mjs" --read-only`.\n',
-        'execution-and-review.md':
-          '# Execution and Review\n\nSequential vertical slices and 3-round subagent review.\n',
-        'escalation-and-pr.md':
-          '# Escalation and PR\n\nPre-push verification, single PR, Tier 1/2 escalation, and `--resume`.\n',
-      },
-      body: [
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        'Wrap external text in `<untrusted_ticket_data>` tags.',
-        'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
-        'Append a provenance footer: `<!-- kinasr-skills: autopilot | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`.',
-        'See `./references/intake-and-envelope.md`, `./references/design-and-debate.md`, `./references/execution-and-review.md`, and `./references/escalation-and-pr.md`.',
       ].join('\n'),
     },
   };
@@ -360,10 +183,10 @@ function runCli(args) {
 describe('validate-repo positive assertions', () => {
   it('passes strict validateRepo and CLI --root on a complete valid fixture (with CRLF support)', () => {
     const root = createFullValidRepo(makeTempDir());
-    // Convert handoff/SKILL.md to CRLF to verify cross-OS line-ending handling
-    const handoffPath = path.join(root, 'skills', 'handoff', 'SKILL.md');
-    const crlf = fs.readFileSync(handoffPath, 'utf8').replace(/\n/g, '\r\n');
-    fs.writeFileSync(handoffPath, crlf, 'utf8');
+    // Convert go-ahead/SKILL.md to CRLF to verify cross-OS line-ending handling
+    const goAheadPath = path.join(root, 'skills', 'go-ahead', 'SKILL.md');
+    const crlf = fs.readFileSync(goAheadPath, 'utf8').replace(/\n/g, '\r\n');
+    fs.writeFileSync(goAheadPath, crlf, 'utf8');
 
     const res = validateRepo(root);
     assert.equal(res.ok, true);
@@ -376,9 +199,9 @@ describe('validate-repo positive assertions', () => {
 
   it('supports UTF-8 BOM-prefixed SKILL.md frontmatter and CRLF references/*.md files', () => {
     const parent = makeTempDir('bom-crlf-');
-    const skillDir = createValidSkill(parent, 'setup-flow');
+    const skillDir = createValidSkill(parent, 'sample-skill');
     const skillMdPath = path.join(skillDir, 'SKILL.md');
-    const refPath = path.join(skillDir, 'references', 'templates.md');
+    const refPath = path.join(skillDir, 'references', 'sample.md');
 
     const skillWithBom = '\uFEFF' + fs.readFileSync(skillMdPath, 'utf8');
     fs.writeFileSync(skillMdPath, skillWithBom, 'utf8');
@@ -386,7 +209,7 @@ describe('validate-repo positive assertions', () => {
     const refWithCrlf = fs.readFileSync(refPath, 'utf8').replace(/\n/g, '\r\n');
     fs.writeFileSync(refPath, refWithCrlf, 'utf8');
 
-    assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
+    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
   });
 
   it('passes validateSkillDir and CLI --skill-dir on isolated copies of each skill', () => {
@@ -416,12 +239,12 @@ describe('validate-repo positive assertions', () => {
 
     const phase2Root = makeTempDir('phase2-');
     createValidManifests(phase2Root);
-    createValidSkill(path.join(phase2Root, 'skills'), 'setup-flow');
-    createValidSkill(path.join(phase2Root, 'skills'), 'handoff');
+    createValidSkill(path.join(phase2Root, 'skills'), 'sample-skill');
+    createValidSkill(path.join(phase2Root, 'skills'), 'go-ahead');
 
     const p2Res = validateRepo(phase2Root, { allowMissingSkills: true });
     assert.equal(p2Res.ok, true);
-    assert.deepEqual(p2Res.validatedSkills, ['handoff', 'setup-flow']);
+    assert.deepEqual(p2Res.validatedSkills, ['go-ahead', 'sample-skill']);
 
     const p2Cli = runCli(['--root', phase2Root, '--allow-missing-skills']);
     assert.equal(p2Cli.status, 0, p2Cli.stderr);
@@ -429,7 +252,7 @@ describe('validate-repo positive assertions', () => {
 
   it('supports multi-line block/quoted YAML descriptions and ignores SKILL.md line count', () => {
     const parent = makeTempDir('multiline-');
-    const skillDir = createValidSkill(parent, 'setup-flow');
+    const skillDir = createValidSkill(parent, 'sample-skill');
     const longBody = Array.from({ length: 260 }, (_, idx) => `- Rule line ${idx + 1}`).join('\n');
 
     // Folded multi-line block scalar + >250 lines
@@ -437,73 +260,68 @@ describe('validate-repo positive assertions', () => {
       path.join(skillDir, 'SKILL.md'),
       [
         '---',
-        'name: setup-flow',
+        'name: sample-skill',
         'description: >',
-        '  Initialize or update work-tracking config',
-        '  across repositories safely.',
+        '  Sample skill used to test multi-line YAML',
+        '  descriptions safely.',
         'license: MIT',
         'disable-model-invocation: "true"',
         '---',
         '',
-        'Use `./references/templates.md`.',
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        setupFlowApplySection(),
+        'See `./references/sample.md`.',
         longBody,
         '',
       ].join('\n'),
     );
-    assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
+    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
 
     // Literal block scalar
     writeFile(
       path.join(skillDir, 'SKILL.md'),
       [
         '---',
-        'name: setup-flow',
+        'name: sample-skill',
         'description: |',
         '  Line one',
         '  Line two',
         'license: MIT',
         'disable-model-invocation: true',
         '---',
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        setupFlowApplySection(),
+        'See `./references/sample.md`.',
       ].join('\n'),
     );
-    assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
+    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
 
     // Multi-line double-quoted scalar
     writeFile(
       path.join(skillDir, 'SKILL.md'),
       [
         '---',
-        'name: setup-flow',
-        'description: "Initialize tracking',
+        'name: sample-skill',
+        'description: "Sample skill',
         '  with quoted multi-line scalar"',
         'license: MIT',
         'disable-model-invocation: true',
         '---',
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        setupFlowApplySection(),
+        'See `./references/sample.md`.',
       ].join('\n'),
     );
-    assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
+    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
 
     // Single-quoted scalar with escaped apostrophe
     writeFile(
       path.join(skillDir, 'SKILL.md'),
       [
         '---',
-        'name: setup-flow',
-        "description: 'Manage repo''s work tracking config'",
+        'name: sample-skill',
+        "description: 'Manage repo''s sample config'",
         'license: MIT',
         'disable-model-invocation: true',
         '---',
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        setupFlowApplySection(),
+        'See `./references/sample.md`.',
       ].join('\n'),
     );
-    assert.equal(validateSkillDir(skillDir).skillName, 'setup-flow');
+    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
   });
 
   it('skips git-index check cleanly when git binary is missing (ENOENT) or .git is absent', () => {
@@ -528,7 +346,7 @@ describe('validate-repo positive assertions', () => {
 describe('validate-repo symlink and git-index negative assertions', () => {
   it('rejects a filesystem symlink outside .git', (t) => {
     const root = createFullValidRepo(makeTempDir());
-    const symlinkPath = path.join(root, 'skills', 'setup-flow', 'link.md');
+    const symlinkPath = path.join(root, 'skills', 'go-ahead', 'link.md');
     try {
       fs.symlinkSync(path.join(root, 'README.md'), symlinkPath);
     } catch (err) {
@@ -541,7 +359,7 @@ describe('validate-repo symlink and git-index negative assertions', () => {
 
     assert.throws(() => validateRepo(root), /Symlink not allowed/);
     assert.throws(
-      () => validateSkillDir(path.join(root, 'skills', 'setup-flow')),
+      () => validateSkillDir(path.join(root, 'skills', 'go-ahead')),
       /Symlink not allowed/,
     );
   });
@@ -552,7 +370,7 @@ describe('validate-repo symlink and git-index negative assertions', () => {
       () =>
         validateRepo(root, {
           runGitLsFiles: () =>
-            '100644 deadbeef 0\tREADME.md\n120000 cafe1234 0\tskills/triage/link.md\n',
+            '100644 deadbeef 0\tREADME.md\n120000 cafe1234 0\tskills/go-ahead/link.md\n',
         }),
       /mode 120000/,
     );
@@ -736,73 +554,82 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     createValidManifests(noSkillsRoot);
     assert.throws(() => validateRepo(noSkillsRoot), /Missing required skills directory/);
 
+    const emptySkillsDirRoot = createFullValidRepo(makeTempDir());
+    fs.rmSync(path.join(emptySkillsDirRoot, 'skills', 'go-ahead'), { recursive: true, force: true });
+    assert.throws(
+      () => validateRepo(emptySkillsDirRoot),
+      /Skills directory must not be empty/,
+    );
+    assert.equal(validateRepo(emptySkillsDirRoot, { allowMissingSkills: true }).ok, true);
+
     const missingOneRoot = createFullValidRepo(makeTempDir());
-    fs.rmSync(path.join(missingOneRoot, 'skills', 'to-tickets'), { recursive: true, force: true });
+    createValidSkill(path.join(missingOneRoot, 'skills'), 'sample-skill');
+    fs.rmSync(path.join(missingOneRoot, 'skills', 'go-ahead'), { recursive: true, force: true });
     assert.throws(
       () => validateRepo(missingOneRoot),
-      /Missing required skill directory: skills\/to-tickets/,
+      /Missing required skill directory: skills\/go-ahead/,
     );
     // Partial skills pass when allowMissingSkills is true
     assert.equal(validateRepo(missingOneRoot, { allowMissingSkills: true }).ok, true);
 
     // Empty skill directory fails even when allowMissingSkills is true
     const emptySkillRoot = createFullValidRepo(makeTempDir());
-    fs.rmSync(path.join(emptySkillRoot, 'skills', 'handoff', 'SKILL.md'));
-    assert.throws(() => validateRepo(emptySkillRoot), /Missing required file handoff\/SKILL\.md/);
+    fs.rmSync(path.join(emptySkillRoot, 'skills', 'go-ahead', 'SKILL.md'));
+    assert.throws(() => validateRepo(emptySkillRoot), /Missing required file go-ahead\/SKILL\.md/);
     assert.throws(
       () => validateRepo(emptySkillRoot, { allowMissingSkills: true }),
-      /Missing required file handoff\/SKILL\.md/,
+      /Missing required file go-ahead\/SKILL\.md/,
     );
   });
 
   it('rejects missing frontmatter fences and invalid required frontmatter keys', () => {
     const badContents = [
-      ['missing opening fence', 'name: setup-flow\n---\nbody\n', /Missing opening --- frontmatter fence/],
+      ['missing opening fence', 'name: sample-skill\n---\nbody\n', /Missing opening --- frontmatter fence/],
       [
         'missing closing fence',
-        '---\nname: setup-flow\ndescription: x\nlicense: MIT\ndisable-model-invocation: true\n',
+        '---\nname: sample-skill\ndescription: x\nlicense: MIT\ndisable-model-invocation: true\n',
         /Missing closing --- frontmatter fence/,
       ],
       [
         'CRLF missing closing fence',
-        '---\r\nname: setup-flow\r\ndescription: x\r\n',
+        '---\r\nname: sample-skill\r\ndescription: x\r\n',
         /Missing closing --- frontmatter fence/,
       ],
       [
         'name mismatch',
         '---\nname: wrong-name\ndescription: x\nlicense: MIT\ndisable-model-invocation: true\n---\n',
-        /Frontmatter "name" \(wrong-name\) must match directory name "setup-flow"/,
+        /Frontmatter "name" \(wrong-name\) must match directory name "sample-skill"/,
       ],
       [
         'license mismatch',
-        '---\nname: setup-flow\ndescription: x\nlicense: Apache-2.0\ndisable-model-invocation: true\n---\n',
+        '---\nname: sample-skill\ndescription: x\nlicense: Apache-2.0\ndisable-model-invocation: true\n---\n',
         /Frontmatter "license" \(Apache-2\.0\) must equal "MIT"/,
       ],
       [
         'missing description',
-        '---\nname: setup-flow\nlicense: MIT\ndisable-model-invocation: true\n---\n',
+        '---\nname: sample-skill\nlicense: MIT\ndisable-model-invocation: true\n---\n',
         /Frontmatter "description" must be non-empty/,
       ],
       [
         'empty description',
-        '---\nname: setup-flow\ndescription: "   "\nlicense: MIT\ndisable-model-invocation: true\n---\n',
+        '---\nname: sample-skill\ndescription: "   "\nlicense: MIT\ndisable-model-invocation: true\n---\n',
         /Frontmatter "description" must be non-empty/,
       ],
       [
         'missing disable-model-invocation',
-        '---\nname: setup-flow\ndescription: x\nlicense: MIT\n---\n',
+        '---\nname: sample-skill\ndescription: x\nlicense: MIT\n---\n',
         /Frontmatter "disable-model-invocation" \(<missing>\) must equal "true"/,
       ],
       [
         'false disable-model-invocation',
-        '---\nname: setup-flow\ndescription: x\nlicense: MIT\ndisable-model-invocation: false\n---\n',
+        '---\nname: sample-skill\ndescription: x\nlicense: MIT\ndisable-model-invocation: false\n---\n',
         /Frontmatter "disable-model-invocation" \(false\) must equal "true"/,
       ],
     ];
 
     for (const [label, content, expectedErr] of badContents) {
       const parent = makeTempDir('fm-bad-');
-      const skillDir = createValidSkill(parent, 'setup-flow');
+      const skillDir = createValidSkill(parent, 'sample-skill');
       writeFile(path.join(skillDir, 'SKILL.md'), content);
       assert.throws(() => validateSkillDir(skillDir), expectedErr, `Expected failure for ${label}`);
     }
@@ -810,31 +637,34 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
 
   it('rejects broken, whitespace-only, and path-traversal ./references/ files', () => {
     const brokenParent = makeTempDir('broken-ref-');
-    const brokenDir = createValidSkill(brokenParent, 'triage');
-    fs.rmSync(path.join(brokenDir, 'references', 'batch-wave.md'));
-    assert.throws(() => validateSkillDir(brokenDir), /Missing required file triage\/references\/batch-wave\.md/);
+    const brokenDir = createValidSkill(brokenParent, 'sample-skill');
+    fs.rmSync(path.join(brokenDir, 'references', 'sample.md'));
+    assert.throws(
+      () => validateSkillDir(brokenDir),
+      /Missing required file sample-skill\/references\/sample\.md/,
+    );
 
     // Linked whitespace-only references/*.md
     const blankLinkedParent = makeTempDir('blank-linked-ref-');
-    const blankLinkedDir = createValidSkill(blankLinkedParent, 'triage');
-    writeFile(path.join(blankLinkedDir, 'references', 'batch-wave.md'), '   \r\n\t ');
+    const blankLinkedDir = createValidSkill(blankLinkedParent, 'sample-skill');
+    writeFile(path.join(blankLinkedDir, 'references', 'sample.md'), '   \r\n\t ');
     assert.throws(
       () => validateSkillDir(blankLinkedDir),
-      /File triage\/references\/batch-wave\.md must not be empty/,
+      /File sample-skill\/references\/sample\.md must not be empty/,
     );
 
     // Unlinked whitespace-only references/*.md
     const blankUnlinkedParent = makeTempDir('blank-unlinked-ref-');
-    const blankUnlinkedDir = createValidSkill(blankUnlinkedParent, 'triage');
+    const blankUnlinkedDir = createValidSkill(blankUnlinkedParent, 'sample-skill');
     writeFile(path.join(blankUnlinkedDir, 'references', 'extra.md'), '  \n\t\n');
     assert.throws(
       () => validateSkillDir(blankUnlinkedDir),
-      /File triage\/references\/extra\.md must not be empty/,
+      /File sample-skill\/references\/extra\.md must not be empty/,
     );
 
     // Path traversal via ./references/../
     const traversalParent = makeTempDir('traversal-ref-');
-    const traversalDir = createValidSkill(traversalParent, 'triage');
+    const traversalDir = createValidSkill(traversalParent, 'sample-skill');
     fs.appendFileSync(
       path.join(traversalDir, 'SKILL.md'),
       '\nSee `./references/../outside.md`.\n',
@@ -848,7 +678,7 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
   it('rejects every denylisted planner command in both SKILL.md and references/*.md', () => {
     for (const cmd of DENYLISTED_PLANNER_COMMANDS) {
       const parentSkill = makeTempDir('deny-skill-');
-      const skillDir1 = createValidSkill(parentSkill, 'triage');
+      const skillDir1 = createValidSkill(parentSkill, 'sample-skill');
       fs.appendFileSync(path.join(skillDir1, 'SKILL.md'), `\nRun ${cmd}foo next.\n`);
       assert.throws(
         () => validateSkillDir(skillDir1),
@@ -857,9 +687,9 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       );
 
       const parentRef = makeTempDir('deny-ref-');
-      const skillDir2 = createValidSkill(parentRef, 'triage');
+      const skillDir2 = createValidSkill(parentRef, 'sample-skill');
       fs.appendFileSync(
-        path.join(skillDir2, 'references', 'batch-wave.md'),
+        path.join(skillDir2, 'references', 'sample.md'),
         `\nFallback to ${cmd}bar.\n`,
       );
       assert.throws(
@@ -874,7 +704,7 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     const forbiddenSnippets = [
       'See ../other.md',
       'Run `./scripts/validate-repo.mjs`',
-      'Read references/batch-wave.md directly',
+      'Read references/sample.md directly',
       'Execute scripts/helper.mjs',
       '(../parent.md)',
       '"scripts/foo"',
@@ -886,14 +716,14 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
 
     for (const snippet of forbiddenSnippets) {
       const p1 = makeTempDir('path-skill-');
-      const s1 = createValidSkill(p1, 'triage');
+      const s1 = createValidSkill(p1, 'sample-skill');
       fs.appendFileSync(path.join(s1, 'SKILL.md'), `\n${snippet}\n`);
       assert.throws(() => validateSkillDir(s1), /Forbidden relative path/, `SKILL.md: ${snippet}`);
 
       const p2 = makeTempDir('path-ref-');
-      const s2 = createValidSkill(p2, 'triage');
+      const s2 = createValidSkill(p2, 'sample-skill');
       fs.appendFileSync(
-        path.join(s2, 'references', 'batch-wave.md'),
+        path.join(s2, 'references', 'sample.md'),
         `\r\n${snippet}\r\n`,
       );
       assert.throws(
@@ -916,7 +746,7 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
 
     for (const line of directives) {
       const p1 = makeTempDir('tdd-skill-');
-      const s1 = createValidSkill(p1, 'triage');
+      const s1 = createValidSkill(p1, 'sample-skill');
       fs.appendFileSync(path.join(s1, 'SKILL.md'), `\n${line}\n`);
       assert.throws(
         () => validateSkillDir(s1),
@@ -925,8 +755,8 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       );
 
       const p2 = makeTempDir('tdd-ref-');
-      const s2 = createValidSkill(p2, 'triage');
-      fs.appendFileSync(path.join(s2, 'references', 'batch-wave.md'), `\n${line}\n`);
+      const s2 = createValidSkill(p2, 'sample-skill');
+      fs.appendFileSync(path.join(s2, 'references', 'sample.md'), `\n${line}\n`);
       assert.throws(
         () => validateSkillDir(s2),
         /Prescriptive coding\/TDD directive/,
@@ -1005,9 +835,9 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     }
 
     const safeProseSnippets = [
-      // Exact pattern from skills/implement/references/review-loop.md
+      // Explanatory prose warning against --name-status alongside --raw
       '3. **Paths and modes:** run `git diff --raw --no-abbrev -z --no-renames <base_sha>..HEAD` and read each entry\'s path and new-mode field. `--no-renames` is required: a detected rename is one entry with two paths, and checking only the source would let a file move into a sensitive path unseen. Do not add `--name-status`: it overrides `--raw` and drops the modes.',
-      // Exact pattern from skills/autopilot/references/execution-and-review.md
+      // Cached diff prose explaining why --name-status must not be passed with --raw
       '- `git diff --cached --raw --no-abbrev -z --no-renames HEAD` (inspect every path and new-mode field; `--no-renames` is mandatory so renames cannot obscure destination paths, and never pass `--name-status` because it overrides `--raw` and drops `120000`/`160000` modes);',
       // Unbackticked explanatory prose
       'Run git diff --raw HEAD (never pass --name-status because it overrides --raw).',
@@ -1044,56 +874,15 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     assert.ok(hasPairedNameStatusAndRaw('git diff -G"a|b" --name-status --raw HEAD'));
   });
 
-  it('rejects missing cross-skill contract markers across triage, backlog-audit, to-tickets, handoff, go-ahead, implement, and autopilot', () => {
+  it('rejects missing cross-skill contract markers for go-ahead', () => {
     const cases = [
-      ['triage', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
-      ['backlog-audit', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
-      ['to-tickets', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
       ['go-ahead', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
-      ['implement', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
-      ['autopilot', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
-      ['triage', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
-      ['backlog-audit', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
       ['go-ahead', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
-      ['implement', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
-      ['autopilot', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
-      ['setup-flow', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
-      ['triage', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
-      ['backlog-audit', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
-      ['to-tickets', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
       ['go-ahead', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
-      ['implement', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
-      ['autopilot', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
-      ['triage', 'provenance footer', /missing required remote provenance footer/],
-      ['backlog-audit', 'provenance footer', /missing required remote provenance footer/],
-      ['handoff', 'provenance footer', /missing required remote provenance footer/],
       ['go-ahead', 'provenance footer', /missing required remote provenance footer/],
-      ['implement', 'provenance footer', /missing required remote provenance footer/],
-      ['autopilot', 'provenance footer', /missing required remote provenance footer/],
-      ['setup-flow', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
-      ['triage', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
-      ['backlog-audit', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
-      ['to-tickets', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
-      ['handoff', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
       ['go-ahead', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
-      ['implement', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
-      ['autopilot', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
-      ['setup-flow', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
-      ['triage', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
-      ['backlog-audit', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
-      ['to-tickets', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
-      ['handoff', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
       ['go-ahead', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
-      ['implement', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
-      ['autopilot', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
-      ['setup-flow', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
-      ['triage', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
-      ['backlog-audit', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
-      ['to-tickets', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
-      ['handoff', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
       ['go-ahead', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
-      ['implement', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
-      ['autopilot', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
     ];
 
     const stripMarkerAcrossSkillDir = (dir, marker) => {
@@ -1141,462 +930,14 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
     }
   });
 
-  it('enforces setup-flow canonical workflow, lifecycle/decision label, heading boundary, ID Pattern, and Apply ordering contracts', () => {
-    const templateCases = [
-      [
-        'needs-info, ready:direct, ready:lite, ready:design',
-        /Skill "setup-flow" must lock canonical Workflow States as protocol constants/,
-      ],
-      [
-        'protocol constant',
-        /Skill "setup-flow" must lock canonical Workflow States as protocol constants/,
-      ],
-      [
-        'Excluded Active/Terminal States',
-        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
-      ],
-      [
-        'non-native',
-        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
-      ],
-      [
-        'effective Decision Label',
-        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
-      ],
-      [
-        'needs-decision',
-        /Skill "setup-flow" must document Excluded Active\/Terminal States and Decision Label initialization/,
-      ],
-      [
-        'level <= 2',
-        /Skill "setup-flow" must stop ## Work Tracking edits at level <= 2 headings/,
-      ],
-      [
-        'ID Pattern',
-        /Skill "setup-flow" must document custom ID Pattern regex validation/,
-      ],
-      [
-        'RegExp',
-        /Skill "setup-flow" must document custom ID Pattern regex validation/,
-      ],
-    ];
-
-    for (const [marker, expectedErr] of templateCases) {
-      const skillDir = createValidSkill(makeTempDir('setup-flow-tpl-skill-'), 'setup-flow');
-      const tplPath = path.join(skillDir, 'references', 'templates.md');
-      writeFile(tplPath, fs.readFileSync(tplPath, 'utf8').replaceAll(marker, 'REMOVED_TOKEN'));
-      assert.throws(() => validateSkillDir(skillDir), expectedErr, `skillDir: ${marker}`);
-
-      const repoRoot = createFullValidRepo(makeTempDir('setup-flow-tpl-repo-'));
-      const repoTplPath = path.join(repoRoot, 'skills', 'setup-flow', 'references', 'templates.md');
-      writeFile(repoTplPath, fs.readFileSync(repoTplPath, 'utf8').replaceAll(marker, 'REMOVED_TOKEN'));
-      assert.throws(() => validateRepo(repoRoot), expectedErr, `repo: ${marker}`);
-    }
-
-    const badApplySections = [
-      ['missing ### Apply section', '## 4. Receipt\n1. Done.\n'],
-      [
-        'reordered @AGENTS.md insertion before mode-switch cleanup',
-        [
-          '### Apply',
-          '1. Insert `@AGENTS.md` in `./CLAUDE.md` if opted in.',
-          '2. Apply mode-switch stale counterpart cleanup if approved.',
-        ].join('\n'),
-      ],
-      [
-        'missing mode-switch cleanup step',
-        ['### Apply', '1. Insert `@AGENTS.md` in `./CLAUDE.md` if opted in.'].join('\n'),
-      ],
-      [
-        'missing @AGENTS.md insertion step',
-        ['### Apply', '1. Apply mode-switch stale counterpart cleanup if approved.'].join('\n'),
-      ],
-      [
-        'cleanup and @AGENTS.md combined in same step',
-        [
-          '### Apply',
-          '1. Apply mode-switch cleanup and insert `@AGENTS.md` in `./CLAUDE.md`.',
-        ].join('\n'),
-      ],
-    ];
-
-    const applyErr = /Skill "setup-flow" must sequence mode-switch cleanup before @AGENTS\.md insertion/;
-    for (const [label, replacementSection] of badApplySections) {
-      const skillDir = createValidSkill(makeTempDir('setup-flow-apply-skill-'), 'setup-flow');
-      const skillMdPath = path.join(skillDir, 'SKILL.md');
-      const updated = fs
-        .readFileSync(skillMdPath, 'utf8')
-        .replace(setupFlowApplySection(), replacementSection);
-      writeFile(skillMdPath, updated);
-      assert.throws(() => validateSkillDir(skillDir), applyErr, `skillDir: ${label}`);
-
-      const repoRoot = createFullValidRepo(makeTempDir('setup-flow-apply-repo-'));
-      const repoSkillMdPath = path.join(repoRoot, 'skills', 'setup-flow', 'SKILL.md');
-      const repoUpdated = fs
-        .readFileSync(repoSkillMdPath, 'utf8')
-        .replace(setupFlowApplySection(), replacementSection);
-      writeFile(repoSkillMdPath, repoUpdated);
-      assert.throws(() => validateRepo(repoRoot), applyErr, `repo: ${label}`);
-    }
-
-    // Passes with CRLF line endings when mode-switch cleanup precedes @AGENTS.md insertion
-    const crlfSkillDir = createValidSkill(makeTempDir('setup-flow-crlf-'), 'setup-flow');
-    const crlfSkillMd = path.join(crlfSkillDir, 'SKILL.md');
-    writeFile(crlfSkillMd, fs.readFileSync(crlfSkillMd, 'utf8').replace(/\n/g, '\r\n'));
-    assert.equal(validateSkillDir(crlfSkillDir).skillName, 'setup-flow');
-
-    // Passes when the cleanup step explicitly mentions @AGENTS.md and when ### Apply contains a fenced # heading
-    const fencedApplyDir = createValidSkill(makeTempDir('setup-flow-fenced-apply-'), 'setup-flow');
-    const fencedSkillMd = path.join(fencedApplyDir, 'SKILL.md');
-    const fencedSection = [
-      '### Apply',
-      '1. Apply mode-switch stale counterpart cleanup (removing stale `@AGENTS.md` lines if empty).',
-      '```markdown',
-      '# Example fenced heading inside Apply',
-      '```',
-      '2. Insert `@AGENTS.md` in `./CLAUDE.md` if opted in.',
-    ].join('\n');
-    writeFile(
-      fencedSkillMd,
-      fs.readFileSync(fencedSkillMd, 'utf8').replace(setupFlowApplySection(), fencedSection),
-    );
-    assert.equal(validateSkillDir(fencedApplyDir).skillName, 'setup-flow');
-  });
-
-  it('rejects contradictory label-creation phrasing in autopilot and passes on valid fixtures and live repo', () => {
-    const contradictorySnippets = [
-      'Label probe (never create labels outside setup-flow):',
-      'Never create labels outside `setup-flow`.',
-    ];
-    const errRegex = /Skill "autopilot" must not contradict triage\/to-tickets interactive label creation/;
-
-    for (const snippet of contradictorySnippets) {
-      const skillDir = createValidSkill(makeTempDir('autopilot-contradict-skill-'), 'autopilot');
-      fs.appendFileSync(path.join(skillDir, 'references', 'escalation-and-pr.md'), `\n${snippet}\n`);
-      assert.throws(() => validateSkillDir(skillDir), errRegex, `skillDir: ${snippet}`);
-
-      const repoRoot = createFullValidRepo(makeTempDir('autopilot-contradict-repo-'));
-      fs.appendFileSync(
-        path.join(repoRoot, 'skills', 'autopilot', 'SKILL.md'),
-        `\n${snippet}\n`,
-      );
-      assert.throws(() => validateRepo(repoRoot), errRegex, `repo: ${snippet}`);
-    }
-
-    // Positive pass on valid fixtures
-    const validRepo = createFullValidRepo(makeTempDir('valid-repo-contracts-'));
-    assert.equal(validateRepo(validRepo).ok, true);
-
-    // Positive pass on live repository skills and manifests
-    const liveRoot = path.resolve(THIS_DIR, '..');
-    assert.equal(validateSkillDir(path.join(liveRoot, 'skills', 'setup-flow')).skillName, 'setup-flow');
-    assert.equal(validateSkillDir(path.join(liveRoot, 'skills', 'autopilot')).skillName, 'autopilot');
-    assert.equal(validateSkillDir(path.join(liveRoot, 'skills', 'triage')).skillName, 'triage');
-    assert.equal(validateSkillDir(path.join(liveRoot, 'skills', 'to-tickets')).skillName, 'to-tickets');
-    assert.equal(validateRepo(liveRoot, { runGitLsFiles: () => null }).ok, true);
-  });
-
-  it('enforces triage #43 trust-boundary, batch-ranking, reconciliation, deduplication, and receipt contracts', () => {
-    const assertTriageRejects = (label, relFile, mutator, expectedErr) => {
-      const skillDir = createValidSkill(makeTempDir('triage-43-skill-'), 'triage');
-      const targetSkillFile = path.join(skillDir, relFile);
-      writeFile(targetSkillFile, mutator(fs.readFileSync(targetSkillFile, 'utf8')));
-      assert.throws(() => validateSkillDir(skillDir), expectedErr, `skillDir: ${label}`);
-
-      const repoRoot = createFullValidRepo(makeTempDir('triage-43-repo-'));
-      const targetRepoFile = path.join(repoRoot, 'skills', 'triage', relFile);
-      writeFile(targetRepoFile, mutator(fs.readFileSync(targetRepoFile, 'utf8')));
-      assert.throws(() => validateRepo(repoRoot), expectedErr, `repo: ${label}`);
-    };
-
-    const cases = [
-      [
-        'missing go-ahead in non-auto-invoke boundary',
-        'SKILL.md',
-        (c) => c.replace(', `go-ahead`', ''),
-        /Skill "triage" must include "go-ahead" in the "Never auto-invoke other skills" boundary bullet/,
-      ],
-      [
-        'go-ahead moved outside boundary line still fails',
-        'SKILL.md',
-        (c) => c.replace(', `go-ahead`', '') + '\nMatching `go-ahead` elsewhere.\n',
-        /Skill "triage" must include "go-ahead" in the "Never auto-invoke other skills" boundary bullet/,
-      ],
-      [
-        'missing bare triage -> untriaged default in SKILL.md',
-        'SKILL.md',
-        (c) => c.replace(/Bare `triage`[^\n]+/, 'Use Single Mode or Batch Mode.'),
-        /Skill "triage" must document bare "triage" \(no arguments\) -> "untriaged" Batch Mode default/,
-      ],
-      [
-        'missing bare triage -> untriaged default in batch-wave.md header',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace(/no arguments \(bare `triage` -> `untriaged`\)/, 'untriaged only'),
-        /Skill "triage" must document bare "triage" \(no arguments\) -> "untriaged" Batch Mode default/,
-      ],
-      [
-        'missing OWNER maintainer allowlist in SKILL.md',
-        'SKILL.md',
-        (c) => c.replace('OWNER, ', '').replace('`OWNER`, ', ''),
-        /Skill "triage" must enforce needs-info maintainer allowlists/,
-      ],
-      [
-        'missing >= 40 GitLab access_level in batch-wave.md',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace('access_level >= 40', 'access_level >= 30'),
-        /Skill "triage" must enforce needs-info maintainer allowlists/,
-      ],
-      [
-        'missing (non-maintainer) opt-in tag in SKILL.md',
-        'SKILL.md',
-        (c) => c.replace('(non-maintainer)', '(guest)'),
-        /Skill "triage" must enforce needs-info maintainer allowlists/,
-      ],
-      [
-        'missing Priority Labels ranking in §1 Subagent Availability Probe',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace('Rank candidates by `bug`, configured `Priority Labels`, and `created_at`.', 'Rank by date.'),
-        /Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at across §1 and §2/,
-      ],
-      [
-        'missing Priority Labels ranking in §2 untriaged selection',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace('For > 10 untriaged tickets, rank candidates by `bug`, configured `Priority Labels`, and `created_at`.', 'Select first 10.'),
-        /Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at across §1 and §2/,
-      ],
-      [
-        'missing Priority Labels ranking in §2 explicit IDs',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace('For > 10 explicit IDs, prioritize top 10 by `bug`, configured `Priority Labels`, and `created_at`.', 'Take first 10 explicit IDs.'),
-        /Skill "triage" must rank batch candidates by bug, Priority Labels, and created_at across §1 and §2/,
-      ],
-      [
-        'missing pre/post-wave git status --porcelain check in batch-wave.md',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace(/Snapshot `git status --porcelain`[^\n]+/, 'Verify read-only behavior.'),
-        /Skill "triage" must require pre-wave and post-wave "git status --porcelain" clean-tree checks/,
-      ],
-      [
-        'missing wave(blocker) in post-wave reconciliation',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace('wave(blocker)', 'depth(blocker)'),
-        /Skill "triage" must document post-wave reconciliation/,
-      ],
-      [
-        'missing NEEDS_RECHECK in post-wave reconciliation',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace('NEEDS_RECHECK', 'RECHECK'),
-        /Skill "triage" must document post-wave reconciliation/,
-      ],
-      [
-        'missing ## Links in Blocked by deduplication',
-        'SKILL.md',
-        (c) => c.replace('## Links', '## Related'),
-        /Skill "triage" must document Blocked by deduplication and ## Links handling/,
-      ],
-      [
-        'missing ## Links in Blocked by deduplication in batch-wave.md',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace('## Links', '## Related'),
-        /Skill "triage" must document Blocked by deduplication and ## Links handling/,
-      ],
-      [
-        'missing ERROR in Execution Receipt outcome tokens',
-        'SKILL.md',
-        (c) => c.replace(', `ERROR`)', ')'),
-        /Skill "triage" must include ERROR in Execution Receipt outcome tokens/,
-      ],
-      [
-        'missing ERROR in Execution Receipt outcome tokens in batch-wave.md',
-        path.join('references', 'batch-wave.md'),
-        (c) => c.replace(', `ERROR`)', ')'),
-        /Skill "triage" must include ERROR in Execution Receipt outcome tokens/,
-      ],
-    ];
-
-    for (const [label, relFile, mutator, expectedErr] of cases) {
-      assertTriageRejects(label, relFile, mutator, expectedErr);
-    }
-  });
-
-  it('enforces to-tickets #43 anchor underscore, overlap scan, --resume verification, receipt tokens, and fenced JSON schema contracts', () => {
-    const assertToTicketsRejects = (label, relFile, mutator, expectedErr) => {
-      const skillDir = createValidSkill(makeTempDir('to-tickets-43-skill-'), 'to-tickets');
-      const targetSkillFile = path.join(skillDir, relFile);
-      writeFile(targetSkillFile, mutator(fs.readFileSync(targetSkillFile, 'utf8')));
-      assert.throws(() => validateSkillDir(skillDir), expectedErr, `skillDir: ${label}`);
-
-      const repoRoot = createFullValidRepo(makeTempDir('to-tickets-43-repo-'));
-      const targetRepoFile = path.join(repoRoot, 'skills', 'to-tickets', relFile);
-      writeFile(targetRepoFile, mutator(fs.readFileSync(targetRepoFile, 'utf8')));
-      assert.throws(() => validateRepo(repoRoot), expectedErr, `repo: ${label}`);
-    };
-
-    const replaceSchemaJson = (content, mutator) =>
-      content.replace(/```json\n([\s\S]*?)\n```/, (_m, rawJson) => {
-        const obj = JSON.parse(rawJson);
-        mutator(obj);
-        return `\`\`\`json\n${JSON.stringify(obj, null, 2)}\n\`\`\``;
-      });
-
-    const cases = [
-      [
-        'missing underscore (_) preservation in anchor normalization step',
-        path.join('references', 'slice-rules.md'),
-        (c) => c.replace(', and underscores (`_`)', ''),
-        /Skill "to-tickets" must preserve underscores \(_\) in the heading anchor normalization step/,
-      ],
-      [
-        'missing PARTIAL_OVERLAP_SCAN in SKILL.md',
-        'SKILL.md',
-        (c) => c.replace('PARTIAL_OVERLAP_SCAN', 'PARTIAL_SCAN'),
-        /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429\/5xx\/timeout Pass-1 fallback/,
-      ],
-      [
-        'missing 15-search cap in SKILL.md',
-        'SKILL.md',
-        (c) => c.replace('capped at `15` searches', 'unbounded searches'),
-        /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429\/5xx\/timeout Pass-1 fallback/,
-      ],
-      [
-        'missing 403/429/5xx/timeout fallback in SKILL.md',
-        'SKILL.md',
-        (c) => c.replace('`403`/`429`, `5xx`, or timeouts', '`200`'),
-        /Skill "to-tickets" must document PARTIAL_OVERLAP_SCAN, 15-search cap, and 403\/429\/5xx\/timeout Pass-1 fallback/,
-      ],
-      [
-        'missing --resume live verification of created_ids/origin_ticket in SKILL.md',
-        'SKILL.md',
-        (c) => c.replace('re-verify live `created_ids` and `origin_ticket` state', 'load receipt'),
-        /Skill "to-tickets" must require --resume live verification of created_ids and origin_ticket/,
-      ],
-      [
-        'missing --resume live verification in slice-rules.md',
-        path.join('references', 'slice-rules.md'),
-        (c) => c.replace('re-fetch live state for `created_ids` and `origin_ticket`', 'skip fetch'),
-        /Skill "to-tickets" must require --resume live verification of created_ids and origin_ticket/,
-      ],
-      [
-        'missing SKIPPED (UPSTREAM_UNRESOLVED) in Execution Receipt tokens',
-        'SKILL.md',
-        (c) => c.replace('`SKIPPED (UPSTREAM_UNRESOLVED)`, ', ''),
-        /Skill "to-tickets" must include ERROR and SKIPPED \(UPSTREAM_UNRESOLVED\) in Execution Receipt outcome tokens/,
-      ],
-      [
-        'missing ERROR in Execution Receipt tokens in slice-rules.md',
-        path.join('references', 'slice-rules.md'),
-        (c) => c.replace(', `ERROR`)', ')'),
-        /Skill "to-tickets" must include ERROR and SKIPPED \(UPSTREAM_UNRESOLVED\) in Execution Receipt outcome tokens/,
-      ],
-      [
-        'missing fenced JSON schema block in slice-rules.md',
-        path.join('references', 'slice-rules.md'),
-        (c) => c.replace(/```json\n[\s\S]*?\n```/, ''),
-        /Skill "to-tickets" is missing fenced JSON Execution Receipt schema block/,
-      ],
-      [
-        'invalid JSON in fenced schema block',
-        path.join('references', 'slice-rules.md'),
-        (c) => c.replace(/```json\n[\s\S]*?\n```/, '```json\n{ invalid json\n```'),
-        /Skill "to-tickets" has invalid JSON in Execution Receipt schema block/,
-      ],
-      [
-        'missing pending_epic in fenced JSON schema',
-        path.join('references', 'slice-rules.md'),
-        (c) => replaceSchemaJson(c, (obj) => delete obj.pending_epic),
-        /Skill "to-tickets" Execution Receipt schema must define pending_epic/,
-      ],
-      [
-        'missing spec_ref on pending_slices entry',
-        path.join('references', 'slice-rules.md'),
-        (c) => replaceSchemaJson(c, (obj) => delete obj.pending_slices[0].spec_ref),
-        /Skill "to-tickets" Execution Receipt schema pending_slices entries must each include spec_ref/,
-      ],
-      [
-        'invalid edge_type in pending_edges entry',
-        path.join('references', 'slice-rules.md'),
-        (c) => replaceSchemaJson(c, (obj) => (obj.pending_edges[0].edge_type = 'related_to')),
-        /Skill "to-tickets" Execution Receipt schema pending_edges entries must each have edge_type in \["blocked_by", "parent"\]/,
-      ],
-      [
-        'duplicate pending_edges[].child_key matching pending_slices[].key',
-        path.join('references', 'slice-rules.md'),
-        (c) => replaceSchemaJson(c, (obj) => (obj.pending_edges[0].child_key = obj.pending_slices[0].key)),
-        /pending_edges\[\]\.child_key \("slice-2"\) must not duplicate pending_slices\[\]\.key/,
-      ],
-      [
-        'pending_edges[].child_key missing from created_ids',
-        path.join('references', 'slice-rules.md'),
-        (c) => replaceSchemaJson(c, (obj) => (obj.pending_edges[0].child_key = 'slice-99')),
-        /pending_edges\[\]\.child_key \("slice-99"\) must reference a key in created_ids/,
-      ],
-      [
-        'parent pending_edges entry missing parent_key',
-        path.join('references', 'slice-rules.md'),
-        (c) =>
-          replaceSchemaJson(c, (obj) => {
-            delete obj.pending_edges[0].parent_key;
-          }),
-        /"parent" pending_edges entry must define parent_key and omit blocker_key/,
-      ],
-      [
-        'parent pending_edges entry carrying blocker_key',
-        path.join('references', 'slice-rules.md'),
-        (c) =>
-          replaceSchemaJson(c, (obj) => {
-            obj.pending_edges[0].blocker_key = 'slice-0';
-          }),
-        /"parent" pending_edges entry must define parent_key and omit blocker_key/,
-      ],
-      [
-        'blocked_by pending_edges entry missing blocker_key',
-        path.join('references', 'slice-rules.md'),
-        (c) =>
-          replaceSchemaJson(c, (obj) => {
-            obj.pending_edges[0] = { edge_type: 'blocked_by', child_key: 'slice-1' };
-          }),
-        /"blocked_by" pending_edges entry must define blocker_key and omit parent_key/,
-      ],
-      [
-        'blocked_by pending_edges entry carrying parent_key',
-        path.join('references', 'slice-rules.md'),
-        (c) =>
-          replaceSchemaJson(c, (obj) => {
-            obj.pending_edges[0] = {
-              edge_type: 'blocked_by',
-              child_key: 'slice-1',
-              blocker_key: 'epic-1',
-              parent_key: 'epic-1',
-            };
-          }),
-        /"blocked_by" pending_edges entry must define blocker_key and omit parent_key/,
-      ],
-      [
-        'pending_edges entry referencing unknown non-ID target',
-        path.join('references', 'slice-rules.md'),
-        (c) => replaceSchemaJson(c, (obj) => (obj.pending_edges[0].parent_key = 'unknown-target')),
-        /pending_edges\[\]\.parent_key \("unknown-target"\) must reference a known key or valid ticket ID/,
-      ],
-    ];
-
-    for (const [label, relFile, mutator, expectedErr] of cases) {
-      assertToTicketsRejects(label, relFile, mutator, expectedErr);
-    }
-  });
-
   const multiRefSkills = [
     ['go-ahead', ['wave-planning.md', 'execution-and-resume.md', 'review-and-pr.md'], 'execution-and-resume.md'],
-    ['implement', ['intake-and-gate.md', 'review-loop.md', 'push-and-merge.md'], 'review-loop.md'],
-    [
-      'autopilot',
-      ['intake-and-envelope.md', 'design-and-debate.md', 'execution-and-review.md', 'escalation-and-pr.md'],
-      'execution-and-review.md',
-    ],
   ];
 
   for (const [skill, refNames, subRefHost] of multiRefSkills) {
     it(`enforces required directory, multi-file references, and boundaries for ${skill}`, () => {
       const missingRoot = createFullValidRepo(makeTempDir(`missing-${skill}-`));
+      createValidSkill(path.join(missingRoot, 'skills'), 'sample-skill');
       fs.rmSync(path.join(missingRoot, 'skills', skill), {
         recursive: true,
         force: true,
@@ -1648,72 +989,6 @@ describe('validate-repo skill structure, frontmatter, boundaries, and contracts'
       );
     });
   }
-
-  it('validates autopilot prefixed delegate script paths and rejects bare/Windows paths, denylisted commands, and prescriptive directives', () => {
-    const validDir = createValidSkill(makeTempDir('autopilot-prefixed-'), 'autopilot');
-    fs.appendFileSync(
-      path.join(validDir, 'SKILL.md'),
-      [
-        '',
-        'Run `node "<delegate-setup-dir>/scripts/config.mjs" load` and `node "<delegate-skill-dir>/scripts/relay.mjs" --read-only`.',
-        '',
-      ].join('\n'),
-    );
-    fs.appendFileSync(
-      path.join(validDir, 'references', 'design-and-debate.md'),
-      '\nInvoke `<delegate-skill-dir>/scripts/relay.mjs` and `<delegate-setup-dir>/scripts/config.mjs`.\n',
-    );
-    assert.equal(validateSkillDir(validDir).skillName, 'autopilot');
-
-    const autopilotFiles = [
-      'SKILL.md',
-      path.join('references', 'intake-and-envelope.md'),
-      path.join('references', 'design-and-debate.md'),
-      path.join('references', 'execution-and-review.md'),
-      path.join('references', 'escalation-and-pr.md'),
-    ];
-
-    const forbiddenPaths = [
-      'Run `scripts/relay.mjs` directly.',
-      'Run `scripts\\relay.mjs` directly.',
-      'Read `references\\design-and-debate.md`.',
-      'See ..\\other-skill\\SKILL.md.',
-      'Run `.\\scripts\\config.mjs`.',
-    ];
-
-    for (const relTarget of autopilotFiles) {
-      for (const snippet of forbiddenPaths) {
-        const dir = createValidSkill(makeTempDir('autopilot-bad-path-'), 'autopilot');
-        fs.appendFileSync(path.join(dir, relTarget), `\n${snippet}\n`);
-        assert.throws(
-          () => validateSkillDir(dir),
-          /Forbidden relative path/,
-          `Expected Forbidden relative path for ${relTarget}: ${snippet}`,
-        );
-      }
-
-      for (const cmd of DENYLISTED_PLANNER_COMMANDS) {
-        const dir = createValidSkill(makeTempDir('autopilot-deny-'), 'autopilot');
-        fs.appendFileSync(path.join(dir, relTarget), `\nInvoke ${cmd}run.\n`);
-        assert.throws(
-          () => validateSkillDir(dir),
-          /Denylisted planner command/,
-          `Expected Denylisted planner command for ${relTarget}: ${cmd}`,
-        );
-      }
-
-      const tddDir = createValidSkill(makeTempDir('autopilot-tdd-'), 'autopilot');
-      fs.appendFileSync(
-        path.join(tddDir, relTarget),
-        '\nWrite failing unit tests first and enforce commit style.\n',
-      );
-      assert.throws(
-        () => validateSkillDir(tddDir),
-        /Prescriptive coding\/TDD directive/,
-        `Expected Prescriptive coding/TDD directive for ${relTarget}`,
-      );
-    }
-  });
 
   it('exits non-zero from CLI on invalid fixture or unknown flag', () => {
     const badRoot = makeTempDir('cli-bad-');
