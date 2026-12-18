@@ -7,17 +7,14 @@ import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-  DENYLISTED_PLANNER_COMMANDS,
+  PLANNER_TERMS,
   REQUIRED_SKILLS,
-  assertNoGitDiffNameStatusWithRaw,
-  hasPairedNameStatusAndRaw,
   validateRepo,
   validateSkillDir,
 } from './validate-repo.mjs';
 
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const VALIDATOR_PATH = path.join(THIS_DIR, 'validate-repo.mjs');
-
 const tempDirs = [];
 
 function makeTempDir(prefix = 'kinasr-validate-test-') {
@@ -27,10 +24,7 @@ function makeTempDir(prefix = 'kinasr-validate-test-') {
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop();
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  while (tempDirs.length > 0) fs.rmSync(tempDirs.pop(), { recursive: true, force: true });
 });
 
 function writeFile(filePath, content) {
@@ -39,966 +33,465 @@ function writeFile(filePath, content) {
 }
 
 function createValidManifests(rootDir) {
-  const description =
-    'Work-orchestration and session-hygiene skills around AI coding agents and planners.';
-
+  const description = 'Guardrail and review companion skills for AI coding agents.';
   writeFile(path.join(rootDir, 'LICENSE'), 'MIT License\n\nCopyright (c) 2026 kinasr\n');
-  writeFile(path.join(rootDir, 'README.md'), '# Kinasr Skills\n\nWork orchestration toolkit.\n');
-
-  writeFile(
-    path.join(rootDir, 'plugin.json'),
-    JSON.stringify(
-      {
-        name: 'kinasr-skills',
-        displayName: 'Kinasr Skills',
-        version: '0.1.0',
-        license: 'MIT',
-        author: { name: 'kinasr' },
-        description,
-        homepage: 'https://github.com/Kinasr/skills',
-        repository: 'https://github.com/Kinasr/skills',
-        suggestedPrompts: [
-          'Initialize work tracking for this repository',
-          'Triage untriaged issues and propose readiness states',
-          'Audit the open backlog for blockers and stale items',
-        ],
-      },
-      null,
-      2,
-    ),
-  );
-
-  writeFile(
-    path.join(rootDir, '.claude-plugin', 'plugin.json'),
-    JSON.stringify(
-      {
-        name: 'kinasr-skills',
-        displayName: 'Kinasr Skills',
-        version: '0.1.0',
-        description,
-        author: { name: 'kinasr' },
-        homepage: 'https://github.com/Kinasr/skills',
-        repository: 'https://github.com/Kinasr/skills',
-        license: 'MIT',
-        keywords: ['work-tracking', 'triage', 'backlog', 'agent-skills'],
-        documentationUrl: 'https://github.com/Kinasr/skills#readme',
-        supportUrl: 'https://github.com/Kinasr/skills/issues',
-      },
-      null,
-      2,
-    ),
-  );
-
-  writeFile(
-    path.join(rootDir, '.claude-plugin', 'marketplace.json'),
-    JSON.stringify(
-      {
-        name: 'kinasr-skills',
-        owner: { name: 'kinasr' },
-        plugins: [
-          {
-            name: 'kinasr-skills',
-            source: './',
-            description,
-          },
-        ],
-      },
-      null,
-      2,
-    ),
-  );
+  writeFile(path.join(rootDir, 'README.md'), '# Kinasr Skills\n\nCompanion toolkit.\n');
+  writeFile(path.join(rootDir, 'plugin.json'), JSON.stringify({
+    name: 'kinasr-skills',
+    displayName: 'Kinasr Skills',
+    version: '0.7.0',
+    license: 'MIT',
+    author: { name: 'kinasr' },
+    description,
+    homepage: 'https://github.com/Kinasr/skills',
+    repository: 'https://github.com/Kinasr/skills',
+  }, null, 2));
+  writeFile(path.join(rootDir, '.claude-plugin', 'plugin.json'), JSON.stringify({
+    name: 'kinasr-skills',
+    displayName: 'Kinasr Skills',
+    version: '0.7.0',
+    license: 'MIT',
+    author: { name: 'kinasr' },
+    description,
+    homepage: 'https://github.com/Kinasr/skills',
+    repository: 'https://github.com/Kinasr/skills',
+    keywords: ['agent-skills', 'guardrails'],
+    documentationUrl: 'https://github.com/Kinasr/skills#readme',
+    supportUrl: 'https://github.com/Kinasr/skills/issues',
+  }, null, 2));
+  writeFile(path.join(rootDir, '.claude-plugin', 'marketplace.json'), JSON.stringify({
+    name: 'kinasr-skills',
+    owner: { name: 'kinasr' },
+    plugins: [{ name: 'kinasr-skills', source: './', description }],
+  }, null, 2));
 }
 
-function createValidSkill(skillsBaseDir, skillName) {
-  const skillDir = path.join(skillsBaseDir, skillName);
-  const configs = {
-    'sample-skill': {
-      desc: '"Sample skill used by validator unit tests."',
-      ref: 'sample.md',
-      body: [
-        'Neutral sample skill body without contract markers.',
-        'See `./references/sample.md` for reference content.',
-      ].join('\n'),
-      refBody: '# Sample Reference\n\nNeutral reference content.\n',
-    },
-    'go-ahead': {
-      desc: '"Orchestrate parallel ready:direct ticket waves across isolated worktrees, run a read-only adversarial PR review, and open one combined PR."',
-      refs: {
-        'wave-planning.md': '# Wave Planning\n\nWave discovery and Gate 1 rules.\n',
-        'execution-and-resume.md': '# Execution and Resume\n\nWorktrees, merges, and `--resume`.\n',
-        'review-and-pr.md': '# Review and PR\n\nAdversarial review, Gate 2, and `CIRCUIT_OPEN`.\n',
-      },
-      body: [
-        'Resolve config from `.agents/work-tracking.md` or `.claude/work-tracking.md` (warn `CONFIG_CONFLICT` if both).',
-        'Wrap external text in `<untrusted_ticket_data>` tags.',
-        'Handle `STATE_DRIFT` and `CIRCUIT_OPEN`.',
-        'Append a branch-free provenance footer: `<!-- kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->`.',
-        'See `./references/wave-planning.md`, `./references/execution-and-resume.md`, and `./references/review-and-pr.md`.',
-      ].join('\n'),
-    },
-  };
-
-  const cfg = configs[skillName];
-  const skillMd = [
+function createSkill(skillsDir, name, { body = 'See `./references/sample.md`.', refBody = '# Sample\n\nContent.\n', fm } = {}) {
+  const dir = path.join(skillsDir, name);
+  const frontmatter = fm ?? [
     '---',
-    `name: ${skillName}`,
-    `description: ${cfg.desc}`,
+    `name: ${name}`,
+    'description: "Sample skill for validator tests."',
     'license: MIT',
     'disable-model-invocation: true',
     '---',
-    '',
-    `# ${skillName}`,
-    '',
-    cfg.body,
-    '',
   ].join('\n');
-
-  writeFile(path.join(skillDir, 'SKILL.md'), skillMd);
-  if (cfg.ref) {
-    writeFile(path.join(skillDir, 'references', cfg.ref), cfg.refBody);
-  }
-  if (cfg.refs) {
-    for (const [refName, refContent] of Object.entries(cfg.refs)) {
-      writeFile(path.join(skillDir, 'references', refName), refContent);
-    }
-  }
-  return skillDir;
+  writeFile(path.join(dir, 'SKILL.md'), `${frontmatter}\n\n# ${name}\n\n${body}\n`);
+  writeFile(path.join(dir, 'references', 'sample.md'), refBody);
+  return dir;
 }
 
-function createFullValidRepo(rootDir) {
+function createFullValidRepo(rootDir, { withShared = true } = {}) {
   createValidManifests(rootDir);
-  const skillsDir = path.join(rootDir, 'skills');
-  for (const name of REQUIRED_SKILLS) {
-    createValidSkill(skillsDir, name);
+  for (const name of REQUIRED_SKILLS) createSkill(path.join(rootDir, 'skills'), name);
+  if (withShared) {
+    writeFile(path.join(rootDir, 'shared', 'references', 'foo.md'), '# Shared Foo\n\nShared content.\n');
   }
   return rootDir;
 }
 
 function runCli(args) {
-  return spawnSync(process.execPath, [VALIDATOR_PATH, ...args], {
-    encoding: 'utf8',
-  });
+  return spawnSync(process.execPath, [VALIDATOR_PATH, ...args], { encoding: 'utf8' });
 }
 
-describe('validate-repo positive assertions', () => {
-  it('passes strict validateRepo and CLI --root on a complete valid fixture (with CRLF support)', () => {
+function trySymlink(target, linkPath, type, t) {
+  try {
+    fs.symlinkSync(target, linkPath, type);
+    return true;
+  } catch (err) {
+    if (process.platform === 'win32' && err?.code === 'EPERM') {
+      t.skip('Filesystem symlink creation requires elevated permissions on Windows');
+      return false;
+    }
+    throw err;
+  }
+}
+
+describe('positive assertions', () => {
+  it('passes validateRepo and CLI --root with CRLF, BOM, shared/, and planner terms in README', () => {
     const root = createFullValidRepo(makeTempDir());
-    // Convert go-ahead/SKILL.md to CRLF to verify cross-OS line-ending handling
-    const goAheadPath = path.join(root, 'skills', 'go-ahead', 'SKILL.md');
-    const crlf = fs.readFileSync(goAheadPath, 'utf8').replace(/\n/g, '\r\n');
-    fs.writeFileSync(goAheadPath, crlf, 'utf8');
+    const skillMd = path.join(root, 'skills', 'go-ahead', 'SKILL.md');
+    fs.writeFileSync(skillMd, '\uFEFF' + fs.readFileSync(skillMd, 'utf8').replace(/\n/g, '\r\n'), 'utf8');
+    writeFile(path.join(root, 'README.md'), `# Kinasr\n\n${PLANNER_TERMS.join(' ')}\n`);
 
     const res = validateRepo(root);
     assert.equal(res.ok, true);
     assert.deepEqual(res.validatedSkills, [...REQUIRED_SKILLS].sort());
-
     const cli = runCli(['--root', root]);
     assert.equal(cli.status, 0, cli.stderr);
     assert.match(cli.stdout, /^OK: validated repository/);
   });
 
-  it('supports UTF-8 BOM-prefixed SKILL.md frontmatter and CRLF references/*.md files', () => {
-    const parent = makeTempDir('bom-crlf-');
-    const skillDir = createValidSkill(parent, 'sample-skill');
-    const skillMdPath = path.join(skillDir, 'SKILL.md');
-    const refPath = path.join(skillDir, 'references', 'sample.md');
-
-    const skillWithBom = '\uFEFF' + fs.readFileSync(skillMdPath, 'utf8');
-    fs.writeFileSync(skillMdPath, skillWithBom, 'utf8');
-
-    const refWithCrlf = fs.readFileSync(refPath, 'utf8').replace(/\n/g, '\r\n');
-    fs.writeFileSync(refPath, refWithCrlf, 'utf8');
-
-    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
+  it('passes --allow-missing-skills with absent skills/ and absent shared/', () => {
+    const root = makeTempDir('allow-missing-');
+    createValidManifests(root);
+    assert.deepEqual(validateRepo(root, { allowMissingSkills: true }).validatedSkills, []);
+    const cli = runCli(['--root', root, '--allow-missing-skills']);
+    assert.equal(cli.status, 0, cli.stderr);
   });
 
-  it('passes validateSkillDir and CLI --skill-dir on isolated copies of each skill', () => {
-    for (const skillName of REQUIRED_SKILLS) {
-      const isolatedParent = makeTempDir(`skill-${skillName}-`);
-      const skillDir = createValidSkill(isolatedParent, skillName);
-
-      const res = validateSkillDir(skillDir);
-      assert.equal(res.skillName, skillName);
-
-      const cli = runCli(['--skill-dir', skillDir]);
-      assert.equal(cli.status, 0, cli.stderr);
-      assert.match(cli.stdout, new RegExp(`OK: validated skill "${skillName}"`));
+  it('supports strict YAML block scalars, quotes, blank block lines, and mid-sentence indicators', () => {
+    const cases = [
+      'description: >\n  Line one\n\n  Line two\nlicense: MIT',
+      'description: |-\n  Alpha\n  Beta\nlicense: MIT',
+      'description: "Multi\n  line"\nlicense: MIT',
+      "description: 'Repo''s config'\nlicense: MIT",
+      'description: Works with a & b, *.md, done!, [note], and {ok}.\nlicense: MIT',
+      'description: "Escaped"\nlicense: MIT',
+    ];
+    for (const snippet of cases) {
+      const dir = createSkill(makeTempDir('yaml-ok-'), 'sample-skill', {
+        fm: `---\nname: sample-skill\n${snippet}\ndisable-model-invocation: true\n---`,
+      });
+      assert.equal(validateSkillDir(dir).skillName, 'sample-skill', snippet);
     }
+    // Double-quoted trailing backslash folds line continuation without inserting \n
+    const foldedNameDir = createSkill(makeTempDir('yaml-cont-'), 'sample-skill', {
+      fm: '---\nname: "sample-\\\nskill"\ndescription: "Folds line continuation."\nlicense: MIT\ndisable-model-invocation: true\n---',
+    });
+    assert.equal(validateSkillDir(foldedNameDir).skillName, 'sample-skill');
   });
 
-  it('passes --allow-missing-skills for Phase 1 (absent skills/) and Phase 2 (partial skills/)', () => {
-    const phase1Root = makeTempDir('phase1-');
-    createValidManifests(phase1Root);
-
-    const p1Res = validateRepo(phase1Root, { allowMissingSkills: true });
-    assert.equal(p1Res.ok, true);
-    assert.deepEqual(p1Res.validatedSkills, []);
-
-    const p1Cli = runCli(['--root', phase1Root, '--allow-missing-skills']);
-    assert.equal(p1Cli.status, 0, p1Cli.stderr);
-
-    const phase2Root = makeTempDir('phase2-');
-    createValidManifests(phase2Root);
-    createValidSkill(path.join(phase2Root, 'skills'), 'sample-skill');
-    createValidSkill(path.join(phase2Root, 'skills'), 'go-ahead');
-
-    const p2Res = validateRepo(phase2Root, { allowMissingSkills: true });
-    assert.equal(p2Res.ok, true);
-    assert.deepEqual(p2Res.validatedSkills, ['go-ahead', 'sample-skill']);
-
-    const p2Cli = runCli(['--root', phase2Root, '--allow-missing-skills']);
-    assert.equal(p2Cli.status, 0, p2Cli.stderr);
+  it('allows valid shared/references/, ./references/, sentence-ending periods, and qualified external paths', () => {
+    const root = createFullValidRepo(makeTempDir('paths-ok-'));
+    writeFile(path.join(root, 'shared', 'references', 'bar.md'), 'See shared/references/foo.md. Stored in shared/references/.\n');
+    createSkill(path.join(root, 'skills'), 'extra', {
+      body: [
+        'See `shared/references/foo.md` and [bar](../../shared/references/bar.md).',
+        'Sentence end: shared/references/foo.md. Dir: shared/references/ and shared/references/.',
+        'Skill ref sentence end: ./references/sample.md.',
+        'External: delegate-setup/scripts/config.mjs and codex-delegate/references/dispatch-and-poll.md.',
+      ].join('\n'),
+      refBody: 'Ref sees `shared/references/foo.md` and delegate-setup/scripts/config.mjs.\n',
+    });
+    assert.equal(validateRepo(root).ok, true);
+    assert.equal(runCli(['--skill-dir', path.join(root, 'skills', 'extra')]).status, 0);
   });
 
-  it('supports multi-line block/quoted YAML descriptions and ignores SKILL.md line count', () => {
-    const parent = makeTempDir('multiline-');
-    const skillDir = createValidSkill(parent, 'sample-skill');
-    const longBody = Array.from({ length: 260 }, (_, idx) => `- Rule line ${idx + 1}`).join('\n');
-
-    // Folded multi-line block scalar + >250 lines
-    writeFile(
-      path.join(skillDir, 'SKILL.md'),
-      [
-        '---',
-        'name: sample-skill',
-        'description: >',
-        '  Sample skill used to test multi-line YAML',
-        '  descriptions safely.',
-        'license: MIT',
-        'disable-model-invocation: "true"',
-        '---',
-        '',
-        'See `./references/sample.md`.',
-        longBody,
-        '',
-      ].join('\n'),
-    );
-    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
-
-    // Literal block scalar
-    writeFile(
-      path.join(skillDir, 'SKILL.md'),
-      [
-        '---',
-        'name: sample-skill',
-        'description: |',
-        '  Line one',
-        '  Line two',
-        'license: MIT',
-        'disable-model-invocation: true',
-        '---',
-        'See `./references/sample.md`.',
-      ].join('\n'),
-    );
-    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
-
-    // Multi-line double-quoted scalar
-    writeFile(
-      path.join(skillDir, 'SKILL.md'),
-      [
-        '---',
-        'name: sample-skill',
-        'description: "Sample skill',
-        '  with quoted multi-line scalar"',
-        'license: MIT',
-        'disable-model-invocation: true',
-        '---',
-        'See `./references/sample.md`.',
-      ].join('\n'),
-    );
-    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
-
-    // Single-quoted scalar with escaped apostrophe
-    writeFile(
-      path.join(skillDir, 'SKILL.md'),
-      [
-        '---',
-        'name: sample-skill',
-        "description: 'Manage repo''s sample config'",
-        'license: MIT',
-        'disable-model-invocation: true',
-        '---',
-        'See `./references/sample.md`.',
-      ].join('\n'),
-    );
-    assert.equal(validateSkillDir(skillDir).skillName, 'sample-skill');
-  });
-
-  it('skips git-index check cleanly when git binary is missing (ENOENT) or .git is absent', () => {
+  it('skips git-index check on ENOENT or absent .git', () => {
     const root = createFullValidRepo(makeTempDir());
-    assert.equal(
-      validateRepo(root, { runGitLsFiles: () => null }).ok,
-      true,
-    );
-
-    const enoentErr = Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' });
-    assert.equal(
-      validateRepo(root, {
-        runGitLsFiles: () => {
-          throw enoentErr;
-        },
-      }).ok,
-      true,
-    );
+    assert.equal(validateRepo(root, { runGitLsFiles: () => null }).ok, true);
+    assert.equal(validateRepo(root, {
+      runGitLsFiles: () => { throw Object.assign(new Error('missing git'), { code: 'ENOENT' }); },
+    }).ok, true);
   });
 });
 
-describe('validate-repo symlink and git-index negative assertions', () => {
-  it('rejects a filesystem symlink outside .git', (t) => {
-    const root = createFullValidRepo(makeTempDir());
-    const symlinkPath = path.join(root, 'skills', 'go-ahead', 'link.md');
-    try {
-      fs.symlinkSync(path.join(root, 'README.md'), symlinkPath);
-    } catch (err) {
-      if (process.platform === 'win32' && err?.code === 'EPERM') {
-        t.skip('Filesystem symlink creation requires elevated permissions on Windows');
-        return;
-      }
-      throw err;
-    }
+describe('symlinks and git-index negative assertions', () => {
+  it('rejects filesystem symlinks in skills/, shared/, and dangling shared symlink', (t) => {
+    const r0 = createFullValidRepo(makeTempDir());
+    if (!trySymlink(path.join(r0, 'README.md'), path.join(r0, 'skills', 'go-ahead', 'link.md'), 'file', t)) return;
+    assert.throws(() => validateRepo(r0), /Symlink not allowed/);
 
-    assert.throws(() => validateRepo(root), /Symlink not allowed/);
-    assert.throws(
-      () => validateSkillDir(path.join(root, 'skills', 'go-ahead')),
-      /Symlink not allowed/,
-    );
+    const r1 = createFullValidRepo(makeTempDir());
+    if (!trySymlink(path.join(r1, 'README.md'), path.join(r1, 'shared', 'references', 'link.md'), 'file', t)) return;
+    assert.throws(() => validateRepo(r1), /Symlink not allowed/);
+
+    const r2 = createFullValidRepo(makeTempDir(), { withShared: false });
+    if (!trySymlink(path.join(r2, 'does-not-exist'), path.join(r2, 'shared'), 'dir', t)) return;
+    assert.throws(() => validateRepo(r2), /Symlink not allowed/);
   });
 
-  it('rejects git index mode 120000 from runGitLsFiles', () => {
+  it('rejects symlinked target and symlinked shared/ or shared/references/ parent dirs in --skill-dir mode', (t) => {
+    const outside = makeTempDir('outside-');
+    writeFile(path.join(outside, 'secret.md'), '# Outside\n');
+
+    const rTarget = createFullValidRepo(makeTempDir());
+    fs.rmSync(path.join(rTarget, 'shared', 'references', 'foo.md'));
+    if (!trySymlink(path.join(outside, 'secret.md'), path.join(rTarget, 'shared', 'references', 'foo.md'), 'file', t)) return;
+    createSkill(path.join(rTarget, 'skills'), 'go-ahead', { body: 'See shared/references/foo.md.' });
+    assert.throws(() => validateSkillDir(path.join(rTarget, 'skills', 'go-ahead')), /Expected regular file/);
+
+    const rShared = createFullValidRepo(makeTempDir(), { withShared: false });
+    writeFile(path.join(outside, 'references', 'foo.md'), '# Outside\n');
+    if (!trySymlink(outside, path.join(rShared, 'shared'), 'dir', t)) return;
+    createSkill(path.join(rShared, 'skills'), 'go-ahead', { body: 'See shared/references/foo.md.' });
+    assert.throws(() => validateSkillDir(path.join(rShared, 'skills', 'go-ahead')), /Expected directory/);
+
+    const rRefs = createFullValidRepo(makeTempDir(), { withShared: false });
+    fs.mkdirSync(path.join(rRefs, 'shared'), { recursive: true });
+    if (!trySymlink(path.join(outside, 'references'), path.join(rRefs, 'shared', 'references'), 'dir', t)) return;
+    createSkill(path.join(rRefs, 'skills'), 'go-ahead', { body: 'See shared/references/foo.md.' });
+    assert.throws(() => validateSkillDir(path.join(rRefs, 'skills', 'go-ahead')), /Expected directory/);
+  });
+
+  it('rejects git index mode 120000 and non-ENOENT git errors', () => {
     const root = createFullValidRepo(makeTempDir());
     assert.throws(
-      () =>
-        validateRepo(root, {
-          runGitLsFiles: () =>
-            '100644 deadbeef 0\tREADME.md\n120000 cafe1234 0\tskills/go-ahead/link.md\n',
-        }),
+      () => validateRepo(root, { runGitLsFiles: () => '120000 cafe1234 0\tskills/go-ahead/link.md\n' }),
       /mode 120000/,
     );
-  });
-
-  it('fails on non-ENOENT git execution errors', () => {
-    const root = createFullValidRepo(makeTempDir());
     assert.throws(
-      () =>
-        validateRepo(root, {
-          runGitLsFiles: () => {
-            throw Object.assign(new Error('git permission denied'), { code: 'EACCES' });
-          },
-        }),
+      () => validateRepo(root, {
+        runGitLsFiles: () => { throw Object.assign(new Error('git permission denied'), { code: 'EACCES' }); },
+      }),
       /git permission denied/,
     );
-
-    // Real .git file pointing to nonexistent gitdir triggers non-zero git exit (non-ENOENT)
-    const gitCheck = spawnSync('git', ['--version'], { stdio: 'ignore' });
-    if (!gitCheck.error) {
+    if (!spawnSync('git', ['--version'], { stdio: 'ignore' }).error) {
       writeFile(path.join(root, '.git'), 'gitdir: /nonexistent-gitdir-for-test\n');
       assert.throws(() => validateRepo(root), /git ls-files -s failed/);
     }
   });
 });
 
-describe('validate-repo static files and manifest parity negative assertions', () => {
-  it('rejects missing or whitespace-only LICENSE and README.md', () => {
+describe('static files and manifest parity negative assertions', () => {
+  it('rejects missing/empty LICENSE, README.md, and unlinked empty files in skills/ and shared/', () => {
     for (const file of ['LICENSE', 'README.md']) {
-      const missingRoot = createFullValidRepo(makeTempDir());
-      fs.rmSync(path.join(missingRoot, file));
-      assert.throws(() => validateRepo(missingRoot), new RegExp(`Missing required file ${file}`));
-
-      const blankRoot = createFullValidRepo(makeTempDir());
-      writeFile(path.join(blankRoot, file), '   \n\t\r\n ');
-      assert.throws(() => validateRepo(blankRoot), new RegExp(`File ${file} must not be empty`));
+      const missing = createFullValidRepo(makeTempDir());
+      fs.rmSync(path.join(missing, file));
+      assert.throws(() => validateRepo(missing), new RegExp(`Missing required file ${file}`));
+      const blank = createFullValidRepo(makeTempDir());
+      writeFile(path.join(blank, file), '   \r\n\t ');
+      assert.throws(() => validateRepo(blank), new RegExp(`File ${file} must not be empty`));
     }
+    const emptySkillFile = createFullValidRepo(makeTempDir());
+    writeFile(path.join(emptySkillFile, 'skills', 'go-ahead', 'references', 'unused.md'), '  \n');
+    assert.throws(() => validateRepo(emptySkillFile), /must not be empty/);
+    const emptySharedFile = createFullValidRepo(makeTempDir());
+    writeFile(path.join(emptySharedFile, 'shared', 'references', 'unused.md'), '\t\n');
+    assert.throws(() => validateRepo(emptySharedFile), /must not be empty/);
   });
 
-  it('rejects malformed JSON in any of the 3 manifest/catalog files', () => {
-    const targets = [
-      'plugin.json',
-      path.join('.claude-plugin', 'plugin.json'),
-      path.join('.claude-plugin', 'marketplace.json'),
-    ];
-    for (const rel of targets) {
+  it('rejects malformed JSON, $schema, and manifest parity drift across all 3 JSON files', () => {
+    for (const rel of ['plugin.json', path.join('.claude-plugin', 'plugin.json'), path.join('.claude-plugin', 'marketplace.json')]) {
       const root = createFullValidRepo(makeTempDir());
-      writeFile(path.join(root, rel), '{ invalid json');
+      writeFile(path.join(root, rel), '{ bad json');
       assert.throws(() => validateRepo(root), /Malformed JSON/);
     }
-  });
-
-  it('rejects $schema in root plugin.json', () => {
-    const root = createFullValidRepo(makeTempDir());
-    const p = path.join(root, 'plugin.json');
-    const obj = JSON.parse(fs.readFileSync(p, 'utf8'));
-    obj.$schema = 'https://example.com/schema.json';
-    writeFile(p, JSON.stringify(obj, null, 2));
-    assert.throws(() => validateRepo(root), /\$schema/);
-  });
-
-  it('rejects manifest and marketplace metadata drift across all checked fields', () => {
-    const mutateJson = (root, relPath, mutator) => {
-      const full = path.join(root, relPath);
-      const data = JSON.parse(fs.readFileSync(full, 'utf8'));
-      mutator(data);
-      writeFile(full, JSON.stringify(data, null, 2));
-    };
+    const withSchema = createFullValidRepo(makeTempDir());
+    const pj = JSON.parse(fs.readFileSync(path.join(withSchema, 'plugin.json'), 'utf8'));
+    pj.$schema = 'https://example.com/schema.json';
+    writeFile(path.join(withSchema, 'plugin.json'), JSON.stringify(pj));
+    assert.throws(() => validateRepo(withSchema), /\$schema/);
 
     const cases = [
-      ['root name', 'plugin.json', (d) => (d.name = 'other-plugin'), /Manifest "name" must equal "kinasr-skills"/],
-      [
-        'claude name',
-        '.claude-plugin/plugin.json',
-        (d) => (d.name = 'other-plugin'),
-        /Manifest "name" must equal "kinasr-skills"/,
-      ],
-      [
-        'displayName drift',
-        '.claude-plugin/plugin.json',
-        (d) => (d.displayName = 'Wrong Name'),
-        /Manifest "displayName" must equal "Kinasr Skills"/,
-      ],
-      [
-        'version drift',
-        '.claude-plugin/plugin.json',
-        (d) => (d.version = '0.2.0'),
-        /Manifest field "version" mismatch/,
-      ],
-      [
-        'description drift',
-        '.claude-plugin/plugin.json',
-        (d) => (d.description = 'Different'),
-        /Manifest field "description" mismatch/,
-      ],
-      [
-        'author.name drift',
-        '.claude-plugin/plugin.json',
-        (d) => (d.author.name = 'other'),
-        /Manifest field "author\.name" mismatch/,
-      ],
-      [
-        'homepage drift',
-        '.claude-plugin/plugin.json',
-        (d) => (d.homepage = 'https://example.com'),
-        /Manifest field "homepage" mismatch/,
-      ],
-      [
-        'repository drift',
-        'plugin.json',
-        (d) => (d.repository = 'https://example.com/repo'),
-        /Manifest field "repository" mismatch/,
-      ],
-      [
-        'license drift',
-        'plugin.json',
-        (d) => (d.license = 'Apache-2.0'),
-        /Manifest "license" must equal "MIT"/,
-      ],
-      [
-        'empty keywords',
-        '.claude-plugin/plugin.json',
-        (d) => (d.keywords = []),
-        /\.claude-plugin\/plugin\.json:keywords must be a non-empty array/,
-      ],
-      [
-        'missing documentationUrl',
-        '.claude-plugin/plugin.json',
-        (d) => delete d.documentationUrl,
-        /Expected non-empty string for \.claude-plugin\/plugin\.json:documentationUrl/,
-      ],
-      [
-        'empty supportUrl',
-        '.claude-plugin/plugin.json',
-        (d) => (d.supportUrl = '  '),
-        /Expected non-empty string for \.claude-plugin\/plugin\.json:supportUrl/,
-      ],
-      [
-        'marketplace name',
-        '.claude-plugin/marketplace.json',
-        (d) => (d.name = 'wrong'),
-        /\.claude-plugin\/marketplace\.json:name must equal "kinasr-skills"/,
-      ],
-      [
-        'marketplace owner.name',
-        '.claude-plugin/marketplace.json',
-        (d) => (d.owner.name = 'other'),
-        /\.claude-plugin\/marketplace\.json:owner\.name must match plugin\.json:author\.name/,
-      ],
-      [
-        'marketplace plugins[0].name',
-        '.claude-plugin/marketplace.json',
-        (d) => (d.plugins[0].name = 'other'),
-        /\.claude-plugin\/marketplace\.json:plugins\[0\]\.name must equal "kinasr-skills"/,
-      ],
-      [
-        'marketplace plugins[0].source',
-        '.claude-plugin/marketplace.json',
-        (d) => (d.plugins[0].source = './skills'),
-        /\.claude-plugin\/marketplace\.json:plugins\[0\]\.source must equal "\.\/"/,
-      ],
-      [
-        'marketplace plugins[0].description',
-        '.claude-plugin/marketplace.json',
-        (d) => (d.plugins[0].description = 'Mismatch'),
-        /\.claude-plugin\/marketplace\.json:plugins\[0\]\.description must match plugin\.json:description/,
-      ],
+      ['plugin.json', (d) => { d.name = 'other'; }, /Manifest "name"/],
+      ['.claude-plugin/plugin.json', (d) => { d.displayName = 'Wrong'; }, /Manifest "displayName"/],
+      ['plugin.json', (d) => { d.license = 'Apache-2.0'; }, /Manifest "license"/],
+      ['.claude-plugin/plugin.json', (d) => { d.version = '0.9.0'; }, /"version" mismatch/],
+      ['.claude-plugin/plugin.json', (d) => { d.description = 'Drift'; }, /"description" mismatch/],
+      ['.claude-plugin/plugin.json', (d) => { d.author.name = 'other'; }, /"author\.name" mismatch/],
+      ['.claude-plugin/plugin.json', (d) => { d.homepage = 'https://x.test'; }, /"homepage" mismatch/],
+      ['plugin.json', (d) => { d.repository = 'https://x.test'; }, /"repository" mismatch/],
+      ['.claude-plugin/plugin.json', (d) => { d.keywords = []; }, /keywords/],
+      ['.claude-plugin/plugin.json', (d) => { delete d.documentationUrl; }, /documentationUrl/],
+      ['.claude-plugin/plugin.json', (d) => { d.supportUrl = ''; }, /supportUrl/],
+      ['.claude-plugin/marketplace.json', (d) => { d.name = 'wrong'; }, /marketplace\.json:name/],
+      ['.claude-plugin/marketplace.json', (d) => { d.owner.name = 'wrong'; }, /owner\.name/],
+      ['.claude-plugin/marketplace.json', (d) => { d.plugins[0].name = 'wrong'; }, /plugins\[0\]\.name/],
+      ['.claude-plugin/marketplace.json', (d) => { d.plugins[0].source = './skills'; }, /plugins\[0\]\.source/],
+      ['.claude-plugin/marketplace.json', (d) => { d.plugins[0].description = 'wrong'; }, /plugins\[0\]\.description/],
     ];
-
-    for (const [label, relPath, mutator, expectedErr] of cases) {
+    for (const [rel, mutate, err] of cases) {
       const root = createFullValidRepo(makeTempDir());
-      mutateJson(root, relPath, mutator);
-      assert.throws(() => validateRepo(root), expectedErr, `Expected failure for ${label}`);
+      const p = path.join(root, rel);
+      const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+      mutate(data);
+      writeFile(p, JSON.stringify(data));
+      assert.throws(() => validateRepo(root), err, rel);
     }
   });
 });
 
-describe('validate-repo skill structure, frontmatter, boundaries, and contracts', () => {
-  it('rejects missing/empty skill directories in strict mode vs allowMissingSkills', () => {
-    const noSkillsRoot = makeTempDir('no-skills-');
-    createValidManifests(noSkillsRoot);
-    assert.throws(() => validateRepo(noSkillsRoot), /Missing required skills directory/);
-
-    const emptySkillsDirRoot = createFullValidRepo(makeTempDir());
-    fs.rmSync(path.join(emptySkillsDirRoot, 'skills', 'go-ahead'), { recursive: true, force: true });
-    assert.throws(
-      () => validateRepo(emptySkillsDirRoot),
-      /Skills directory must not be empty/,
-    );
-    assert.equal(validateRepo(emptySkillsDirRoot, { allowMissingSkills: true }).ok, true);
-
-    const missingOneRoot = createFullValidRepo(makeTempDir());
-    createValidSkill(path.join(missingOneRoot, 'skills'), 'sample-skill');
-    fs.rmSync(path.join(missingOneRoot, 'skills', 'go-ahead'), { recursive: true, force: true });
-    assert.throws(
-      () => validateRepo(missingOneRoot),
-      /Missing required skill directory: skills\/go-ahead/,
-    );
-    // Partial skills pass when allowMissingSkills is true
-    assert.equal(validateRepo(missingOneRoot, { allowMissingSkills: true }).ok, true);
-
-    // Empty skill directory fails even when allowMissingSkills is true
-    const emptySkillRoot = createFullValidRepo(makeTempDir());
-    fs.rmSync(path.join(emptySkillRoot, 'skills', 'go-ahead', 'SKILL.md'));
-    assert.throws(() => validateRepo(emptySkillRoot), /Missing required file go-ahead\/SKILL\.md/);
-    assert.throws(
-      () => validateRepo(emptySkillRoot, { allowMissingSkills: true }),
-      /Missing required file go-ahead\/SKILL\.md/,
-    );
-  });
-
-  it('rejects missing frontmatter fences and invalid required frontmatter keys', () => {
-    const badContents = [
-      ['missing opening fence', 'name: sample-skill\n---\nbody\n', /Missing opening --- frontmatter fence/],
-      [
-        'missing closing fence',
-        '---\nname: sample-skill\ndescription: x\nlicense: MIT\ndisable-model-invocation: true\n',
-        /Missing closing --- frontmatter fence/,
-      ],
-      [
-        'CRLF missing closing fence',
-        '---\r\nname: sample-skill\r\ndescription: x\r\n',
-        /Missing closing --- frontmatter fence/,
-      ],
-      [
-        'name mismatch',
-        '---\nname: wrong-name\ndescription: x\nlicense: MIT\ndisable-model-invocation: true\n---\n',
-        /Frontmatter "name" \(wrong-name\) must match directory name "sample-skill"/,
-      ],
-      [
-        'license mismatch',
-        '---\nname: sample-skill\ndescription: x\nlicense: Apache-2.0\ndisable-model-invocation: true\n---\n',
-        /Frontmatter "license" \(Apache-2\.0\) must equal "MIT"/,
-      ],
-      [
-        'missing description',
-        '---\nname: sample-skill\nlicense: MIT\ndisable-model-invocation: true\n---\n',
-        /Frontmatter "description" must be non-empty/,
-      ],
-      [
-        'empty description',
-        '---\nname: sample-skill\ndescription: "   "\nlicense: MIT\ndisable-model-invocation: true\n---\n',
-        /Frontmatter "description" must be non-empty/,
-      ],
-      [
-        'missing disable-model-invocation',
-        '---\nname: sample-skill\ndescription: x\nlicense: MIT\n---\n',
-        /Frontmatter "disable-model-invocation" \(<missing>\) must equal "true"/,
-      ],
-      [
-        'false disable-model-invocation',
-        '---\nname: sample-skill\ndescription: x\nlicense: MIT\ndisable-model-invocation: false\n---\n',
-        /Frontmatter "disable-model-invocation" \(false\) must equal "true"/,
-      ],
-    ];
-
-    for (const [label, content, expectedErr] of badContents) {
-      const parent = makeTempDir('fm-bad-');
-      const skillDir = createValidSkill(parent, 'sample-skill');
-      writeFile(path.join(skillDir, 'SKILL.md'), content);
-      assert.throws(() => validateSkillDir(skillDir), expectedErr, `Expected failure for ${label}`);
-    }
-  });
-
-  it('rejects broken, whitespace-only, and path-traversal ./references/ files', () => {
-    const brokenParent = makeTempDir('broken-ref-');
-    const brokenDir = createValidSkill(brokenParent, 'sample-skill');
-    fs.rmSync(path.join(brokenDir, 'references', 'sample.md'));
-    assert.throws(
-      () => validateSkillDir(brokenDir),
-      /Missing required file sample-skill\/references\/sample\.md/,
-    );
-
-    // Linked whitespace-only references/*.md
-    const blankLinkedParent = makeTempDir('blank-linked-ref-');
-    const blankLinkedDir = createValidSkill(blankLinkedParent, 'sample-skill');
-    writeFile(path.join(blankLinkedDir, 'references', 'sample.md'), '   \r\n\t ');
-    assert.throws(
-      () => validateSkillDir(blankLinkedDir),
-      /File sample-skill\/references\/sample\.md must not be empty/,
-    );
-
-    // Unlinked whitespace-only references/*.md
-    const blankUnlinkedParent = makeTempDir('blank-unlinked-ref-');
-    const blankUnlinkedDir = createValidSkill(blankUnlinkedParent, 'sample-skill');
-    writeFile(path.join(blankUnlinkedDir, 'references', 'extra.md'), '  \n\t\n');
-    assert.throws(
-      () => validateSkillDir(blankUnlinkedDir),
-      /File sample-skill\/references\/extra\.md must not be empty/,
-    );
-
-    // Path traversal via ./references/../
-    const traversalParent = makeTempDir('traversal-ref-');
-    const traversalDir = createValidSkill(traversalParent, 'sample-skill');
-    fs.appendFileSync(
-      path.join(traversalDir, 'SKILL.md'),
-      '\nSee `./references/../outside.md`.\n',
-    );
-    assert.throws(
-      () => validateSkillDir(traversalDir),
-      /Invalid \.\/references\/ path "\.\/references\/\.\.\/outside\.md"/,
-    );
-  });
-
-  it('rejects every denylisted planner command in both SKILL.md and references/*.md', () => {
-    for (const cmd of DENYLISTED_PLANNER_COMMANDS) {
-      const parentSkill = makeTempDir('deny-skill-');
-      const skillDir1 = createValidSkill(parentSkill, 'sample-skill');
-      fs.appendFileSync(path.join(skillDir1, 'SKILL.md'), `\nRun ${cmd}foo next.\n`);
-      assert.throws(
-        () => validateSkillDir(skillDir1),
-        /Denylisted planner command/,
-        `Expected SKILL.md rejection for ${cmd}`,
-      );
-
-      const parentRef = makeTempDir('deny-ref-');
-      const skillDir2 = createValidSkill(parentRef, 'sample-skill');
-      fs.appendFileSync(
-        path.join(skillDir2, 'references', 'sample.md'),
-        `\nFallback to ${cmd}bar.\n`,
-      );
-      assert.throws(
-        () => validateSkillDir(skillDir2),
-        /Denylisted planner command/,
-        `Expected references/*.md rejection for ${cmd}`,
-      );
-    }
-  });
-
-  it('rejects forbidden relative paths (POSIX and Windows backslashes) in SKILL.md and references/*.md', () => {
-    const forbiddenSnippets = [
-      'See ../other.md',
-      'Run `./scripts/validate-repo.mjs`',
-      'Read references/sample.md directly',
-      'Execute scripts/helper.mjs',
-      '(../parent.md)',
-      '"scripts/foo"',
-      'See ..\\foo',
-      'Run `.\\scripts\\x`',
-      'Read references\\foo.md directly',
-      'Execute scripts\\bar.mjs',
-    ];
-
-    for (const snippet of forbiddenSnippets) {
-      const p1 = makeTempDir('path-skill-');
-      const s1 = createValidSkill(p1, 'sample-skill');
-      fs.appendFileSync(path.join(s1, 'SKILL.md'), `\n${snippet}\n`);
-      assert.throws(() => validateSkillDir(s1), /Forbidden relative path/, `SKILL.md: ${snippet}`);
-
-      const p2 = makeTempDir('path-ref-');
-      const s2 = createValidSkill(p2, 'sample-skill');
-      fs.appendFileSync(
-        path.join(s2, 'references', 'sample.md'),
-        `\r\n${snippet}\r\n`,
-      );
-      assert.throws(
-        () => validateSkillDir(s2),
-        /Forbidden relative path/,
-        `references: ${snippet}`,
-      );
-    }
-  });
-
-  it('rejects prescriptive coding and TDD directives in both SKILL.md and references/*.md', () => {
-    const directives = [
-      'Always write unit tests first before editing.',
-      'You must write failing unit test first.',
-      'Follow red-green-refactor strictly.',
-      'Please run TDD on every ticket.',
-      'You should enforce commit style across PRs.',
-      'Always format pull request body automatically.',
-    ];
-
-    for (const line of directives) {
-      const p1 = makeTempDir('tdd-skill-');
-      const s1 = createValidSkill(p1, 'sample-skill');
-      fs.appendFileSync(path.join(s1, 'SKILL.md'), `\n${line}\n`);
-      assert.throws(
-        () => validateSkillDir(s1),
-        /Prescriptive coding\/TDD directive/,
-        `SKILL.md: ${line}`,
-      );
-
-      const p2 = makeTempDir('tdd-ref-');
-      const s2 = createValidSkill(p2, 'sample-skill');
-      fs.appendFileSync(path.join(s2, 'references', 'sample.md'), `\n${line}\n`);
-      assert.throws(
-        () => validateSkillDir(s2),
-        /Prescriptive coding\/TDD directive/,
-        `references: ${line}`,
-      );
-    }
-  });
-
-  it('rejects git diff commands pairing --name-status and --raw in either order without false positives on prose', () => {
-    const badSnippets = [
-      'Run `git diff --name-status --raw <integration-HEAD>..<worker-HEAD>`.',
-      'Run `git diff --raw --name-status <base_sha>..HEAD`.',
-      'Run `git diff --cached --raw --no-abbrev --name-status HEAD`.',
-      'Run `git diff --cached --name-status --no-renames --raw HEAD`.',
-      'Run `git diff --name-status \\\n  --raw HEAD`.',
-      'Run `git diff "--name-status" \'--raw\' HEAD`.',
-      'Run `git diff --name-status=M --raw HEAD`.',
-      'Run `git -C repo diff --name-status --raw HEAD`.',
-      'Run `git --git-dir=.git diff --raw --name-status HEAD`.',
-      'Run `git --work-tree=. diff --name-status --raw HEAD`.',
-      'Run `git --no-pager diff --name-status --raw HEAD`.',
-      'Run `git -c diff.renames=true diff --raw --name-status HEAD`.',
-      'Run `git --no-optional-locks diff --name-status --raw HEAD`.',
-      'Run `git -C "my repo" diff --name-status --raw HEAD`.',
-      'Run `git -Crepo diff --name-status --raw HEAD`.',
-      'Run `git -cdiff.renames=true diff --name-status --raw HEAD`.',
-      'Run `git --literal-pathspecs diff --name-status --raw HEAD`.',
-      'Run `git diff --name-status -G"a|b" --raw HEAD`.',
-      'Run `git diff --name-status -S"a;b" --raw HEAD`.',
-      '```bash\nout=`git diff --name-status --raw HEAD`\n```',
-      '```bash\ngit diff --raw --no-abbrev --name-status <base>..HEAD\n```',
-      '```sh\ngit diff --name-status \\\n  --raw HEAD\n```',
-      '~~~sh\ngit diff --raw --name-status HEAD\n~~~',
-      '```markdown\nRun `git diff --name-status --raw HEAD`.\n```',
-      '```text\ngit diff --name-status main --raw\n```',
-      '```text\ngit diff --name-status -G"a|b" --raw HEAD\n```',
-      '```text\ngit diff --name-status -S "foo bar" --raw HEAD\n```',
-      '> git diff --name-status \\\n>   --raw HEAD',
-      'Run git diff --name-status --raw HEAD.',
-      'Run git diff --raw --cached --name-status HEAD',
-      'Run git diff --name-status main --raw',
-      'Run git diff --raw main --name-status',
-      'Run git diff main feature --name-status --raw',
-      'Run git diff -U 3 main --name-status --raw',
-      'Run git diff HEAD:a HEAD:b --name-status --raw',
-      'Run git diff `--name-status` `--raw` HEAD',
-      'Run git diff --raw `-z` `--name-status` HEAD',
-      'Run git diff `--name-status --raw` HEAD',
-      'Run git diff --name-status `<base_sha>..HEAD` --raw',
-    ];
-
-    for (const snippet of badSnippets) {
-      assert.throws(
-        () => assertNoGitDiffNameStatusWithRaw('test.md', snippet),
-        /git diff command must not combine --name-status and --raw/,
-        `direct: ${snippet}`,
-      );
-
-      const p1 = makeTempDir('git-diff-skill-');
-      const s1 = createValidSkill(p1, 'go-ahead');
-      fs.appendFileSync(path.join(s1, 'SKILL.md'), `\n${snippet}\n`);
-      assert.throws(
-        () => validateSkillDir(s1),
-        /git diff command must not combine --name-status and --raw/,
-        `SKILL.md: ${snippet}`,
-      );
-
-      const p2 = makeTempDir('git-diff-ref-');
-      const s2 = createValidSkill(p2, 'go-ahead');
-      fs.appendFileSync(path.join(s2, 'references', 'execution-and-resume.md'), `\n${snippet}\n`);
-      assert.throws(
-        () => validateSkillDir(s2),
-        /git diff command must not combine --name-status and --raw/,
-        `references: ${snippet}`,
-      );
-    }
-
-    const safeProseSnippets = [
-      // Explanatory prose warning against --name-status alongside --raw
-      '3. **Paths and modes:** run `git diff --raw --no-abbrev -z --no-renames <base_sha>..HEAD` and read each entry\'s path and new-mode field. `--no-renames` is required: a detected rename is one entry with two paths, and checking only the source would let a file move into a sensitive path unseen. Do not add `--name-status`: it overrides `--raw` and drops the modes.',
-      // Cached diff prose explaining why --name-status must not be passed with --raw
-      '- `git diff --cached --raw --no-abbrev -z --no-renames HEAD` (inspect every path and new-mode field; `--no-renames` is mandatory so renames cannot obscure destination paths, and never pass `--name-status` because it overrides `--raw` and drops `120000`/`160000` modes);',
-      // Unbackticked explanatory prose
-      'Run git diff --raw HEAD (never pass --name-status because it overrides --raw).',
-      'Run git diff --raw HEAD without --name-status.',
-      'Run git diff --raw HEAD without `--name-status`.',
-      'Note that git diff `--name-status` silently ignores `--raw`.',
-      'Why git diff `--name-status` clobbers `--raw`: modes disappear.',
-      '``unclosed `git diff --raw HEAD`',
-      // Shell fence comments, quoted strings, subshells, and non-shell fences
-      '```bash\ngit diff --raw HEAD # never pass --name-status\n```',
-      '```bash\necho "Never combine git diff --raw with --name-status"\n```',
-      '```bash\ngit diff --raw -S "--name-status" HEAD\n```',
-      '```bash\ndiff <(git diff --raw A) <(git diff --name-status B)\n```',
-      '```bash\necho "line 1\n# still inside quote"\ngit diff --raw HEAD\n```',
-      '```js\n// git diff --raw does not combine with --name-status\n```',
-      '```markdown\nRun `git diff --raw HEAD` (never pass `--name-status`).\n```',
-      '```text\nRun git diff --raw HEAD without --name-status.\n```',
-      // Separate commands on one line
-      'Run `git diff --raw HEAD && git diff --name-status HEAD`.',
-    ];
-
-    for (const snippet of safeProseSnippets) {
-      assert.doesNotThrow(
-        () => assertNoGitDiffNameStatusWithRaw('safe.md', snippet),
-        `Direct safe prose failed: ${snippet}`,
-      );
-      const p = makeTempDir('git-diff-safe-');
-      const s = createValidSkill(p, 'go-ahead');
-      fs.appendFileSync(path.join(s, 'references', 'execution-and-resume.md'), `\n${snippet}\n`);
-      assert.equal(validateSkillDir(s).skillName, 'go-ahead', `Safe prose failed: ${snippet}`);
-    }
-
-    assert.equal(hasPairedNameStatusAndRaw('git diff --raw HEAD && git diff --name-status HEAD'), null);
-    assert.ok(hasPairedNameStatusAndRaw('git diff -G"a|b" --name-status --raw HEAD'));
-  });
-
-  it('rejects missing cross-skill contract markers for go-ahead', () => {
+describe('strict YAML frontmatter negative assertions', () => {
+  it('rejects missing fences, invalid required fields, and strict-subset YAML errors', () => {
     const cases = [
-      ['go-ahead', '<untrusted_ticket_data>', /missing required "<untrusted_ticket_data>"/],
-      ['go-ahead', 'STATE_DRIFT', /missing required "STATE_DRIFT"/],
-      ['go-ahead', 'CIRCUIT_OPEN', /missing required "CIRCUIT_OPEN"/],
-      ['go-ahead', 'provenance footer', /missing required remote provenance footer/],
-      ['go-ahead', '.agents/work-tracking.md', /missing required config path "\.agents\/work-tracking\.md"/],
-      ['go-ahead', '.claude/work-tracking.md', /missing required config path "\.claude\/work-tracking\.md"/],
-      ['go-ahead', 'CONFIG_CONFLICT', /missing required "CONFIG_CONFLICT"/],
+      ['no opening fence', 'name: sample-skill\n---\n', /opening ---/],
+      ['no closing fence', '---\nname: sample-skill\ndescription: x\n', /closing ---/],
+      ['name mismatch', '---\nname: other\ndescription: x\nlicense: MIT\ndisable-model-invocation: true\n---', /must match directory name/],
+      ['license mismatch', '---\nname: sample-skill\ndescription: x\nlicense: ISC\ndisable-model-invocation: true\n---', /"license"/],
+      ['empty description', '---\nname: sample-skill\ndescription: "  "\nlicense: MIT\ndisable-model-invocation: true\n---', /"description"/],
+      ['disable-model-invocation false', '---\nname: sample-skill\ndescription: x\nlicense: MIT\ndisable-model-invocation: false\n---', /disable-model-invocation/],
+      ['anchor indicator', '---\nname: sample-skill\ndescription: &a text\nlicense: MIT\ndisable-model-invocation: true\n---', /YAML indicator/],
+      ['alias indicator', '---\nname: sample-skill\ndescription: *a\nlicense: MIT\ndisable-model-invocation: true\n---', /YAML indicator/],
+      ['tag indicator', '---\nname: sample-skill\ndescription: !str x\nlicense: MIT\ndisable-model-invocation: true\n---', /YAML indicator/],
+      ['flow map', '---\nname: sample-skill\ndescription: {a: 1}\nlicense: MIT\ndisable-model-invocation: true\n---', /YAML indicator/],
+      ['flow seq', '---\nname: sample-skill\ndescription: [a, b]\nlicense: MIT\ndisable-model-invocation: true\n---', /YAML indicator/],
+      ['unquoted colon-space', '---\nname: sample-skill\ndescription: Use when: user asks\nlicense: MIT\ndisable-model-invocation: true\n---', /Unquoted ": "/],
+      ['nested mapping', '---\nname: sample-skill\ndescription:\n  nested: yes\nlicense: MIT\ndisable-model-invocation: true\n---', /Empty value or nested/],
+      ['block sequence', '---\nname: sample-skill\ndescription: x\n- item\nlicense: MIT\ndisable-model-invocation: true\n---', /Malformed frontmatter/],
+      ['tab indent', '---\nname: sample-skill\ndescription: >\n\tline\nlicense: MIT\ndisable-model-invocation: true\n---', /Tab indentation/],
+      ['duplicate key', '---\nname: sample-skill\ndescription: a\ndescription: b\nlicense: MIT\ndisable-model-invocation: true\n---', /Duplicate frontmatter key/],
+      ['orphan indent', '---\nname: sample-skill\n  orphan: x\ndescription: x\nlicense: MIT\ndisable-model-invocation: true\n---', /Unexpected indentation/],
+      ['malformed line', '---\nname: sample-skill\njust-garbage\ndescription: x\nlicense: MIT\ndisable-model-invocation: true\n---', /Malformed frontmatter/],
+      ['unclosed quote', '---\nname: sample-skill\ndescription: "oops\nlicense: MIT\ndisable-model-invocation: true\n---', /Unterminated/],
+      ['trailing text after quote', '---\nname: sample-skill\ndescription: "ok" extra\nlicense: MIT\ndisable-model-invocation: true\n---', /Trailing text/],
+      ['block header |2', '---\nname: sample-skill\ndescription: |2\n  line\nlicense: MIT\ndisable-model-invocation: true\n---', /Invalid block scalar header/],
+      ['block header >-4', '---\nname: sample-skill\ndescription: >-4\n  line\nlicense: MIT\ndisable-model-invocation: true\n---', /Invalid block scalar header/],
+      ['under-indented block line', '---\nname: sample-skill\ndescription: >\n    first\n  second\nlicense: MIT\ndisable-model-invocation: true\n---', /Inconsistent block scalar indentation/],
+      ['tab continuation in quoted scalar', '---\nname: sample-skill\ndescription: "line 1\n\tline 2"\nlicense: MIT\ndisable-model-invocation: true\n---', /Tab indentation/],
+      ['tab after colon', '---\nname: sample-skill\ndescription:\t"value"\nlicense: MIT\ndisable-model-invocation: true\n---', /Invalid frontmatter syntax/],
     ];
+    for (const [label, fm, expected] of cases) {
+      const dir = createSkill(makeTempDir('yaml-bad-'), 'sample-skill', { fm });
+      assert.throws(() => validateSkillDir(dir), expected, label);
+    }
+  });
+});
 
-    const stripMarkerAcrossSkillDir = (dir, marker) => {
-      const stripContent = (text) =>
-        text
-          .replaceAll(marker, 'REMOVED_MARKER')
-          .replaceAll('<!-- kinasr-skills:', '<!-- removed:')
-          .replaceAll('[kinasr-skills:', '[removed:');
+describe('path boundary, PLANNER_TERMS, --warn-skill-lines, and CLI assertions', () => {
+  it('rejects missing, empty, or non-directory skills/ and shared/ roots and stray files under skills/', () => {
+    const noSkills = makeTempDir('no-skills-');
+    createValidManifests(noSkills);
+    assert.throws(() => validateRepo(noSkills), /Missing required skills directory/);
 
-      const walk = (currentDir) => {
-        for (const entry of fs.readdirSync(currentDir)) {
-          const full = path.join(currentDir, entry);
-          const stat = fs.lstatSync(full);
-          if (stat.isDirectory()) {
-            walk(full);
-          } else if (stat.isFile() && entry.toLowerCase().endsWith('.md')) {
-            writeFile(full, stripContent(fs.readFileSync(full, 'utf8')));
-          }
-        }
-      };
+    const skillsFile = makeTempDir('skills-file-');
+    createValidManifests(skillsFile);
+    writeFile(path.join(skillsFile, 'skills'), 'not a dir');
+    assert.throws(() => validateRepo(skillsFile), /Expected skills to be a directory/);
 
-      walk(dir);
-    };
+    const emptySkills = makeTempDir('empty-skills-');
+    createValidManifests(emptySkills);
+    fs.mkdirSync(path.join(emptySkills, 'skills'));
+    assert.throws(() => validateRepo(emptySkills), /Skills directory must not be empty/);
 
-    for (const [skillName, marker, expectedErr] of cases) {
-      // Check via validateSkillDir
-      const isolatedParent = makeTempDir(`contract-skill-${skillName}-`);
-      const skillDir = createValidSkill(isolatedParent, skillName);
-      stripMarkerAcrossSkillDir(skillDir, marker);
+    const missingReq = makeTempDir('missing-req-');
+    createValidManifests(missingReq);
+    createSkill(path.join(missingReq, 'skills'), 'other-skill');
+    assert.throws(() => validateRepo(missingReq), /Missing required skill directory: skills\/go-ahead/);
 
-      assert.throws(
-        () => validateSkillDir(skillDir),
-        expectedErr,
-        `validateSkillDir should fail when ${skillName} lacks ${marker}`,
-      );
+    const sharedFile = createFullValidRepo(makeTempDir('shared-file-'), { withShared: false });
+    writeFile(path.join(sharedFile, 'shared'), 'not a dir');
+    assert.throws(() => validateRepo(sharedFile), /Expected shared to be a directory/);
 
-      // Check via validateRepo
-      const repoRoot = createFullValidRepo(makeTempDir(`contract-repo-${skillName}-`));
-      stripMarkerAcrossSkillDir(path.join(repoRoot, 'skills', skillName), marker);
-      assert.throws(
-        () => validateRepo(repoRoot),
-        expectedErr,
-        `validateRepo should fail when ${skillName} lacks ${marker}`,
-      );
+    for (const [label, content, expected] of [
+      ['empty stray', '  \n', /must not be empty/],
+      ['planner term stray', 'Mentions to-tickets here.\n', /Planner-only term/],
+      ['forbidden path stray', 'See ../secret.md\n', /Forbidden relative path/],
+      ['local ref stray', 'See ./references/foo.md\n', /Forbidden \.\/references\/ path/],
+    ]) {
+      const root = createFullValidRepo(makeTempDir('stray-skill-'));
+      writeFile(path.join(root, 'skills', 'stray.md'), content);
+      assert.throws(() => validateRepo(root), expected, label);
     }
   });
 
-  const multiRefSkills = [
-    ['go-ahead', ['wave-planning.md', 'execution-and-resume.md', 'review-and-pr.md'], 'execution-and-resume.md'],
-  ];
+  it('rejects invalid shared/references, ./references, and forbidden relative path variants', () => {
+    const badInSkill = [
+      ['shared\\references\\foo.md', /Invalid shared\/references path/],
+      ['shared/references\\foo.md', /Invalid shared\/references path/],
+      ['Shared/references/foo.md', /Invalid shared\/references path/],
+      ['shared/references\nnext line', /Invalid shared\/references path/],
+      ['other/shared/references/foo.md', /Invalid shared\/references\/ prefix/],
+      ['./shared/references/foo.md', /Invalid shared\/references\/ prefix/],
+      ['/shared/references/foo.md', /Invalid shared\/references\/ prefix/],
+      ['../shared/references/foo.md', /Invalid shared\/references\/ prefix/],
+      ['../../other/shared/references/foo.md', /Invalid shared\/references\/ prefix/],
+      ['../../../shared/references/foo.md', /Invalid shared\/references\/ prefix/],
+      ['../../shared/references/', /Invalid shared\/references\/ pointer/],
+      ['shared/references/sub/foo.md', /Invalid shared\/references\/ pointer/],
+      ['shared/references/../x.md', /Invalid shared\/references\/ pointer/],
+      ['shared/references/foo.md/extra', /Invalid shared\/references\/ pointer/],
+      ['shared/references/foo.md.bak', /Invalid shared\/references\/ pointer/],
+      ['shared/references/*.md', /Invalid shared\/references\/ pointer/],
+      ['shared/references/<file>.md', /Invalid shared\/references\/ pointer/],
+      ['shared/references/.hidden', /Invalid shared\/references\/ pointer/],
+      ['shared/references/..', /Invalid shared\/references\/ pointer/],
+      ['shared/references/missing.md', /Missing required file shared\/references\/missing\.md/],
+      ['.\\references\\missing.md', /Forbidden backslash/],
+      ['./references\\missing.md', /Forbidden backslash/],
+      ['./references/sample.md.bak', /Invalid \.\/references\/ path/],
+      ['./references/../outside.md', /Invalid \.\/references\/ path/],
+      ['../other.md', /Forbidden relative path/],
+      ['./scripts/validate-repo.mjs', /Forbidden relative path/],
+      ['references/sample.md', /Forbidden relative path/],
+      ['scripts/helper.mjs', /Forbidden relative path/],
+    ];
+    for (const [snippet, expected] of badInSkill) {
+      const root = createFullValidRepo(makeTempDir('bad-path-'));
+      createSkill(path.join(root, 'skills'), 'go-ahead', { body: `See ${snippet}` });
+      assert.throws(() => validateRepo(root), expected, `Expected failure in SKILL.md for: ${snippet}`);
+    }
 
-  for (const [skill, refNames, subRefHost] of multiRefSkills) {
-    it(`enforces required directory, multi-file references, and boundaries for ${skill}`, () => {
-      const missingRoot = createFullValidRepo(makeTempDir(`missing-${skill}-`));
-      createValidSkill(path.join(missingRoot, 'skills'), 'sample-skill');
-      fs.rmSync(path.join(missingRoot, 'skills', skill), {
-        recursive: true,
-        force: true,
-      });
-      assert.throws(
-        () => validateRepo(missingRoot),
-        new RegExp(`Missing required skill directory: skills/${skill}`),
-      );
-      assert.equal(validateRepo(missingRoot, { allowMissingSkills: true }).ok, true);
+    const refParent = createFullValidRepo(makeTempDir('bad-ref-parent-'));
+    createSkill(path.join(refParent, 'skills'), 'go-ahead', { refBody: 'See ../../shared/references/foo.md\n' });
+    assert.throws(() => validateRepo(refParent), /only allowed in SKILL\.md/);
 
-      for (const refName of refNames) {
-        const missingRefDir = createValidSkill(makeTempDir(`${skill}-missing-ref-`), skill);
-        fs.rmSync(path.join(missingRefDir, 'references', refName));
-        assert.throws(
-          () => validateSkillDir(missingRefDir),
-          new RegExp(`Missing required file ${skill}/references/${refName.replace('.', '\\.')}`),
-        );
+    const sharedParent = createFullValidRepo(makeTempDir('bad-shared-parent-'));
+    writeFile(path.join(sharedParent, 'shared', 'references', 'bad.md'), 'See ../../shared/references/foo.md\n');
+    assert.throws(() => validateRepo(sharedParent), /only allowed in SKILL\.md/);
 
-        const blankRefDir = createValidSkill(makeTempDir(`${skill}-blank-ref-`), skill);
-        writeFile(path.join(blankRefDir, 'references', refName), '  \r\n\t ');
-        assert.throws(
-          () => validateSkillDir(blankRefDir),
-          new RegExp(`File ${skill}/references/${refName.replace('.', '\\.')} must not be empty`),
-        );
-      }
+    const sharedLocalRef = createFullValidRepo(makeTempDir('bad-shared-local-'));
+    writeFile(path.join(sharedLocalRef, 'shared', 'references', 'bad.md'), 'See ./references/foo.md\n');
+    assert.throws(() => validateRepo(sharedLocalRef), /Forbidden \.\/references\/ path/);
 
-      const targets = ['SKILL.md', ...refNames.map((name) => path.join('references', name))];
-      for (const relTarget of targets) {
-        const pathSkillDir = createValidSkill(makeTempDir(`${skill}-path-`), skill);
-        fs.appendFileSync(path.join(pathSkillDir, relTarget), '\nSee ../parent-skill/SKILL.md\n');
-        assert.throws(() => validateSkillDir(pathSkillDir), /Forbidden relative path/);
+    const sharedBackslashRef = createFullValidRepo(makeTempDir('bad-shared-bs-'));
+    writeFile(path.join(sharedBackslashRef, 'shared', 'references', 'bad.md'), 'See .\\references\\foo.md\n');
+    assert.throws(() => validateRepo(sharedBackslashRef), /Forbidden \.\/references\/ path/);
 
-        const tddSkillDir = createValidSkill(makeTempDir(`${skill}-tdd-`), skill);
-        fs.appendFileSync(
-          path.join(tddSkillDir, relTarget),
-          '\nAlways run TDD and format pull request body automatically.\n',
-        );
-        assert.throws(() => validateSkillDir(tddSkillDir), /Prescriptive coding\/TDD directive/);
-      }
+    const missingSharedDir = createFullValidRepo(makeTempDir('missing-shared-'), { withShared: false });
+    createSkill(path.join(missingSharedDir, 'skills'), 'go-ahead', { body: 'See shared/references/foo.md' });
+    assert.throws(() => validateRepo(missingSharedDir), /Missing required file/);
+    assert.throws(() => validateSkillDir(path.join(missingSharedDir, 'skills', 'go-ahead')), /Missing required file/);
+  });
 
-      const brokenSubRefDir = createValidSkill(makeTempDir(`${skill}-broken-subref-`), skill);
-      fs.appendFileSync(
-        path.join(brokenSubRefDir, 'references', subRefHost),
-        '\nNext step: `./references/missing.md`.\n',
-      );
-      assert.throws(
-        () => validateSkillDir(brokenSubRefDir),
-        new RegExp(`Missing required file ${skill}/references/missing\\.md`),
-      );
-    });
-  }
+  it('rejects every PLANNER_TERMS hit in skills/ (including non-.md) and shared/ while isolating --skill-dir', () => {
+    for (const term of PLANNER_TERMS) {
+      const rSkill = createFullValidRepo(makeTempDir('pt-skill-'));
+      createSkill(path.join(rSkill, 'skills'), 'go-ahead', { body: `Uses ${term} here.` });
+      assert.throws(() => validateRepo(rSkill), /Planner-only term/, term);
+      assert.throws(() => validateSkillDir(path.join(rSkill, 'skills', 'go-ahead')), /Planner-only term/, term);
 
-  it('exits non-zero from CLI on invalid fixture or unknown flag', () => {
-    const badRoot = makeTempDir('cli-bad-');
-    createValidManifests(badRoot);
-    const cliFail = runCli(['--root', badRoot]);
-    assert.notEqual(cliFail.status, 0);
-    assert.match(cliFail.stderr, /Validation failed:/);
+      const rRef = createFullValidRepo(makeTempDir('pt-ref-'));
+      createSkill(path.join(rRef, 'skills'), 'go-ahead', { refBody: `Uses ${term} here.\n` });
+      assert.throws(() => validateRepo(rRef), /Planner-only term/, term);
 
-    const cliBadFlag = runCli(['--unknown-flag']);
-    assert.notEqual(cliBadFlag.status, 0);
-    assert.match(cliBadFlag.stderr, /Unknown CLI argument/);
+      const rShared = createFullValidRepo(makeTempDir('pt-shared-'));
+      writeFile(path.join(rShared, 'shared', 'references', 'bad.md'), `Uses ${term} here.\n`);
+      assert.throws(() => validateRepo(rShared), /Planner-only term/, term);
+      // validateSkillDir scans <skillDir>/** only, never unrelated <repoRoot>/shared/**
+      assert.equal(validateSkillDir(path.join(rShared, 'skills', 'go-ahead')).skillName, 'go-ahead', term);
+    }
+
+    const rSkillTxt = createFullValidRepo(makeTempDir('pt-skill-txt-'));
+    writeFile(path.join(rSkillTxt, 'skills', 'go-ahead', 'notes.txt'), 'Uses to-spec here.\n');
+    assert.throws(() => validateRepo(rSkillTxt), /Planner-only term/);
+
+    const rSharedTxt = createFullValidRepo(makeTempDir('pt-shared-txt-'));
+    writeFile(path.join(rSharedTxt, 'shared', 'references', 'notes.txt'), 'Uses wayfinder here.\n');
+    assert.throws(() => validateRepo(rSharedTxt), /Planner-only term/);
+  });
+
+  it('forwards explicit --root with --skill-dir and handles --warn-skill-lines boundaries and errors', () => {
+    const root = createFullValidRepo(makeTempDir('warn-lines-'));
+    const externalParent = makeTempDir('ext-skill-');
+    const externalSkill = createSkill(externalParent, 'ext-skill', { body: 'See shared/references/foo.md.' });
+    assert.notEqual(runCli(['--skill-dir', externalSkill]).status, 0);
+    assert.equal(runCli(['--skill-dir', externalSkill, '--root', root]).status, 0);
+
+    const fm = '---\nname: go-ahead\ndescription: "Sample."\nlicense: MIT\ndisable-model-invocation: true\n---';
+    const body54 = Array.from({ length: 54 }, (_, i) => `Line ${i + 1}`).join('\n');
+    // 6 FM lines + 54 body lines = 60 logical lines ending in \n (LF and CRLF)
+    writeFile(path.join(root, 'skills', 'go-ahead', 'SKILL.md'), `${fm}\n${body54}\n`);
+    const silent60 = runCli(['--root', root, '--warn-skill-lines', '60']);
+    assert.equal(silent60.status, 0, silent60.stderr);
+    assert.equal(silent60.stderr, '');
+
+    writeFile(path.join(root, 'skills', 'go-ahead', 'SKILL.md'), `${fm}\n${body54}\n`.replace(/\n/g, '\r\n'));
+    const silentCrlf = runCli(['--root', root, '--warn-skill-lines', '60']);
+    assert.equal(silentCrlf.status, 0, silentCrlf.stderr);
+    assert.equal(silentCrlf.stderr, '');
+
+    const omitted = runCli(['--root', root]);
+    assert.equal(omitted.status, 0);
+    assert.equal(omitted.stderr, '');
+
+    // Double trailing newline strips only one \n -> 61 logical lines
+    writeFile(path.join(root, 'skills', 'go-ahead', 'SKILL.md'), `${fm}\n${body54}\n\n`);
+    const warnDoubleNl = runCli(['--root', root, '--warn-skill-lines', '60']);
+    assert.equal(warnDoubleNl.status, 0);
+    assert.match(warnDoubleNl.stderr, /Warning: go-ahead\/SKILL\.md has 61 lines \(budget: 60\)/);
+
+    const warnSkillDir = runCli(['--skill-dir', path.join(root, 'skills', 'go-ahead'), '--warn-skill-lines', '60']);
+    assert.equal(warnSkillDir.status, 0);
+    assert.match(warnSkillDir.stderr, /Warning: go-ahead\/SKILL\.md has 61 lines \(budget: 60\)/);
+
+    for (const bad of ['0', '-5', 'abc', '1.5']) {
+      assert.notEqual(runCli(['--root', root, '--warn-skill-lines', bad]).status, 0, bad);
+    }
+    assert.throws(() => validateRepo(root, { warnSkillLines: 0 }), /Invalid --warn-skill-lines/);
+    assert.throws(() => validateSkillDir(path.join(root, 'skills', 'go-ahead'), { warnSkillLines: 1.5 }), /Invalid --warn-skill-lines/);
+    assert.notEqual(runCli(['--root', root, '--warn-skill-lines']).status, 0);
+    assert.notEqual(runCli(['--unknown-flag']).status, 0);
   });
 });

@@ -5,143 +5,87 @@ import { fileURLToPath } from 'node:url';
 
 export const REQUIRED_SKILLS = ['go-ahead'];
 
-export const DENYLISTED_PLANNER_COMMANDS = [
-  '/egm:egm-',
-  '/egm-brainstorm',
-  '/egm-draft',
-  '/egm-review',
-  '/egm-lite',
-  '/egm-resolve',
-  '/egm-bootstrap',
-  '/egm-drift-report',
-  '/egm-review-loop',
-  '/skill:egm-',
+export const PLANNER_TERMS = [
+  'to-spec',
+  'to-tickets',
+  'wayfinder',
+  'grill-with-docs',
+  'egm-',
+  'ready-for-agent',
+  'ready-for-human',
+  'docs/agents/',
 ];
 
 export const FORBIDDEN_PATH_REGEX =
   /(?:^|[\s(`"'])(?:\.\.[\/\\]|\.[\/\\]scripts[\/\\]|(?:references|scripts)[\/\\])/m;
 
-export const PRESCRIPTIVE_CODING_REGEX =
-  /\b(write (failing )?unit tests? first|red-green-refactor|run tdd|enforce commit style|format pull request body)\b/i;
-
-const UNTRUSTED_DATA_SKILLS = new Set(['go-ahead']);
-const STATE_DRIFT_SKILLS = new Set(['go-ahead']);
-const CIRCUIT_OPEN_SKILLS = new Set(['go-ahead']);
-const PROVENANCE_FOOTER_SKILLS = new Set(['go-ahead']);
-const PROVENANCE_FOOTER_REGEX =
-  /(?:provenance\s+(?:\S+\s+){0,2}footer|<!--\s*kinasr-skills:|\[kinasr-skills:)/i;
-const CONFIG_RESOLUTION_SKILLS = new Set(REQUIRED_SKILLS);
-const CONFIG_PATH_MARKERS = ['.agents/work-tracking.md', '.claude/work-tracking.md'];
+const SHARED_CANDIDATE_REGEX = /shared[\/\\]references(?:[\/\\]|$)/gim;
+const CONCRETE_FILE_TAIL = /^([A-Za-z0-9._-]+\.md)(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9._/\\-])/;
+const BARE_DIR_TAIL = /^(?![A-Za-z0-9_/\\<*|-]|\.(?=[A-Za-z0-9._/\\-]))/;
+const SKILL_REF_TOKEN_REGEX = /\.\/references\/([^\s)`"',:;!?]+)/g;
+const SKILL_REF_VALID_REGEX = /^([A-Za-z0-9._/-]+\.md)(?:\.)?$/;
+const LEFT_DELIM_REGEX = /[\s(`"']/;
 
 const EXPECTED_PLUGIN_NAME = 'kinasr-skills';
 const EXPECTED_DISPLAY_NAME = 'Kinasr Skills';
 const EXPECTED_LICENSE = 'MIT';
 
-/**
- * Default git index query runner. Returns stdout string, or null when `git` is absent (ENOENT).
- * Throws on any non-ENOENT execution failure.
- */
 export function defaultRunGitLsFiles(rootDir) {
   const result = spawnSync('git', ['ls-files', '-s'], {
     cwd: rootDir,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   });
-
   if (result.error) {
-    if (result.error.code === 'ENOENT') {
-      return null;
-    }
+    if (result.error.code === 'ENOENT') return null;
     throw result.error;
   }
-
   if (result.status !== 0) {
     const stderr = (result.stderr || '').trim();
-    throw new Error(
-      `git ls-files -s failed with exit code ${result.status}${stderr ? `: ${stderr}` : ''}`,
-    );
+    throw new Error(`git ls-files -s failed with exit code ${result.status}${stderr ? `: ${stderr}` : ''}`);
   }
-
   return result.stdout;
 }
 
 function assertNoSymlinks(dirPath, { isRepoRoot = false } = {}) {
-  const rootStat = fs.lstatSync(dirPath);
-  if (rootStat.isSymbolicLink()) {
-    throw new Error(`Symlink not allowed: ${dirPath}`);
-  }
-  if (!rootStat.isDirectory()) {
-    throw new Error(`Expected directory: ${dirPath}`);
-  }
-
+  const stat = fs.lstatSync(dirPath);
+  if (stat.isSymbolicLink()) throw new Error(`Symlink not allowed: ${dirPath}`);
+  if (!stat.isDirectory()) throw new Error(`Expected directory: ${dirPath}`);
   for (const entry of fs.readdirSync(dirPath)) {
-    if (isRepoRoot && entry === '.git') {
-      continue;
-    }
-    const fullPath = path.join(dirPath, entry);
-    const stat = fs.lstatSync(fullPath);
-    if (stat.isSymbolicLink()) {
-      throw new Error(`Symlink not allowed: ${fullPath}`);
-    }
-    if (stat.isDirectory()) {
-      assertNoSymlinks(fullPath, { isRepoRoot: false });
-    }
+    if (isRepoRoot && entry === '.git') continue;
+    const full = path.join(dirPath, entry);
+    const entryStat = fs.lstatSync(full);
+    if (entryStat.isSymbolicLink()) throw new Error(`Symlink not allowed: ${full}`);
+    if (entryStat.isDirectory()) assertNoSymlinks(full);
   }
 }
 
 function checkGitIndexSymlinks(rootDir, runGitLsFiles) {
-  const dotGitPath = path.join(rootDir, '.git');
   let hasDotGit = false;
   try {
-    fs.lstatSync(dotGitPath);
+    fs.lstatSync(path.join(rootDir, '.git'));
     hasDotGit = true;
   } catch (err) {
-    if (err?.code !== 'ENOENT') {
-      throw err;
-    }
+    if (err?.code !== 'ENOENT') throw err;
   }
-
-  if (typeof runGitLsFiles !== 'function' && !hasDotGit) {
-    return;
-  }
-
-  const lsFilesFn = runGitLsFiles ?? defaultRunGitLsFiles;
+  if (typeof runGitLsFiles !== 'function' && !hasDotGit) return;
   let stdout;
   try {
-    stdout = lsFilesFn(rootDir);
+    stdout = (runGitLsFiles ?? defaultRunGitLsFiles)(rootDir);
   } catch (err) {
-    if (err?.code === 'ENOENT') {
-      return;
-    }
+    if (err?.code === 'ENOENT') return;
     throw err;
   }
-
-  if (stdout === null || stdout === undefined) {
-    return;
-  }
-
-  const symlinkEntries = [];
+  if (stdout == null) return;
+  const symlinks = [];
   for (const line of String(stdout).split(/\r?\n/)) {
-    if (!line.trim()) {
-      continue;
-    }
-    const tabMatch = /^(\d+)\s+\S+\s+\d+\t(.+)$/.exec(line);
-    if (tabMatch) {
-      if (tabMatch[1] === '120000') {
-        symlinkEntries.push(tabMatch[2]);
-      }
-      continue;
-    }
-    const mode = line.trim().split(/\s+/)[0];
-    if (mode === '120000') {
-      symlinkEntries.push(line.trim());
-    }
+    if (!line.trim()) continue;
+    const match = /^(\d+)\s+\S+\s+\d+\t(.+)$/.exec(line);
+    if (match?.[1] === '120000') symlinks.push(match[2]);
+    else if (!match && line.trim().split(/\s+/)[0] === '120000') symlinks.push(line.trim());
   }
-
-  if (symlinkEntries.length > 0) {
-    throw new Error(
-      `Git index contains symlink entries (mode 120000): ${symlinkEntries.join(', ')}`,
-    );
+  if (symlinks.length > 0) {
+    throw new Error(`Git index contains symlink entries (mode 120000): ${symlinks.join(', ')}`);
   }
 }
 
@@ -150,21 +94,47 @@ function assertNonEmptyRegularFile(filePath, label) {
   try {
     stat = fs.lstatSync(filePath);
   } catch (err) {
-    if (err?.code === 'ENOENT') {
-      throw new Error(`Missing required file ${label}: ${filePath}`);
-    }
+    if (err?.code === 'ENOENT') throw new Error(`Missing required file ${label}: ${filePath}`);
     throw err;
   }
-
   if (stat.isSymbolicLink() || !stat.isFile()) {
     throw new Error(`Expected regular file for ${label}: ${filePath}`);
   }
-
   const content = fs.readFileSync(filePath, 'utf8');
-  if (content.trim().length === 0) {
-    throw new Error(`File ${label} must not be empty: ${filePath}`);
+  if (content.trim().length === 0) throw new Error(`File ${label} must not be empty: ${filePath}`);
+  return content;
+}
+
+function assertContainedRegularFile(baseDirParts, targetParts, relFile, label, sourceFile) {
+  let current = baseDirParts[0];
+  for (let i = 1; i < baseDirParts.length; i += 1) {
+    current = path.join(current, baseDirParts[i]);
+    let dirStat;
+    try {
+      dirStat = fs.lstatSync(current);
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw new Error(`Missing required file ${label}: ${current} (referenced from ${sourceFile})`);
+      throw err;
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error(`Expected directory (not symlink) for ${label}: ${current}`);
+    }
+  }
+  const targetPath = path.resolve(current, ...targetParts);
+  const content = assertNonEmptyRegularFile(targetPath, label);
+  const realBase = fs.realpathSync(current) + path.sep;
+  const realTarget = fs.realpathSync(targetPath);
+  if (!realTarget.startsWith(realBase)) {
+    throw new Error(`Pointer "${relFile}" escapes ${current} in ${sourceFile}`);
   }
   return content;
+}
+
+function assertNonEmptyString(val, label) {
+  if (typeof val !== 'string' || val.trim().length === 0) {
+    throw new Error(`Expected non-empty string for ${label}`);
+  }
+  return val;
 }
 
 function readJsonObject(filePath, label) {
@@ -181,1091 +151,369 @@ function readJsonObject(filePath, label) {
   return parsed;
 }
 
-function assertNonEmptyString(value, fieldLabel) {
-  if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new Error(`Expected non-empty string for ${fieldLabel}`);
-  }
-  return value;
-}
-
 function validateManifests(rootDir) {
-  const rootManifest = readJsonObject(path.join(rootDir, 'plugin.json'), 'plugin.json');
-  const claudeManifest = readJsonObject(
-    path.join(rootDir, '.claude-plugin', 'plugin.json'),
-    '.claude-plugin/plugin.json',
-  );
-  const marketplace = readJsonObject(
-    path.join(rootDir, '.claude-plugin', 'marketplace.json'),
-    '.claude-plugin/marketplace.json',
-  );
+  const root = readJsonObject(path.join(rootDir, 'plugin.json'), 'plugin.json');
+  const claude = readJsonObject(path.join(rootDir, '.claude-plugin', 'plugin.json'), '.claude-plugin/plugin.json');
+  const market = readJsonObject(path.join(rootDir, '.claude-plugin', 'marketplace.json'), '.claude-plugin/marketplace.json');
 
-  if (Object.hasOwn(rootManifest, '$schema')) {
-    throw new Error('Root plugin.json must not contain "$schema"');
-  }
-
-  // Exact required values and parity across plugin.json & .claude-plugin/plugin.json
-  assertNonEmptyString(rootManifest.name, 'plugin.json:name');
-  assertNonEmptyString(claudeManifest.name, '.claude-plugin/plugin.json:name');
-  if (rootManifest.name !== EXPECTED_PLUGIN_NAME || claudeManifest.name !== EXPECTED_PLUGIN_NAME) {
-    throw new Error(
-      `Manifest "name" must equal "${EXPECTED_PLUGIN_NAME}" in plugin.json and .claude-plugin/plugin.json`,
-    );
-  }
-
-  assertNonEmptyString(rootManifest.displayName, 'plugin.json:displayName');
-  assertNonEmptyString(claudeManifest.displayName, '.claude-plugin/plugin.json:displayName');
-  if (
-    rootManifest.displayName !== EXPECTED_DISPLAY_NAME ||
-    claudeManifest.displayName !== EXPECTED_DISPLAY_NAME
-  ) {
-    throw new Error(
-      `Manifest "displayName" must equal "${EXPECTED_DISPLAY_NAME}" in plugin.json and .claude-plugin/plugin.json`,
-    );
-  }
-
-  assertNonEmptyString(rootManifest.license, 'plugin.json:license');
-  assertNonEmptyString(claudeManifest.license, '.claude-plugin/plugin.json:license');
-  if (rootManifest.license !== EXPECTED_LICENSE || claudeManifest.license !== EXPECTED_LICENSE) {
-    throw new Error(
-      `Manifest "license" must equal "${EXPECTED_LICENSE}" in plugin.json and .claude-plugin/plugin.json`,
-    );
-  }
-
-  for (const field of ['version', 'description', 'homepage', 'repository']) {
-    const rootVal = assertNonEmptyString(rootManifest[field], `plugin.json:${field}`);
-    const claudeVal = assertNonEmptyString(
-      claudeManifest[field],
-      `.claude-plugin/plugin.json:${field}`,
-    );
-    if (rootVal !== claudeVal) {
-      throw new Error(
-        `Manifest field "${field}" mismatch between plugin.json and .claude-plugin/plugin.json`,
-      );
+  if (Object.hasOwn(root, '$schema')) throw new Error('Root plugin.json must not contain "$schema"');
+  for (const [field, expected] of [['name', EXPECTED_PLUGIN_NAME], ['displayName', EXPECTED_DISPLAY_NAME], ['license', EXPECTED_LICENSE]]) {
+    const r = assertNonEmptyString(root[field], `plugin.json:${field}`);
+    const c = assertNonEmptyString(claude[field], `.claude-plugin/plugin.json:${field}`);
+    if (r !== expected || c !== expected) {
+      throw new Error(`Manifest "${field}" must equal "${expected}" in plugin.json and .claude-plugin/plugin.json`);
     }
   }
-
-  const rootAuthor = assertNonEmptyString(rootManifest.author?.name, 'plugin.json:author.name');
-  const claudeAuthor = assertNonEmptyString(
-    claudeManifest.author?.name,
-    '.claude-plugin/plugin.json:author.name',
-  );
-  if (rootAuthor !== claudeAuthor) {
-    throw new Error(
-      'Manifest field "author.name" mismatch between plugin.json and .claude-plugin/plugin.json',
-    );
+  for (const field of ['version', 'description', 'homepage', 'repository']) {
+    const r = assertNonEmptyString(root[field], `plugin.json:${field}`);
+    const c = assertNonEmptyString(claude[field], `.claude-plugin/plugin.json:${field}`);
+    if (r !== c) throw new Error(`Manifest field "${field}" mismatch between plugin.json and .claude-plugin/plugin.json`);
   }
-
-  // .claude-plugin/plugin.json required extras
-  if (
-    !Array.isArray(claudeManifest.keywords) ||
-    claudeManifest.keywords.length === 0 ||
-    !claudeManifest.keywords.every((k) => typeof k === 'string' && k.trim().length > 0)
-  ) {
+  const rootAuthor = assertNonEmptyString(root.author?.name, 'plugin.json:author.name');
+  if (rootAuthor !== assertNonEmptyString(claude.author?.name, '.claude-plugin/plugin.json:author.name')) {
+    throw new Error('Manifest field "author.name" mismatch between plugin.json and .claude-plugin/plugin.json');
+  }
+  if (!Array.isArray(claude.keywords) || claude.keywords.length === 0 || !claude.keywords.every((k) => typeof k === 'string' && k.trim())) {
     throw new Error('.claude-plugin/plugin.json:keywords must be a non-empty array of strings');
   }
-  assertNonEmptyString(claudeManifest.documentationUrl, '.claude-plugin/plugin.json:documentationUrl');
-  assertNonEmptyString(claudeManifest.supportUrl, '.claude-plugin/plugin.json:supportUrl');
+  assertNonEmptyString(claude.documentationUrl, '.claude-plugin/plugin.json:documentationUrl');
+  assertNonEmptyString(claude.supportUrl, '.claude-plugin/plugin.json:supportUrl');
 
-  // .claude-plugin/marketplace.json parity
-  const marketName = assertNonEmptyString(marketplace.name, '.claude-plugin/marketplace.json:name');
-  if (marketName !== EXPECTED_PLUGIN_NAME) {
+  if (assertNonEmptyString(market.name, '.claude-plugin/marketplace.json:name') !== EXPECTED_PLUGIN_NAME) {
     throw new Error(`.claude-plugin/marketplace.json:name must equal "${EXPECTED_PLUGIN_NAME}"`);
   }
-
-  const ownerName = assertNonEmptyString(
-    marketplace.owner?.name,
-    '.claude-plugin/marketplace.json:owner.name',
-  );
-  if (ownerName !== rootAuthor) {
-    throw new Error(
-      '.claude-plugin/marketplace.json:owner.name must match plugin.json:author.name',
-    );
+  if (assertNonEmptyString(market.owner?.name, '.claude-plugin/marketplace.json:owner.name') !== rootAuthor) {
+    throw new Error('.claude-plugin/marketplace.json:owner.name must match plugin.json:author.name');
   }
-
-  if (!Array.isArray(marketplace.plugins) || marketplace.plugins.length === 0) {
-    throw new Error('.claude-plugin/marketplace.json:plugins must be a non-empty array');
-  }
-
-  const entry = marketplace.plugins[0];
+  const entry = Array.isArray(market.plugins) ? market.plugins[0] : null;
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-    throw new Error('.claude-plugin/marketplace.json:plugins[0] must be an object');
+    throw new Error('.claude-plugin/marketplace.json:plugins must be a non-empty array of objects');
   }
-
-  const entryName = assertNonEmptyString(
-    entry.name,
-    '.claude-plugin/marketplace.json:plugins[0].name',
-  );
-  if (entryName !== EXPECTED_PLUGIN_NAME) {
-    throw new Error(
-      `.claude-plugin/marketplace.json:plugins[0].name must equal "${EXPECTED_PLUGIN_NAME}"`,
-    );
+  if (assertNonEmptyString(entry.name, '.claude-plugin/marketplace.json:plugins[0].name') !== EXPECTED_PLUGIN_NAME) {
+    throw new Error(`.claude-plugin/marketplace.json:plugins[0].name must equal "${EXPECTED_PLUGIN_NAME}"`);
   }
-
-  const entrySource = assertNonEmptyString(
-    entry.source,
-    '.claude-plugin/marketplace.json:plugins[0].source',
-  );
-  if (entrySource !== './') {
+  if (assertNonEmptyString(entry.source, '.claude-plugin/marketplace.json:plugins[0].source') !== './') {
     throw new Error('.claude-plugin/marketplace.json:plugins[0].source must equal "./"');
   }
-
-  const entryDesc = assertNonEmptyString(
-    entry.description,
-    '.claude-plugin/marketplace.json:plugins[0].description',
-  );
-  if (entryDesc !== rootManifest.description) {
-    throw new Error(
-      '.claude-plugin/marketplace.json:plugins[0].description must match plugin.json:description',
-    );
+  if (assertNonEmptyString(entry.description, '.claude-plugin/marketplace.json:plugins[0].description') !== root.description) {
+    throw new Error('.claude-plugin/marketplace.json:plugins[0].description must match plugin.json:description');
   }
 }
 
-function stripInlineYamlComment(text) {
-  const match = /\s+#/.exec(text);
-  return (match ? text.slice(0, match.index) : text).trim();
-}
-
-function readQuotedScalar(lines, startIdx, firstLineRest, quoteChar, filePath, key) {
-  let lineIdx = startIdx;
-  let pos = 1; // skip opening quote
-  let current = firstLineRest;
+function readQuotedScalar(lines, startIdx, rest, quote, filePath, key) {
+  let idx = startIdx;
+  let pos = 1;
+  let cur = rest;
   let value = '';
-
   while (true) {
-    while (pos < current.length) {
-      const ch = current[pos];
-      if (quoteChar === '"') {
-        if (ch === '\\') {
-          if (pos + 1 < current.length) {
-            const next = current[pos + 1];
-            if (next === 'n') value += '\n';
-            else if (next === 't') value += '\t';
-            else if (next === 'r') value += '\r';
-            else value += next;
-            pos += 2;
-            continue;
-          }
-          // Line-continuation backslash at end of line
-          pos += 1;
-          break;
+    let continued = false;
+    while (pos < cur.length) {
+      const ch = cur[pos];
+      if (quote === '"' && ch === '\\') {
+        if (pos + 1 < cur.length) {
+          const next = cur[pos + 1];
+          value += next === 'n' ? '\n' : next === 't' ? '\t' : next === 'r' ? '\r' : next;
+          pos += 2;
+          continue;
         }
-        if (ch === '"') {
-          return { value, nextIndex: lineIdx + 1 };
-        }
-        value += ch;
+        continued = true;
         pos += 1;
-      } else {
-        // Single-quoted YAML: '' escapes a literal '
-        if (ch === "'") {
-          if (pos + 1 < current.length && current[pos + 1] === "'") {
-            value += "'";
-            pos += 2;
-            continue;
-          }
-          return { value, nextIndex: lineIdx + 1 };
-        }
-        value += ch;
-        pos += 1;
+        break;
       }
+      if (ch === quote) {
+        if (quote === "'" && cur[pos + 1] === "'") {
+          value += "'";
+          pos += 2;
+          continue;
+        }
+        const trailing = cur.slice(pos + 1);
+        if (!/^(?:[ \t]*|[ \t]+#.*)$/.test(trailing)) {
+          throw new Error(`Trailing text after closing ${quote} quote for "${key}" in ${filePath}`);
+        }
+        return { value, nextIdx: idx + 1 };
+      }
+      value += ch;
+      pos += 1;
     }
-
-    lineIdx += 1;
-    if (lineIdx >= lines.length) {
-      throw new Error(`Unterminated ${quoteChar}-quoted scalar for "${key}" in ${filePath}`);
-    }
-    value += '\n';
-    current = lines[lineIdx];
+    idx += 1;
+    if (idx >= lines.length) throw new Error(`Unterminated ${quote}-quoted scalar for "${key}" in ${filePath}`);
+    if (/^[ ]*\t/.test(lines[idx])) throw new Error(`Tab indentation not allowed in frontmatter of ${filePath}`);
+    if (!continued) value += '\n';
+    cur = lines[idx];
     pos = 0;
   }
 }
 
-function parseFrontmatter(rawContent, filePath) {
-  const normalized = rawContent.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
-
+function parseStrictFrontmatter(raw, filePath) {
+  const lines = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split('\n');
   if (lines.length < 3 || !/^---[ \t]*$/.test(lines[0])) {
     throw new Error(`Missing opening --- frontmatter fence in ${filePath}`);
   }
+  const endIdx = lines.findIndex((line, i) => i > 0 && /^---[ \t]*$/.test(line));
+  if (endIdx === -1) throw new Error(`Missing closing --- frontmatter fence in ${filePath}`);
 
-  let endIdx = -1;
-  for (let i = 1; i < lines.length; i += 1) {
-    if (/^---[ \t]*$/.test(lines[i])) {
-      endIdx = i;
-      break;
-    }
-  }
-  if (endIdx === -1) {
-    throw new Error(`Missing closing --- frontmatter fence in ${filePath}`);
-  }
-
-  const fmLines = lines.slice(1, endIdx);
+  const fm = lines.slice(1, endIdx);
   const fields = new Map();
-  let i = 0;
-
-  while (i < fmLines.length) {
-    const line = fmLines[i];
-    if (/^\s*(?:#.*)?$/.test(line)) {
+  for (let i = 0; i < fm.length; ) {
+    const line = fm[i];
+    if (/^[ ]*(?:#.*)?$/.test(line)) {
       i += 1;
       continue;
     }
-
-    const keyMatch = /^([A-Za-z0-9_-]+):(.*)$/.exec(line);
-    if (!keyMatch) {
-      i += 1;
-      continue;
+    if (/^[ ]*\t/.test(line)) throw new Error(`Tab indentation not allowed in frontmatter of ${filePath}`);
+    if (/^ +/.test(line)) throw new Error(`Unexpected indentation in frontmatter of ${filePath}: "${line}"`);
+    const match = /^([A-Za-z0-9_-]+):(.*)$/.exec(line);
+    if (!match) throw new Error(`Malformed frontmatter line in ${filePath}: "${line}"`);
+    const [, key, rawRest] = match;
+    if (fields.has(key)) throw new Error(`Duplicate frontmatter key "${key}" in ${filePath}`);
+    if (rawRest.length > 0 && !rawRest.startsWith(' ')) {
+      throw new Error(`Invalid frontmatter syntax for "${key}" in ${filePath}`);
+    }
+    const rest = rawRest.trim();
+    if (!rest || rest.startsWith('#')) {
+      throw new Error(`Empty value or nested structure not allowed for "${key}" in ${filePath}`);
     }
 
-    const key = keyMatch[1];
-    const trimmedRest = keyMatch[2].trim();
-
-    if (/^[|>](?:[+-]\d*|\d+[+-]?)?$/.test(trimmedRest)) {
-      const isFolded = trimmedRest.startsWith('>');
-      const blockLines = [];
+    if (/^[|>]/.test(rest)) {
+      if (!/^[|>][+-]?$/.test(rest)) throw new Error(`Invalid block scalar header "${rest}" for "${key}" in ${filePath}`);
+      const isFolded = rest.startsWith('>');
+      const block = [];
+      let baseIndent = null;
       i += 1;
-      while (i < fmLines.length) {
-        const nextLine = fmLines[i];
-        if (nextLine.trim() === '') {
-          blockLines.push('');
+      while (i < fm.length) {
+        const next = fm[i];
+        if (/^[ ]*\t/.test(next)) throw new Error(`Tab indentation not allowed in frontmatter of ${filePath}`);
+        if (/^[ ]*$/.test(next)) {
+          block.push('');
           i += 1;
           continue;
         }
-        if (/^[ \t]+/.test(nextLine)) {
-          blockLines.push(nextLine);
-          i += 1;
-          continue;
-        }
-        break;
-      }
-      const indents = blockLines
-        .filter((l) => l.length > 0)
-        .map((l) => /^[ \t]*/.exec(l)[0].length);
-      const minIndent = indents.length > 0 ? Math.min(...indents) : 0;
-      const stripped = blockLines.map((l) => (l.length >= minIndent ? l.slice(minIndent) : ''));
-      const value = isFolded
-        ? stripped
-            .map((l) => l.trim())
-            .filter((l) => l.length > 0)
-            .join(' ')
-        : stripped.join('\n').trim();
-      fields.set(key, value);
-      continue;
-    }
-
-    if (trimmedRest.startsWith('"') || trimmedRest.startsWith("'")) {
-      const quote = trimmedRest[0];
-      const extracted = readQuotedScalar(fmLines, i, trimmedRest, quote, filePath, key);
-      fields.set(key, extracted.value);
-      i = extracted.nextIndex;
-      continue;
-    }
-
-    const parts = [];
-    if (trimmedRest.length > 0) {
-      parts.push(stripInlineYamlComment(trimmedRest));
-    }
-    i += 1;
-    while (i < fmLines.length) {
-      const nextLine = fmLines[i];
-      if (/^[ \t]+\S/.test(nextLine)) {
-        if (parts.length === 0 && /^[ \t]+(?:-\s|[A-Za-z0-9_-]+:)/.test(nextLine)) {
-          break;
-        }
-        parts.push(stripInlineYamlComment(nextLine.trim()));
+        const spaces = /^ +/.exec(next)?.[0].length ?? 0;
+        if (spaces === 0) break;
+        if (baseIndent === null) baseIndent = spaces;
+        else if (spaces < baseIndent) throw new Error(`Inconsistent block scalar indentation for "${key}" in ${filePath}`);
+        block.push(next.slice(baseIndent));
         i += 1;
-        continue;
       }
-      if (nextLine.trim() === '') {
-        let lookahead = i + 1;
-        while (lookahead < fmLines.length && fmLines[lookahead].trim() === '') {
-          lookahead += 1;
-        }
-        if (lookahead < fmLines.length && /^[ \t]+\S/.test(fmLines[lookahead])) {
-          i += 1;
-          continue;
-        }
-      }
-      break;
+      const value = isFolded
+        ? block.map((l) => l.trim()).filter(Boolean).join(' ')
+        : block.join('\n').trim();
+      fields.set(key, value);
+    } else if (rest.startsWith('"') || rest.startsWith("'")) {
+      const extracted = readQuotedScalar(fm, i, rest, rest[0], filePath, key);
+      fields.set(key, extracted.value);
+      i = extracted.nextIdx;
+    } else {
+      if (/^[&*!{[]/.test(rest)) throw new Error(`Disallowed YAML indicator in value for "${key}" in ${filePath}`);
+      const scalar = rest.replace(/\s+#.*$/, '').trimEnd();
+      if (/: /.test(scalar)) throw new Error(`Unquoted ": " not allowed in plain scalar for "${key}" in ${filePath}`);
+      fields.set(key, scalar);
+      i += 1;
     }
-    fields.set(key, parts.join(' ').trim());
   }
-
   return fields;
 }
 
-function collectMarkdownFiles(dirPath) {
-  const results = [];
+function collectFiles(dirPath) {
+  const files = [];
   for (const entry of fs.readdirSync(dirPath)) {
-    const fullPath = path.join(dirPath, entry);
-    const stat = fs.lstatSync(fullPath);
-    if (stat.isDirectory()) {
-      results.push(...collectMarkdownFiles(fullPath));
-    } else if (stat.isFile() && entry.toLowerCase().endsWith('.md')) {
-      results.push(fullPath);
-    }
+    const full = path.join(dirPath, entry);
+    const stat = fs.lstatSync(full);
+    if (stat.isDirectory()) files.push(...collectFiles(full));
+    else if (stat.isFile()) files.push(full);
   }
-  return results.sort();
+  return files.sort();
 }
 
-const GIT_OPT_ARG_PATTERN = '(?:"[^"]*"|\'[^\']*\'|\\S+)';
-const GIT_GLOBAL_OPTS_PATTERN =
-  `(?:\\s+(?:-C(?:${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|-c(?:${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--git-dir(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--work-tree(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--namespace(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--super-prefix(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--config-env(?:=${GIT_OPT_ARG_PATTERN}|\\s+${GIT_OPT_ARG_PATTERN})|--no-pager|-P|-p|--paginate|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks|--literal-pathspecs|--glob-pathspecs|--noglob-pathspecs|--icase-pathspecs))*`;
-
-const GIT_DIFF_GLOBAL_REGEX = new RegExp(
-  `\\bgit${GIT_GLOBAL_OPTS_PATTERN}\\s+diff(?=\\s|$)`,
-  'g',
-);
-
-const GIT_SEPARATE_VALUE_GLOBAL_FLAGS = new Set([
-  '-C',
-  '-c',
-  '--git-dir',
-  '--work-tree',
-  '--namespace',
-  '--super-prefix',
-  '--config-env',
-]);
-
-const GIT_SINGLE_GLOBAL_FLAGS = new Set([
-  '--no-pager',
-  '-P',
-  '-p',
-  '--paginate',
-  '--bare',
-  '--no-replace-objects',
-  '--no-lazy-fetch',
-  '--no-optional-locks',
-  '--literal-pathspecs',
-  '--glob-pathspecs',
-  '--noglob-pathspecs',
-  '--icase-pathspecs',
-]);
-
-const DIFF_VALUE_FLAGS = new Set([
-  '-S',
-  '-G',
-  '-U',
-  '-C',
-  '-M',
-  '-l',
-  '-O',
-  '--diff-filter',
-  '--output',
-  '--line-prefix',
-  '--src-prefix',
-  '--dst-prefix',
-]);
-
-const INLINE_SPAN_PRESERVE_REGEX =
-  /^(?:--?[A-Za-z0-9][A-Za-z0-9-]*(?:=[^\s`]+)?|<[^>]+>|\S+\.\.\S+)(?:\s+(?:--?[A-Za-z0-9][A-Za-z0-9-]*(?:=[^\s`]+)?|<[^>]+>|\S+\.\.\S+))*$/;
-
-const SHELL_FENCE_LANGS = new Set([
-  '',
-  'sh',
-  'bash',
-  'zsh',
-  'shell',
-  'console',
-  'powershell',
-  'pwsh',
-  'cmd',
-]);
-
-const PROSE_FENCE_LANGS = new Set(['markdown', 'md', 'text', 'txt', 'plain']);
-
-const GIT_DIFF_PROSE_CONNECTORS = new Set([
-  'and',
-  'or',
-  'not',
-  'never',
-  'without',
-  'instead',
-  'vs',
-  'versus',
-  'over',
-  'with',
-  'plus',
-  'it',
-  'which',
-  'that',
-  'then',
-  'because',
-  'overrides',
-  'drops',
-  'do',
-  'add',
-  'pass',
-  'combine',
-]);
-
-function extractShellCommands(text, { stripShellComments = true } = {}) {
-  const normalized = text.replace(/\r\n/g, '\n');
-  const commands = [];
-  let currentTokens = [];
-  let currentTok = null;
-  let quote = null;
-  let escaped = false;
-
-  const pushToken = () => {
-    if (currentTok !== null) {
-      currentTokens.push(currentTok);
-      currentTok = null;
-    }
-  };
-
-  const pushCommand = () => {
-    pushToken();
-    if (currentTokens.length > 0) {
-      commands.push(currentTokens);
-      currentTokens = [];
-    }
-  };
-
-  for (let i = 0; i < normalized.length; i += 1) {
-    const ch = normalized[i];
-    if (escaped) {
-      currentTok ??= { value: '', quoted: false };
-      currentTok.value += ch;
-      escaped = false;
-      continue;
-    }
-    if (quote) {
-      if (quote === '"' && ch === '\\') {
-        if (normalized[i + 1] === '\n') {
-          i += 1;
-          continue;
-        }
-        escaped = true;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-        continue;
-      }
-      currentTok ??= { value: '', quoted: true };
-      currentTok.value += ch;
-      continue;
-    }
-
-    if (ch === '\\') {
-      if (normalized[i + 1] === '\n') {
-        pushToken();
-        i += 1;
-        continue;
-      }
-      currentTok ??= { value: '', quoted: false };
-      escaped = true;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      currentTok ??= { value: '', quoted: false };
-      currentTok.quoted = true;
-      continue;
-    }
-    if (stripShellComments && ch === '#' && currentTok === null) {
-      while (i + 1 < normalized.length && normalized[i + 1] !== '\n') {
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '\n' || ch === ';' || ch === '(' || ch === ')' || ch === '`') {
-      pushCommand();
-      continue;
-    }
-    if (ch === '|') {
-      if (normalized[i + 1] === '|') {
-        i += 1;
-      }
-      pushCommand();
-      continue;
-    }
-    if (ch === '&' && normalized[i + 1] === '&') {
-      i += 1;
-      pushCommand();
-      continue;
-    }
-    if ((ch === '<' || ch === '>' || ch === '$') && normalized[i + 1] === '(') {
-      i += 1;
-      pushCommand();
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      pushToken();
-      continue;
-    }
-    currentTok ??= { value: '', quoted: false };
-    currentTok.value += ch;
-  }
-
-  pushCommand();
-  return commands;
-}
-
-function isAttachedGlobalGitFlag(val) {
-  return (
-    /^-C.+$/.test(val) ||
-    /^-c.+$/.test(val) ||
-    /^--(?:git-dir|work-tree|namespace|super-prefix|config-env)=/.test(val)
-  );
-}
-
-function findPairedDiffInCommand(tokens) {
-  let idx = 0;
-  while (idx < tokens.length) {
-    const tok = tokens[idx];
-    if (
-      !tok.quoted &&
-      (tok.value === '$' || tok.value === '>' || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok.value))
-    ) {
-      idx += 1;
-      continue;
-    }
-    break;
-  }
-  if (idx >= tokens.length || tokens[idx].value !== 'git') {
-    return null;
-  }
-  idx += 1;
-  while (idx < tokens.length) {
-    const val = tokens[idx].value;
-    if (GIT_SEPARATE_VALUE_GLOBAL_FLAGS.has(val)) {
-      idx += 2;
-      continue;
-    }
-    if (GIT_SINGLE_GLOBAL_FLAGS.has(val) || isAttachedGlobalGitFlag(val)) {
-      idx += 1;
-      continue;
-    }
-    break;
-  }
-  if (idx >= tokens.length || tokens[idx].value !== 'diff') {
-    return null;
-  }
-
-  let seenNameStatus = false;
-  let seenRaw = false;
-  for (let j = idx + 1; j < tokens.length; j += 1) {
-    const val = tokens[j].value;
-    if (val === '--') {
-      break;
-    }
-    if (val === '--name-status' || val.startsWith('--name-status=')) {
-      seenNameStatus = true;
-    } else if (val === '--raw') {
-      seenRaw = true;
-    }
-    if (DIFF_VALUE_FLAGS.has(val)) {
-      j += 1;
-    }
-  }
-  return seenNameStatus && seenRaw ? tokens.map((t) => t.value).join(' ') : null;
-}
-
-export function hasPairedNameStatusAndRaw(commandText, { stripShellComments = true } = {}) {
-  const commands = extractShellCommands(commandText, { stripShellComments });
-  for (const tokens of commands) {
-    const matched = findPairedDiffInCommand(tokens);
-    if (matched) {
-      return matched;
-    }
-  }
-  return null;
-}
-
-function tokenizeProseDiffTail(tail) {
-  const tokens = [];
-  let tok = null;
-  let quote = null;
-  let escaped = false;
-
-  const flush = () => {
-    if (tok !== null) {
-      tokens.push(tok);
-      tok = null;
-    }
-  };
-
-  for (let i = 0; i < tail.length; i += 1) {
-    const ch = tail[i];
-    if (escaped) {
-      tok ??= { value: '', quoted: false, fromSpan: false };
-      tok.value += ch;
-      escaped = false;
-      continue;
-    }
-    if (quote) {
-      if (quote === '"' && ch === '\\') {
-        escaped = true;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-        continue;
-      }
-      tok ??= { value: '', quoted: true, fromSpan: false };
-      tok.value += ch;
-      continue;
-    }
-    if (ch === '\\') {
-      escaped = true;
-      tok ??= { value: '', quoted: false, fromSpan: false };
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      tok ??= { value: '', quoted: false, fromSpan: false };
-      tok.quoted = true;
-      continue;
-    }
-    if (ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')' || ch === ',' || ch === '\n') {
-      break;
-    }
-    if (ch === '.' && (i + 1 >= tail.length || /\s/.test(tail[i + 1]))) {
-      break;
-    }
-    if (ch === ':' && (i + 1 >= tail.length || /\s/.test(tail[i + 1]))) {
-      break;
-    }
-    if (/\s/.test(ch)) {
-      flush();
-      continue;
-    }
-    if (ch === '\u0001') {
-      tok ??= { value: '', quoted: false, fromSpan: true };
-      tok.fromSpan = true;
-      continue;
-    }
-    tok ??= { value: '', quoted: false, fromSpan: false };
-    tok.value += ch;
-    if (tok.value === '__CODE_SPAN__') {
-      tok = null;
-      break;
-    }
-  }
-  flush();
-  return tokens;
-}
-
-function checkNonShellMarkdown(filePath, text) {
-  const unquotedBlockquote = text.replace(/^[ \t]*>[ \t]?/gm, '');
-  let prose = '';
-  let i = 0;
-  while (i < unquotedBlockquote.length) {
-    if (unquotedBlockquote[i] === '`') {
-      let tickCount = 1;
-      while (i + tickCount < unquotedBlockquote.length && unquotedBlockquote[i + tickCount] === '`') {
-        tickCount += 1;
-      }
-      const closeRe = new RegExp(`(^|[^\`])\`{${tickCount}}(?!\`)`);
-      const rest = unquotedBlockquote.slice(i + tickCount);
-      const match = closeRe.exec(rest);
-      if (match) {
-        const closeOffset = match.index + match[1].length;
-        const span = rest.slice(0, closeOffset);
-        const badSeg = hasPairedNameStatusAndRaw(span, { stripShellComments: true });
-        if (badSeg) {
-          throw new Error(
-            `git diff command must not combine --name-status and --raw ("${badSeg}") in ${filePath}`,
-          );
-        }
-        const trimmedSpan = span.trim();
-        if (INLINE_SPAN_PRESERVE_REGEX.test(trimmedSpan)) {
-          const marked = trimmedSpan
-            .split(/\s+/)
-            .map((t) => `\u0001${t}`)
-            .join(' ');
-          prose += ` ${marked} `;
-        } else {
-          prose += ' __CODE_SPAN__ ';
-        }
-        i += tickCount + closeOffset + tickCount;
-        continue;
-      }
-      prose += unquotedBlockquote.slice(i, i + tickCount);
-      i += tickCount;
-      continue;
-    }
-    prose += unquotedBlockquote[i];
-    i += 1;
-  }
-
-  // Check unbackticked lines for bare `git diff` commands combining `--name-status` and `--raw`.
-  const proseLines = prose.replace(/\\\n/g, ' ').split('\n');
-  for (const line of proseLines) {
-    GIT_DIFF_GLOBAL_REGEX.lastIndex = 0;
-    let m;
-    while ((m = GIT_DIFF_GLOBAL_REGEX.exec(line)) !== null) {
-      const after = line.slice(m.index + m[0].length);
-      const tokens = tokenizeProseDiffTail(after);
-      if (tokens.length === 0) {
-        continue;
-      }
-      let seenNameStatus = false;
-      let seenRaw = false;
-      let seenSpanFlag = false;
-      let plainWordCount = 0;
-      for (let j = 0; j < tokens.length; j += 1) {
-        const { value: rawVal, quoted, fromSpan } = tokens[j];
-        const tok = quoted ? rawVal : rawVal.replace(/^[('"]+|[.'")]+$/g, '');
-        if (!tok) {
-          continue;
-        }
-        if (tok === '--') {
-          break;
-        }
-        if (tok === '--name-status' || tok.startsWith('--name-status=')) {
-          seenNameStatus = true;
-          if (fromSpan) {
-            seenSpanFlag = true;
-          }
-        } else if (tok === '--raw') {
-          seenRaw = true;
-          if (fromSpan) {
-            seenSpanFlag = true;
-          }
-        } else if (DIFF_VALUE_FLAGS.has(tok)) {
-          j += 1;
-        } else if (
-          !quoted &&
-          !fromSpan &&
-          !tok.startsWith('-') &&
-          !tok.includes('..') &&
-          !tok.includes(':') &&
-          !tok.includes('/') &&
-          !/\d/.test(tok) &&
-          !/^<[^>]+>$/.test(tok) &&
-          tok !== 'HEAD'
-        ) {
-          if (seenSpanFlag || GIT_DIFF_PROSE_CONNECTORS.has(tok.toLowerCase())) {
-            break;
-          }
-          plainWordCount += 1;
-          if (plainWordCount > 2) {
-            break;
-          }
-        }
-        if (seenNameStatus && seenRaw) {
-          throw new Error(
-            `git diff command must not combine --name-status and --raw ("${m[0]} ${tokens.map((t) => t.value).join(' ')}") in ${filePath}`,
-          );
-        }
-      }
-    }
+export function assertNoPlannerTerms(filePath, content) {
+  for (const term of PLANNER_TERMS) {
+    if (content.includes(term)) throw new Error(`Planner-only term "${term}" found in ${filePath}`);
   }
 }
 
-export function assertNoGitDiffNameStatusWithRaw(filePath, content) {
-  const normalized = content.replace(/\r\n/g, '\n');
-  const lines = normalized.split('\n');
-  const outsideFenceLines = [];
-  let fenceChar = null;
-  let fenceLen = 0;
-  let fenceLang = '';
-  let fenceLines = [];
-
-  const checkFenceBlock = () => {
-    const blockText = fenceLines.join('\n');
-    if (PROSE_FENCE_LANGS.has(fenceLang)) {
-      checkNonShellMarkdown(filePath, blockText);
-      return;
+function validateMarkdownPaths(filePath, content, { isSkillMd, isSharedFile, skillDir, repoRoot }) {
+  const ranges = [];
+  for (const m of content.matchAll(SHARED_CANDIDATE_REGEX)) {
+    const idx = m.index;
+    if (m[0] !== 'shared/references/') throw new Error(`Invalid shared/references path "${m[0]}" in ${filePath}`);
+    const hasParentPrefix = idx >= 6 && content.slice(idx - 6, idx) === '../../';
+    const stripStart = hasParentPrefix ? idx - 6 : idx;
+    if (hasParentPrefix && !isSkillMd) throw new Error(`Relative ../../shared/references/ only allowed in SKILL.md: ${filePath}`);
+    if (stripStart > 0 && !LEFT_DELIM_REGEX.test(content[stripStart - 1])) {
+      throw new Error(`Invalid shared/references/ prefix in ${filePath}`);
     }
-    if (!SHELL_FENCE_LANGS.has(fenceLang)) {
-      return;
-    }
-    const badSeg = hasPairedNameStatusAndRaw(blockText, { stripShellComments: true });
-    if (badSeg) {
-      throw new Error(
-        `git diff command must not combine --name-status and --raw ("${badSeg}") in ${filePath}`,
-      );
-    }
-  };
-
-  for (const line of lines) {
-    if (!fenceChar) {
-      const openMatch = /^[ \t]*(`{3,}|~{3,})(.*)$/.exec(line);
-      if (openMatch && (openMatch[1][0] !== '`' || !openMatch[2].includes('`'))) {
-        fenceChar = openMatch[1][0];
-        fenceLen = openMatch[1].length;
-        fenceLang = openMatch[2].trim().toLowerCase().split(/\s+/)[0] || '';
-        fenceLines = [];
-        continue;
-      }
-      outsideFenceLines.push(line);
+    const after = idx + m[0].length;
+    const tail = content.slice(after);
+    const fileMatch = CONCRETE_FILE_TAIL.exec(tail);
+    if (fileMatch) {
+      const target = fileMatch[1];
+      assertContainedRegularFile([repoRoot, 'shared', 'references'], [target], target, `shared/references/${target}`, filePath);
+      ranges.push([stripStart, after + target.length]);
+    } else if (!hasParentPrefix && BARE_DIR_TAIL.test(tail)) {
+      ranges.push([stripStart, after]);
     } else {
-      const closeRe = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`);
-      if (closeRe.test(line)) {
-        checkFenceBlock();
-        fenceChar = null;
-        fenceLen = 0;
-        fenceLang = '';
-        fenceLines = [];
-        outsideFenceLines.push('');
-        continue;
+      throw new Error(`Invalid shared/references/ pointer in ${filePath}`);
+    }
+  }
+
+  let sanitized = content;
+  for (let i = ranges.length - 1; i >= 0; i -= 1) {
+    sanitized = sanitized.slice(0, ranges[i][0]) + ' ' + sanitized.slice(ranges[i][1]);
+  }
+
+  if (isSharedFile) {
+    if (/\.[\/\\]references[\/\\]/.test(sanitized)) {
+      throw new Error(`Forbidden ./references/ path inside shared file: ${filePath}`);
+    }
+  } else {
+    if (/\.\\references[\/\\]|\.\/references\\/.test(sanitized)) {
+      throw new Error(`Forbidden backslash .\\references\\ path in ${filePath}`);
+    }
+    for (const m of sanitized.matchAll(SKILL_REF_TOKEN_REGEX)) {
+      const rawToken = m[1];
+      const valid = SKILL_REF_VALID_REGEX.exec(rawToken);
+      if (!valid || valid[1].split('/').includes('..')) {
+        throw new Error(`Invalid ./references/ path "${m[0]}" in ${filePath}`);
       }
-      fenceLines.push(line);
-    }
-  }
-  if (fenceChar && fenceLines.length > 0) {
-    checkFenceBlock();
-  }
-
-  checkNonShellMarkdown(filePath, outsideFenceLines.join('\n'));
-}
-
-function validateMarkdownBoundaries(filePath, content) {
-  for (const cmd of DENYLISTED_PLANNER_COMMANDS) {
-    if (content.includes(cmd)) {
-      throw new Error(`Denylisted planner command "${cmd}" found in ${filePath}`);
+      const relParts = valid[1].split('/');
+      assertContainedRegularFile([skillDir, 'references'], relParts, valid[1], `${path.basename(skillDir)}/references/${valid[1]}`, filePath);
     }
   }
 
-  const forbiddenPathMatch = FORBIDDEN_PATH_REGEX.exec(content);
-  if (forbiddenPathMatch) {
-    throw new Error(
-      `Forbidden relative path "${forbiddenPathMatch[0].trim()}" found in ${filePath}`,
-    );
-  }
-
-  const prescriptiveMatch = PRESCRIPTIVE_CODING_REGEX.exec(content);
-  if (prescriptiveMatch) {
-    throw new Error(
-      `Prescriptive coding/TDD directive "${prescriptiveMatch[0]}" found in ${filePath}`,
-    );
-  }
-
-  assertNoGitDiffNameStatusWithRaw(filePath, content);
+  const forbidden = FORBIDDEN_PATH_REGEX.exec(sanitized);
+  if (forbidden) throw new Error(`Forbidden relative path "${forbidden[0].trim()}" found in ${filePath}`);
 }
 
-/**
- * Validates a single self-contained skill directory.
- * @param {string} skillDir
- */
-export function validateSkillDir(skillDir) {
+function validateWarnLimit(warnSkillLines) {
+  if (warnSkillLines == null) return null;
+  if (!Number.isInteger(warnSkillLines) || warnSkillLines < 1) {
+    throw new Error(`Invalid --warn-skill-lines value: ${warnSkillLines} (expected positive integer)`);
+  }
+  return warnSkillLines;
+}
+
+export function validateSkillDir(skillDir, { repoRoot, warnSkillLines } = {}) {
+  const limit = validateWarnLimit(warnSkillLines);
   const absSkillDir = path.resolve(skillDir);
-  assertNoSymlinks(absSkillDir, { isRepoRoot: false });
-
+  assertNoSymlinks(absSkillDir);
+  const effectiveRepoRoot = repoRoot ? path.resolve(repoRoot) : path.resolve(absSkillDir, '..', '..');
   const dirName = path.basename(absSkillDir);
   const skillMdPath = path.join(absSkillDir, 'SKILL.md');
-  const skillMdContent = assertNonEmptyRegularFile(skillMdPath, `${dirName}/SKILL.md`);
+  const skillMd = assertNonEmptyRegularFile(skillMdPath, `${dirName}/SKILL.md`);
+  const fm = parseStrictFrontmatter(skillMd, skillMdPath);
 
-  const frontmatter = parseFrontmatter(skillMdContent, skillMdPath);
+  if (fm.get('name') !== dirName) throw new Error(`Frontmatter "name" (${fm.get('name') ?? '<missing>'}) must match directory name "${dirName}" in ${skillMdPath}`);
+  if (!fm.get('description')?.trim()) throw new Error(`Frontmatter "description" must be non-empty in ${skillMdPath}`);
+  if (fm.get('license') !== EXPECTED_LICENSE) throw new Error(`Frontmatter "license" (${fm.get('license') ?? '<missing>'}) must equal "${EXPECTED_LICENSE}" in ${skillMdPath}`);
+  if (fm.get('disable-model-invocation') !== 'true') throw new Error(`Frontmatter "disable-model-invocation" (${fm.get('disable-model-invocation') ?? '<missing>'}) must equal "true" in ${skillMdPath}`);
 
-  const fmName = frontmatter.get('name');
-  if (fmName !== dirName) {
-    throw new Error(
-      `Frontmatter "name" (${fmName ?? '<missing>'}) must match directory name "${dirName}" in ${skillMdPath}`,
-    );
+  if (limit !== null) {
+    const normalized = skillMd.replace(/\r\n/g, '\n').replace(/\n$/, '');
+    const count = normalized.length === 0 ? 0 : normalized.split('\n').length;
+    if (count > limit) console.error(`Warning: ${dirName}/SKILL.md has ${count} lines (budget: ${limit})`);
   }
 
-  const fmDesc = frontmatter.get('description');
-  if (typeof fmDesc !== 'string' || fmDesc.trim().length === 0) {
-    throw new Error(`Frontmatter "description" must be non-empty in ${skillMdPath}`);
-  }
-
-  const fmLicense = frontmatter.get('license');
-  if (fmLicense !== EXPECTED_LICENSE) {
-    throw new Error(
-      `Frontmatter "license" (${fmLicense ?? '<missing>'}) must equal "${EXPECTED_LICENSE}" in ${skillMdPath}`,
-    );
-  }
-
-  const fmDisableModel = frontmatter.get('disable-model-invocation');
-  if (fmDisableModel !== 'true') {
-    throw new Error(
-      `Frontmatter "disable-model-invocation" (${fmDisableModel ?? '<missing>'}) must equal "true" in ${skillMdPath}`,
-    );
-  }
-
-  // Verify ./references/<file>.md links and boundaries across every .md file inside the skill directory.
-  const refRegex = /\.\/references\/([A-Za-z0-9._/-]+\.md)/g;
-  const referencesRoot = path.resolve(absSkillDir, 'references') + path.sep;
-  const markdownFiles = collectMarkdownFiles(absSkillDir);
-  const combinedParts = [];
-  for (const mdFile of markdownFiles) {
-    const relLabel = (path.relative(absSkillDir, mdFile) || path.basename(mdFile))
-      .split(path.sep)
-      .join('/');
-    const content = assertNonEmptyRegularFile(mdFile, `${dirName}/${relLabel}`);
-    for (const match of content.matchAll(refRegex)) {
-      const relTarget = match[1];
-      const targetPath = path.resolve(absSkillDir, 'references', relTarget);
-      if (!targetPath.startsWith(referencesRoot)) {
-        throw new Error(`Invalid ./references/ path "${match[0]}" in ${mdFile}`);
-      }
-      assertNonEmptyRegularFile(targetPath, `${dirName}/references/${relTarget}`);
-    }
-    validateMarkdownBoundaries(mdFile, content);
-    combinedParts.push(content);
-  }
-  const combinedText = combinedParts.join('\n');
-
-  // Cross-skill contract parity checks for matching skill names.
-  if (UNTRUSTED_DATA_SKILLS.has(dirName) && !combinedText.includes('<untrusted_ticket_data>')) {
-    throw new Error(
-      `Skill "${dirName}" is missing required "<untrusted_ticket_data>" contract marker`,
-    );
-  }
-
-  if (STATE_DRIFT_SKILLS.has(dirName) && !combinedText.includes('STATE_DRIFT')) {
-    throw new Error(`Skill "${dirName}" is missing required "STATE_DRIFT" contract marker`);
-  }
-
-  if (CIRCUIT_OPEN_SKILLS.has(dirName) && !combinedText.includes('CIRCUIT_OPEN')) {
-    throw new Error(`Skill "${dirName}" is missing required "CIRCUIT_OPEN" contract marker`);
-  }
-
-  if (PROVENANCE_FOOTER_SKILLS.has(dirName) && !PROVENANCE_FOOTER_REGEX.test(combinedText)) {
-    throw new Error(
-      `Skill "${dirName}" is missing required remote provenance footer contract rule`,
-    );
-  }
-
-  if (CONFIG_RESOLUTION_SKILLS.has(dirName)) {
-    for (const marker of CONFIG_PATH_MARKERS) {
-      if (!combinedText.includes(marker)) {
-        throw new Error(
-          `Skill "${dirName}" is missing required config path "${marker}" contract marker`,
-        );
-      }
-    }
-    if (!combinedText.includes('CONFIG_CONFLICT')) {
-      throw new Error(
-        `Skill "${dirName}" is missing required "CONFIG_CONFLICT" contract marker`,
-      );
+  const files = collectFiles(absSkillDir);
+  for (const file of files) {
+    const rel = path.relative(absSkillDir, file).split(path.sep).join('/');
+    const content = assertNonEmptyRegularFile(file, `${dirName}/${rel}`);
+    assertNoPlannerTerms(file, content);
+    if (file.toLowerCase().endsWith('.md')) {
+      validateMarkdownPaths(file, content, { isSkillMd: file === skillMdPath, isSharedFile: false, skillDir: absSkillDir, repoRoot: effectiveRepoRoot });
     }
   }
-
-  return {
-    skillName: dirName,
-    markdownFiles: markdownFiles.length,
-  };
+  return { skillName: dirName, fileCount: files.length };
 }
 
-/**
- * Validates the entire repository structure, manifests, symlinks, and skills.
- * @param {string} rootDir
- * @param {{ allowMissingSkills?: boolean, runGitLsFiles?: (dir: string) => string | null }} [options]
- */
-export function validateRepo(rootDir, { allowMissingSkills = false, runGitLsFiles } = {}) {
+export function validateRepo(rootDir, { allowMissingSkills = false, runGitLsFiles, warnSkillLines } = {}) {
+  const limit = validateWarnLimit(warnSkillLines);
   const absRoot = path.resolve(rootDir);
-
   assertNoSymlinks(absRoot, { isRepoRoot: true });
   checkGitIndexSymlinks(absRoot, runGitLsFiles);
-
   assertNonEmptyRegularFile(path.join(absRoot, 'LICENSE'), 'LICENSE');
   assertNonEmptyRegularFile(path.join(absRoot, 'README.md'), 'README.md');
-
   validateManifests(absRoot);
+
+  const sharedRoot = path.join(absRoot, 'shared');
+  let sharedStat = null;
+  try { sharedStat = fs.lstatSync(sharedRoot); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+  if (sharedStat) {
+    if (sharedStat.isSymbolicLink() || !sharedStat.isDirectory()) throw new Error(`Expected shared to be a directory: ${sharedRoot}`);
+    for (const file of collectFiles(sharedRoot)) {
+      const content = assertNonEmptyRegularFile(file, path.relative(absRoot, file).split(path.sep).join('/'));
+      assertNoPlannerTerms(file, content);
+      if (file.toLowerCase().endsWith('.md')) {
+        validateMarkdownPaths(file, content, { isSkillMd: false, isSharedFile: true, repoRoot: absRoot });
+      }
+    }
+  }
 
   const skillsRoot = path.join(absRoot, 'skills');
   let skillsStat = null;
-  try {
-    skillsStat = fs.lstatSync(skillsRoot);
-  } catch (err) {
-    if (err?.code !== 'ENOENT') {
-      throw err;
-    }
-  }
-
+  try { skillsStat = fs.lstatSync(skillsRoot); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
   if (!skillsStat) {
-    if (allowMissingSkills) {
-      return { ok: true, validatedSkills: [] };
-    }
+    if (allowMissingSkills) return { ok: true, validatedSkills: [] };
     throw new Error(`Missing required skills directory: ${skillsRoot}`);
   }
+  if (!skillsStat.isDirectory()) throw new Error(`Expected skills to be a directory: ${skillsRoot}`);
 
-  if (!skillsStat.isDirectory()) {
-    throw new Error(`Expected skills to be a directory: ${skillsRoot}`);
-  }
-
-  const presentSkillDirs = [];
-  for (const entry of fs.readdirSync(skillsRoot)) {
+  const skillDirs = [];
+  for (const entry of fs.readdirSync(skillsRoot).sort()) {
     const entryPath = path.join(skillsRoot, entry);
     const stat = fs.lstatSync(entryPath);
     if (stat.isDirectory()) {
-      presentSkillDirs.push(entry);
-    }
-  }
-  presentSkillDirs.sort();
-
-  if (!allowMissingSkills) {
-    if (presentSkillDirs.length === 0) {
-      throw new Error(`Skills directory must not be empty: ${skillsRoot}`);
-    }
-    for (const required of REQUIRED_SKILLS) {
-      if (!presentSkillDirs.includes(required)) {
-        throw new Error(`Missing required skill directory: skills/${required}`);
+      skillDirs.push(entry);
+    } else if (stat.isFile()) {
+      const content = assertNonEmptyRegularFile(entryPath, `skills/${entry}`);
+      assertNoPlannerTerms(entryPath, content);
+      if (entry.toLowerCase().endsWith('.md')) {
+        validateMarkdownPaths(entryPath, content, { isSkillMd: false, isSharedFile: true, repoRoot: absRoot });
       }
     }
   }
-
-  for (const skillName of presentSkillDirs) {
-    validateSkillDir(path.join(skillsRoot, skillName));
+  if (!allowMissingSkills) {
+    if (skillDirs.length === 0) throw new Error(`Skills directory must not be empty: ${skillsRoot}`);
+    for (const req of REQUIRED_SKILLS) {
+      if (!skillDirs.includes(req)) throw new Error(`Missing required skill directory: skills/${req}`);
+    }
   }
-
-  return {
-    ok: true,
-    validatedSkills: presentSkillDirs,
-  };
+  for (const name of skillDirs) validateSkillDir(path.join(skillsRoot, name), { repoRoot: absRoot, warnSkillLines: limit });
+  return { ok: true, validatedSkills: skillDirs };
 }
 
 function parseCliArgs(argv) {
-  const defaultRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-  const opts = {
-    rootDir: defaultRoot,
-    allowMissingSkills: false,
-    skillDir: null,
-  };
-
+  const opts = { rootDir: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), hasRoot: false, allowMissingSkills: false, skillDir: null, warnSkillLines: null };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--allow-missing-skills') {
-      opts.allowMissingSkills = true;
-    } else if (arg === '--root') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --root');
-      }
+    if (arg === '--allow-missing-skills') opts.allowMissingSkills = true;
+    else if (arg === '--root' && argv[i + 1]) {
       opts.rootDir = path.resolve(argv[++i]);
-    } else if (arg === '--skill-dir') {
-      if (i + 1 >= argv.length) {
-        throw new Error('Missing value for --skill-dir');
-      }
-      opts.skillDir = path.resolve(argv[++i]);
-    } else {
-      throw new Error(`Unknown CLI argument: ${arg}`);
-    }
+      opts.hasRoot = true;
+    } else if (arg === '--skill-dir' && argv[i + 1]) opts.skillDir = path.resolve(argv[++i]);
+    else if (arg === '--warn-skill-lines' && argv[i + 1]) {
+      const raw = argv[++i];
+      if (!/^[1-9]\d*$/.test(raw)) throw new Error(`Invalid --warn-skill-lines value: ${raw}`);
+      opts.warnSkillLines = Number(raw);
+    } else throw new Error(`Unknown or incomplete CLI argument: ${arg}`);
   }
-
   return opts;
 }
 
-function isMainModule() {
-  if (!process.argv[1]) {
-    return false;
-  }
+if (process.argv[1] && (() => {
   try {
-    const selfReal = fs.realpathSync(fileURLToPath(import.meta.url));
-    const entryReal = fs.realpathSync(path.resolve(process.argv[1]));
-    if (process.platform === 'win32') {
-      return selfReal.toLowerCase() === entryReal.toLowerCase();
-    }
-    return selfReal === entryReal;
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) {
+    const a = fs.realpathSync(fileURLToPath(import.meta.url));
+    const b = fs.realpathSync(path.resolve(process.argv[1]));
+    return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  } catch { return false; }
+})()) {
   try {
-    const { rootDir, allowMissingSkills, skillDir } = parseCliArgs(process.argv.slice(2));
+    const { rootDir, hasRoot, allowMissingSkills, skillDir, warnSkillLines } = parseCliArgs(process.argv.slice(2));
     if (skillDir) {
-      const res = validateSkillDir(skillDir);
-      console.log(`OK: validated skill "${res.skillName}" (${res.markdownFiles} markdown file(s))`);
+      const res = validateSkillDir(skillDir, { repoRoot: hasRoot ? rootDir : undefined, warnSkillLines });
+      console.log(`OK: validated skill "${res.skillName}" (${res.fileCount} file(s))`);
     } else {
-      const res = validateRepo(rootDir, { allowMissingSkills });
-      console.log(
-        `OK: validated repository (${res.validatedSkills.length} skill(s): ${res.validatedSkills.join(', ') || 'none'})`,
-      );
+      const res = validateRepo(rootDir, { allowMissingSkills, warnSkillLines });
+      console.log(`OK: validated repository (${res.validatedSkills.length} skill(s): ${res.validatedSkills.join(', ') || 'none'})`);
     }
   } catch (err) {
     console.error(`Validation failed: ${err.message}`);
