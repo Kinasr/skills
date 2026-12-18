@@ -6,7 +6,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 
 `kinasr-skills` complements `mattpocock/skills` rather than duplicating its workflow orchestration, setup, triage, or ticket-slicing skills. Shipped and planned skills here focus on security guardrails, PR landing/review-fix loops, structured debate, cross-model jury review, and guardrailed optimization.
 
-- **Zero symlinks:** Self-contained `skills/<name>/` directories compatible with macOS, Linux, and Windows checkouts as well as standalone directory copies.
+- **Zero symlinks:** Whole-plugin layout (`skills/` plus sibling `shared/references/`) with zero symlinks, compatible with macOS, Linux, and Windows checkouts.
 - **Explicit user control:** Skills declare `disable-model-invocation: true`, never auto-invoke sibling skills, and require explicit user confirmation on external mutations.
 
 ---
@@ -80,7 +80,7 @@ Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinas
 
 ### Antigravity App (Manual Folder Copy)
 
-Copy `plugin.json`, `README.md`, `LICENSE`, and `skills/` into your local Antigravity plugins directory:
+Copy `plugin.json`, `README.md`, `LICENSE`, `skills/`, and `shared/` into your local Antigravity plugins directory, keeping `skills/` and `shared/` as siblings (`<dest>/skills/<name>/...` and `<dest>/shared/references/...`) so `../../shared/references/` links resolve:
 
 - **macOS / Linux:** `~/.gemini/config/plugins/kinasr-skills/`
 - **Windows:** `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`
@@ -95,25 +95,9 @@ claude plugin marketplace add Kinasr/skills && claude plugin install kinasr-skil
 
 Invoke shipped skills manually using `/kinasr-skills:<skill>`.
 
-### Generic / Standalone (`npx skills`)
+### Whole-Plugin Install Only
 
-Each skill directory (`skills/<name>/`) is self-contained and discoverable via the open Agent Skills CLI (`npx skills`):
-
-```sh
-# List discovered skills without installing
-npx skills add Kinasr/skills --list
-
-# Install shipped skills interactively (choose target agents and scope)
-npx skills add Kinasr/skills
-
-# Install shipped skills globally without prompts
-npx skills add Kinasr/skills -g -y
-
-# Install a single skill (for example, go-ahead)
-npx skills add Kinasr/skills --skill go-ahead
-```
-
-> **Note:** Do not combine `npx skills` standalone installs with `agy plugin install` or `claude plugin install` on the same harness, or bare skill names will collide.
+Supported installs are **whole-plugin installs only** (`agy plugin install`, `claude plugin install`, or copying the full plugin folder with `skills/` and `shared/` as siblings). Skills may reference files under `shared/references/`, which breaks `npx skills add --skill <name>` because it copies only a single `skills/<name>/` folder. Per-skill and multi-harness packaging moves to [#2](https://github.com/Kinasr/skills/issues/2).
 
 ### Manual Upgrades
 
@@ -127,6 +111,8 @@ Requires **Node.js 20+** (zero external npm dependencies). Run the repository va
 
 ```sh
 node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs
+# Optional SKILL.md logical-line warning (exits 0):
+node scripts/validate-repo.mjs --warn-skill-lines 120
 ```
 
 Automated CI runs both commands across `ubuntu-latest`, `macos-latest`, and `windows-latest` on every push and pull request.
