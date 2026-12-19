@@ -183,18 +183,35 @@ function readTextBlob(repoRoot, ref, filePath, mode, stderrWrite) {
   return { skipped: false, reason: null, text: buf.toString('utf8') };
 }
 
-function formatHumanOutput(payload) {
-  const lines = [payload.summary];
+function describeSkippedBlob(reason) {
+  if (reason === 'binary') return 'binary blob (NUL bytes)';
+  if (reason === 'size') return `oversized blob (size exceeds ${MAX_TEXT_BLOB_BYTES} bytes)`;
+  return `blob (${reason})`;
+}
+
+function sanitizeSingleLine(value) {
+  return String(value).replace(/[\x00-\x1f\x7f]/g, (ch) => {
+    if (ch === '\n') return '\\n';
+    if (ch === '\r') return '\\r';
+    if (ch === '\t') return '\\t';
+    return `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`;
+  });
+}
+
+export function formatHumanOutput(payload) {
+  const lines = [sanitizeSingleLine(payload.summary)];
   for (const finding of payload.findings) {
-    const loc = finding.oldPath ? `${finding.oldPath} -> ${finding.path}` : finding.path;
-    lines.push(`  [${finding.code}] ${loc}: ${finding.message}`);
+    const loc = finding.oldPath
+      ? `${sanitizeSingleLine(finding.oldPath)} -> ${sanitizeSingleLine(finding.path)}`
+      : sanitizeSingleLine(finding.path);
+    lines.push(`  [${finding.code}] ${loc}: ${sanitizeSingleLine(finding.message)}`);
   }
   if (payload.truncated) {
     lines.push(`  ... (${payload.totalFindings - payload.findings.length} more findings omitted)`);
   }
   if (payload.justified && payload.justifications.length > 0) {
     for (const j of payload.justifications) {
-      lines.push(`  Justification (${j.source}): ${j.reason}`);
+      lines.push(`  Justification (${sanitizeSingleLine(j.source)}): ${sanitizeSingleLine(j.reason)}`);
     }
     if (payload.unscopedWaiver) {
       lines.push('  Note: unscoped waiver covers multiple findings; verify each removal above.');
@@ -323,6 +340,22 @@ export function runCheckTestRemoval({
       }
 
       if (oldCls === 'test' && newCls === 'test') {
+        if (isRegularMode(oldMode) && isSpecialMode(newMode)) {
+          const baseBlob = readTextBlob(ctx.repoRoot, refs.effectiveBase, entry.oldPath, oldMode, stderrWrite);
+          const baseAssertions = baseBlob.skipped ? 0 : countAssertions(baseBlob.text, oldLang, config);
+          const scanNote = baseBlob.skipped ? ' (content scan skipped)' : '';
+          findings.push({
+            code: 'DELETED_TEST_FILE',
+            path: entry.path,
+            oldPath: entry.oldPath,
+            language: oldLang,
+            baseAssertions,
+            headAssertions: 0,
+            netDelta: baseAssertions ? -baseAssertions : 0,
+            message: `Test file renamed and replaced by git mode ${newMode} with ${baseAssertions} assertion(s)${scanNote}.`,
+          });
+          continue;
+        }
         if (isSpecialMode(oldMode) || isSpecialMode(newMode)) {
           stderrWrite(
             `${CHECK_NAME}: skipping renamed ${entry.oldPath} -> ${entry.path} (symlink/gitlink mode).\n`,
@@ -330,9 +363,22 @@ export function runCheckTestRemoval({
           continue;
         }
         const baseBlob = readTextBlob(ctx.repoRoot, refs.effectiveBase, entry.oldPath, oldMode, stderrWrite);
-        const headBlob = readTextBlob(ctx.repoRoot, refs.headSha, entry.path, newMode, stderrWrite);
-        if (baseBlob.skipped || headBlob.skipped) continue;
+        if (baseBlob.skipped) continue;
         const baseAssertions = countAssertions(baseBlob.text, oldLang, config);
+        const headBlob = readTextBlob(ctx.repoRoot, refs.headSha, entry.path, newMode, stderrWrite);
+        if (headBlob.skipped) {
+          findings.push({
+            code: 'DELETED_TEST_FILE',
+            path: entry.path,
+            oldPath: entry.oldPath,
+            language: oldLang,
+            baseAssertions,
+            headAssertions: 0,
+            netDelta: baseAssertions ? -baseAssertions : 0,
+            message: `Test file renamed and replaced by non-scannable ${describeSkippedBlob(headBlob.reason)} with ${baseAssertions} assertion(s).`,
+          });
+          continue;
+        }
         const headAssertions = countAssertions(headBlob.text, newLang, config);
         if (headAssertions < baseAssertions) {
           const delta = headAssertions - baseAssertions;
@@ -351,6 +397,29 @@ export function runCheckTestRemoval({
       }
 
       if (oldCls !== 'ignore' && oldLang === 'rust') {
+        if (isRegularMode(oldMode) && isSpecialMode(newMode)) {
+          const baseBlob = readTextBlob(ctx.repoRoot, refs.effectiveBase, entry.oldPath, oldMode, stderrWrite);
+          if (!baseBlob.skipped) {
+            const baseRanges = findRustTestRanges(baseBlob.text);
+            if (baseRanges.length > 0) {
+              const baseAssertions = countAssertions(baseBlob.text, 'rust', config, {
+                restrictToRustTestRanges: true,
+                rustTestRanges: baseRanges,
+              });
+              findings.push({
+                code: 'DELETED_TEST_FILE',
+                path: entry.path,
+                oldPath: entry.oldPath,
+                language: 'rust',
+                baseAssertions,
+                headAssertions: 0,
+                netDelta: baseAssertions ? -baseAssertions : 0,
+                message: `Rust file containing inline #[cfg(test)] block renamed and replaced by git mode ${newMode} with ${baseAssertions} test assertion(s).`,
+              });
+            }
+          }
+          continue;
+        }
         if (isSpecialMode(oldMode) || isSpecialMode(newMode)) {
           stderrWrite(
             `${CHECK_NAME}: skipping renamed ${entry.oldPath} -> ${entry.path} (symlink/gitlink mode).\n`,
@@ -361,13 +430,24 @@ export function runCheckTestRemoval({
         if (baseBlob.skipped) continue;
         const baseRanges = findRustTestRanges(baseBlob.text);
         if (baseRanges.length === 0) continue;
-        const headBlob = readTextBlob(ctx.repoRoot, refs.headSha, entry.path, newMode, stderrWrite);
-        if (headBlob.skipped) continue;
-
         const baseAssertions = countAssertions(baseBlob.text, 'rust', config, {
           restrictToRustTestRanges: true,
           rustTestRanges: baseRanges,
         });
+        const headBlob = readTextBlob(ctx.repoRoot, refs.headSha, entry.path, newMode, stderrWrite);
+        if (headBlob.skipped) {
+          findings.push({
+            code: 'DELETED_TEST_FILE',
+            path: entry.path,
+            oldPath: entry.oldPath,
+            language: 'rust',
+            baseAssertions,
+            headAssertions: 0,
+            netDelta: baseAssertions ? -baseAssertions : 0,
+            message: `Rust file containing inline #[cfg(test)] block renamed and replaced by non-scannable ${describeSkippedBlob(headBlob.reason)} with ${baseAssertions} test assertion(s).`,
+          });
+          continue;
+        }
         let headAssertions = 0;
         if (newCls === 'test') {
           headAssertions = countAssertions(headBlob.text, newLang, config);
@@ -449,9 +529,21 @@ export function runCheckTestRemoval({
       if (baseBlob.skipped) continue;
 
       if (cls === 'test') {
-        const headBlob = readTextBlob(ctx.repoRoot, refs.headSha, entry.path, headMode, stderrWrite);
-        if (headBlob.skipped) continue;
         const baseAssertions = countAssertions(baseBlob.text, lang, config);
+        const headBlob = readTextBlob(ctx.repoRoot, refs.headSha, entry.path, headMode, stderrWrite);
+        if (headBlob.skipped) {
+          findings.push({
+            code: 'DELETED_TEST_FILE',
+            path: entry.path,
+            oldPath: null,
+            language: lang,
+            baseAssertions,
+            headAssertions: 0,
+            netDelta: baseAssertions ? -baseAssertions : 0,
+            message: `Test file replaced by non-scannable ${describeSkippedBlob(headBlob.reason)} with ${baseAssertions} assertion(s).`,
+          });
+          continue;
+        }
         const headAssertions = countAssertions(headBlob.text, lang, config);
         if (headAssertions < baseAssertions) {
           const delta = headAssertions - baseAssertions;
@@ -469,12 +561,24 @@ export function runCheckTestRemoval({
       } else {
         const baseRanges = findRustTestRanges(baseBlob.text);
         if (baseRanges.length === 0) continue;
-        const headBlob = readTextBlob(ctx.repoRoot, refs.headSha, entry.path, headMode, stderrWrite);
-        if (headBlob.skipped) continue;
         const baseAssertions = countAssertions(baseBlob.text, 'rust', config, {
           restrictToRustTestRanges: true,
           rustTestRanges: baseRanges,
         });
+        const headBlob = readTextBlob(ctx.repoRoot, refs.headSha, entry.path, headMode, stderrWrite);
+        if (headBlob.skipped) {
+          findings.push({
+            code: 'DELETED_TEST_FILE',
+            path: entry.path,
+            oldPath: null,
+            language: 'rust',
+            baseAssertions,
+            headAssertions: 0,
+            netDelta: baseAssertions ? -baseAssertions : 0,
+            message: `Rust file containing inline #[cfg(test)] block replaced by non-scannable ${describeSkippedBlob(headBlob.reason)} with ${baseAssertions} test assertion(s).`,
+          });
+          continue;
+        }
         const headAssertions = countAssertions(headBlob.text, 'rust', config, {
           restrictToRustTestRanges: true,
         });

@@ -29,6 +29,7 @@ import {
 } from './test-guards-lib.mjs';
 import {
   extractJustificationsFromText,
+  formatHumanOutput,
   runCheckTestRemoval,
   runCli,
 } from './check-test-removal.mjs';
@@ -717,6 +718,208 @@ test('check-test-removal flags status T replacing regular test files or inline R
   assert.equal(okRes.exitCode, EXIT_CODES.OK);
   assert.equal(okRes.payload.status, 'PASS');
   assert.equal(okRes.payload.justified, true);
+});
+
+test('check-test-removal flags M and R replacing scannable tests or inline Rust tests with binary or oversized blobs', (t) => {
+  const repo = initRepo(t);
+  const pad = `const pad = "${'a'.repeat(MAX_TEXT_BLOB_BYTES - 1024)}";\n`;
+  const bigBase = `${pad}assert.equal(1, 1);\nassert.equal(2, 2);\n`;
+  const rustBase = [
+    'pub fn prod() {}',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    #[test]',
+    '    fn ok() { assert_eq!(1, 1); }',
+    '}',
+    '',
+  ].join('\n');
+  const rustBigBase = `const PAD: &str = "${'a'.repeat(MAX_TEXT_BLOB_BYTES - 1024)}";\n${rustBase}`;
+  const rustPlain = 'pub fn plain() { assert!(true); }\n';
+  const jsBase = 'import assert from "node:assert/strict";\nassert.equal(1, 1);\nassert.equal(2, 2);\n';
+  const preExistingBin = Buffer.from([0x61, 0x73, 0x73, 0x00, 0x01]);
+  const preExistingBig = `${'x'.repeat(MAX_TEXT_BLOB_BYTES + 32)}\n`;
+
+  writeFiles(repo, {
+    'tests/m-bin.test.js': jsBase,
+    'tests/m-big.test.js': jsBase,
+    'tests/r-bin.test.js': jsBase,
+    'tests/r-big.test.js': bigBase,
+    'src/m_bin.rs': rustBase,
+    'src/m_big.rs': rustBase,
+    'src/r_bin.rs': rustBase,
+    'src/r_big.rs': rustBigBase,
+    'src/plain.rs': rustPlain,
+    'tests/already-bin.test.js': preExistingBin,
+    'tests/already-big.test.js': preExistingBig,
+  });
+  const base = commitAll(repo, 'base scannable and preexisting unscannable files');
+
+  const oversizedTail = `${'b'.repeat(2048)}\n`;
+  writeFiles(repo, {
+    'tests/m-bin.test.js': Buffer.concat([Buffer.from(jsBase), Buffer.from([0x00, 0x02])]),
+    'tests/m-big.test.js': `${jsBase}${'z'.repeat(MAX_TEXT_BLOB_BYTES + 64)}`,
+    'src/m_bin.rs': Buffer.concat([Buffer.from(rustBase), Buffer.from([0x00, 0x03])]),
+    'src/m_big.rs': `${rustBase}${'z'.repeat(MAX_TEXT_BLOB_BYTES + 64)}`,
+    'src/plain.rs': Buffer.concat([Buffer.from(rustPlain), Buffer.from([0x00, 0x04])]),
+    'tests/already-bin.test.js': Buffer.from([0x61, 0x73, 0x73, 0x00, 0x09]),
+    'tests/already-big.test.js': `${'y'.repeat(MAX_TEXT_BLOB_BYTES + 64)}\n`,
+  });
+  fs.rmSync(path.join(repo, 'tests/r-bin.test.js'));
+  writeFiles(repo, {
+    'tests/r-bin-new.test.js': Buffer.concat([Buffer.from(jsBase), Buffer.from([0x00, 0x05])]),
+  });
+  fs.rmSync(path.join(repo, 'tests/r-big.test.js'));
+  writeFiles(repo, {
+    'tests/r-big-new.test.js': `${bigBase}${oversizedTail}`,
+  });
+  fs.rmSync(path.join(repo, 'src/r_bin.rs'));
+  writeFiles(repo, {
+    'src/r_bin_new.rs': Buffer.concat([Buffer.from(rustBase), Buffer.from([0x00, 0x06])]),
+  });
+  fs.rmSync(path.join(repo, 'src/r_big.rs'));
+  writeFiles(repo, {
+    'src/r_big_new.rs': `${rustBigBase}${oversizedTail}`,
+  });
+  const head = commitAll(repo, 'replace scannable tests with binary and oversized blobs');
+
+  const diffStatus = git(repo, ['diff', '--name-status', '-M90%', base, head]);
+  assert.match(diffStatus, /^R\d+\ttests\/r-bin\.test\.js\ttests\/r-bin-new\.test\.js$/m);
+  assert.match(diffStatus, /^R\d+\ttests\/r-big\.test\.js\ttests\/r-big-new\.test\.js$/m);
+  assert.match(diffStatus, /^R\d+\tsrc\/r_bin\.rs\tsrc\/r_bin_new\.rs$/m);
+  assert.match(diffStatus, /^R\d+\tsrc\/r_big\.rs\tsrc\/r_big_new\.rs$/m);
+
+  const failRes = runCheck({ base, head, cwd: repo });
+  assert.equal(failRes.exitCode, EXIT_CODES.FAIL);
+  assert.equal(failRes.payload.status, 'FAIL');
+  const byPath = new Map(failRes.payload.findings.map((f) => [f.path, f]));
+  assert.equal(byPath.size, 8);
+
+  for (const [p, oldP, expectedAssertions, expectedReason] of [
+    ['tests/m-bin.test.js', null, 2, /binary/i],
+    ['tests/m-big.test.js', null, 2, /oversized|size/i],
+    ['tests/r-bin-new.test.js', 'tests/r-bin.test.js', 2, /binary/i],
+    ['tests/r-big-new.test.js', 'tests/r-big.test.js', 2, /oversized|size/i],
+    ['src/m_bin.rs', null, 2, /binary/i],
+    ['src/m_big.rs', null, 2, /oversized|size/i],
+    ['src/r_bin_new.rs', 'src/r_bin.rs', 2, /binary/i],
+    ['src/r_big_new.rs', 'src/r_big.rs', 2, /oversized|size/i],
+  ]) {
+    const finding = byPath.get(p);
+    assert.ok(finding, `Missing finding for ${p}`);
+    assert.equal(finding.code, 'DELETED_TEST_FILE');
+    assert.equal(finding.oldPath, oldP);
+    assert.equal(finding.baseAssertions, expectedAssertions);
+    assert.equal(finding.headAssertions, 0);
+    assert.equal(finding.netDelta, -expectedAssertions);
+    assert.match(finding.message, expectedReason);
+  }
+  assert.equal(byPath.has('src/plain.rs'), false);
+  assert.equal(byPath.has('tests/already-bin.test.js'), false);
+  assert.equal(byPath.has('tests/already-big.test.js'), false);
+  assert.match(failRes.stderr, /already-bin\.test\.js.*contains NUL bytes/);
+  assert.match(failRes.stderr, /already-big\.test\.js.*exceeds/);
+
+  const okRes = runCheck({
+    base,
+    head,
+    cwd: repo,
+    env: { PR_BODY: 'Test-Removal: Replaced legacy fixture tests with binary snapshots' },
+  });
+  assert.equal(okRes.exitCode, EXIT_CODES.OK);
+  assert.equal(okRes.payload.status, 'PASS');
+  assert.equal(okRes.payload.justified, true);
+});
+
+test('check-test-removal flags moving regular test files or inline Rust tests to symlinks', (t) => {
+  const repo = initRepo(t);
+  const jsContent = 'assert.equal(1, 1);\nassert.equal(2, 2);\n';
+  const rustContent = '#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() { assert_eq!(1, 1); }\n}\n';
+  writeFiles(repo, {
+    'tests/old-sym.test.js': jsContent,
+    'src/old_sym.rs': rustContent,
+  });
+  const base = commitAll(repo, 'base regular test files for rename to symlink');
+
+  const jsBlob = git(repo, ['rev-parse', `${base}:tests/old-sym.test.js`]);
+  const rustBlob = git(repo, ['rev-parse', `${base}:src/old_sym.rs`]);
+  git(repo, ['update-index', '--force-remove', 'tests/old-sym.test.js', 'src/old_sym.rs']);
+  git(repo, ['update-index', '--add', '--cacheinfo', `120000,${jsBlob},tests/new-sym.test.js`]);
+  git(repo, ['update-index', '--add', '--cacheinfo', `120000,${rustBlob},src/new_sym.rs`]);
+  const head = git(repo, ['commit-tree', git(repo, ['write-tree']), '-p', base, '-m', 'rename to symlinks']);
+
+  // Git diffcore-rename reports cross-type moves (100644 -> 120000) as D+A rather than R;
+  // check-test-removal handles both D+A and symmetric R with regular->special modes.
+  const diffStatus = git(repo, ['diff', '--name-status', '-M90%', base, head]);
+  assert.match(diffStatus, /^D\ttests\/old-sym\.test\.js$/m);
+  assert.match(diffStatus, /^D\tsrc\/old_sym\.rs$/m);
+
+  const failRes = runCheck({ base, head, cwd: repo });
+  assert.equal(failRes.exitCode, EXIT_CODES.FAIL);
+  assert.equal(failRes.payload.status, 'FAIL');
+  const byPath = new Map(failRes.payload.findings.map((f) => [f.path, f]));
+  assert.equal(byPath.get('tests/old-sym.test.js')?.code, 'DELETED_TEST_FILE');
+  assert.equal(byPath.get('tests/old-sym.test.js')?.baseAssertions, 2);
+  assert.equal(byPath.get('tests/old-sym.test.js')?.headAssertions, 0);
+  assert.equal(byPath.get('tests/old-sym.test.js')?.netDelta, -2);
+  assert.equal(byPath.get('src/old_sym.rs')?.code, 'DELETED_TEST_FILE');
+  assert.equal(byPath.get('src/old_sym.rs')?.baseAssertions, 2);
+  assert.equal(byPath.get('src/old_sym.rs')?.headAssertions, 0);
+  assert.equal(byPath.get('src/old_sym.rs')?.netDelta, -2);
+
+  const okRes = runCheck({
+    base,
+    head,
+    cwd: repo,
+    env: { PR_BODY: 'Test-Removal: Moved test files to external symlink target' },
+  });
+  assert.equal(okRes.exitCode, EXIT_CODES.OK);
+  assert.equal(okRes.payload.status, 'PASS');
+  assert.equal(okRes.payload.justified, true);
+});
+
+test('formatHumanOutput escapes workflow commands and control characters into single-line safe output', (t) => {
+  const rendered = formatHumanOutput({
+    summary: 'Summary\n::error::sum\r\t\x1b[31m\x00\x7f',
+    findings: [
+      {
+        code: 'DELETED_TEST_FILE',
+        oldPath: 'tests/old\n::error::old.test.js',
+        path: 'tests/new\n::error::injected\r\x1b[31m.test.js',
+        message: 'Removed\n::set-output name=x::1\x7f',
+      },
+    ],
+    truncated: false,
+    totalFindings: 1,
+    justified: true,
+    unscopedWaiver: false,
+    justifications: [
+      {
+        source: 'pr-body\n::warning::src',
+        reason: 'Valid reason\n::error::reason\t\x00',
+      },
+    ],
+  });
+
+  const lines = rendered.split('\n');
+  assert.equal(lines.length, 3);
+  assert.equal(lines.some((line) => line.startsWith('::')), false);
+  assert.match(rendered, /\\n::error::sum\\r\\t\\x1b\[31m\\x00\\x7f/);
+  assert.match(rendered, /tests\/old\\n::error::old\.test\.js -> tests\/new\\n::error::injected\\r\\x1b\[31m\.test\.js/);
+  assert.match(rendered, /Removed\\n::set-output name=x::1\\x7f/);
+  assert.match(rendered, /Justification \(pr-body\\n::warning::src\): Valid reason\\n::error::reason\\t\\x00/);
+
+  if (process.platform !== 'win32') {
+    const repo = initRepo(t);
+    const evilName = 'tests/a\n::error::injected.test.js';
+    writeFiles(repo, { [evilName]: 'assert.equal(1, 1);\n' });
+    const base = commitAll(repo, 'base evil filename');
+    fs.rmSync(path.join(repo, evilName));
+    const head = commitAll(repo, 'delete evil filename');
+    const cliRes = invokeCliInMemory(['--base', base, '--head', head, '--cwd', repo]);
+    assert.equal(cliRes.exitCode, EXIT_CODES.FAIL);
+    assert.equal(cliRes.stdout.split('\n').some((line) => line.startsWith('::')), false);
+    assert.match(cliRes.stdout, /tests\/a\\n::error::injected\.test\.js/);
+  }
 });
 
 test('check-test-removal caps findings at MAX_FINDINGS (50) and reports truncation', (t) => {
