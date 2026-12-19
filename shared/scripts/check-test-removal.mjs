@@ -48,6 +48,10 @@ function isSpecialMode(mode) {
   return mode === '120000' || mode === '160000';
 }
 
+function isRegularMode(mode) {
+  return mode === '100644' || mode === '100755';
+}
+
 function stripMarkdownNonProse(rawText) {
   const normalized = String(rawText).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const lines = normalized.split('\n');
@@ -396,6 +400,44 @@ export function runCheckTestRemoval({
 
       const baseMode = baseModes.get(entry.path);
       const headMode = headModes.get(entry.path);
+
+      if (entry.status === 'T' && isRegularMode(baseMode) && isSpecialMode(headMode)) {
+        const blob = readTextBlob(ctx.repoRoot, refs.effectiveBase, entry.path, baseMode, stderrWrite);
+        if (cls === 'test') {
+          const baseAssertions = blob.skipped ? 0 : countAssertions(blob.text, lang, config);
+          const scanNote = blob.skipped ? ' (content scan skipped)' : '';
+          findings.push({
+            code: 'DELETED_TEST_FILE',
+            path: entry.path,
+            oldPath: null,
+            language: lang,
+            baseAssertions,
+            headAssertions: 0,
+            netDelta: -baseAssertions,
+            message: `Test file replaced by git mode ${headMode} with ${baseAssertions} assertion(s)${scanNote}.`,
+          });
+        } else if (!blob.skipped) {
+          const baseRanges = findRustTestRanges(blob.text);
+          if (baseRanges.length > 0) {
+            const baseAssertions = countAssertions(blob.text, 'rust', config, {
+              restrictToRustTestRanges: true,
+              rustTestRanges: baseRanges,
+            });
+            findings.push({
+              code: 'DELETED_TEST_FILE',
+              path: entry.path,
+              oldPath: null,
+              language: 'rust',
+              baseAssertions,
+              headAssertions: 0,
+              netDelta: -baseAssertions,
+              message: `Rust file containing inline #[cfg(test)] block replaced by git mode ${headMode} with ${baseAssertions} test assertion(s).`,
+            });
+          }
+        }
+        continue;
+      }
+
       if (isSpecialMode(baseMode) || isSpecialMode(headMode)) {
         stderrWrite(
           `${CHECK_NAME}: skipping ${entry.path} (symlink/gitlink mode).\n`,

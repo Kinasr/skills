@@ -675,6 +675,50 @@ test('check-test-removal skips symlink, binary, and oversized blob scans safely'
   }
 });
 
+test('check-test-removal flags status T replacing regular test files or inline Rust tests with symlinks', (t) => {
+  const repo = initRepo(t);
+  writeFiles(repo, {
+    'tests/sym.test.js': 'assert.equal(1, 1);\nassert.equal(2, 2);\n',
+    'src/lib.rs': '#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() { assert_eq!(1, 1); }\n}\n',
+  });
+  const base = commitAll(repo, 'base regular test files');
+
+  const blobRes = spawnSync('git', ['hash-object', '-w', '--stdin'], {
+    cwd: repo,
+    input: '/dev/null',
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  assert.equal(blobRes.status, 0);
+  const targetBlob = blobRes.stdout.trim();
+  git(repo, ['update-index', '--cacheinfo', `120000,${targetBlob},tests/sym.test.js`]);
+  git(repo, ['update-index', '--cacheinfo', `120000,${targetBlob},src/lib.rs`]);
+  const head = git(repo, ['commit-tree', git(repo, ['write-tree']), '-p', base, '-m', 'replace with symlinks']);
+
+  const failRes = runCheck({ base, head, cwd: repo });
+  assert.equal(failRes.exitCode, EXIT_CODES.FAIL);
+  assert.equal(failRes.payload.status, 'FAIL');
+  const byPath = new Map(failRes.payload.findings.map((f) => [f.path, f]));
+  assert.equal(byPath.get('tests/sym.test.js')?.code, 'DELETED_TEST_FILE');
+  assert.equal(byPath.get('tests/sym.test.js')?.baseAssertions, 2);
+  assert.equal(byPath.get('tests/sym.test.js')?.headAssertions, 0);
+  assert.equal(byPath.get('tests/sym.test.js')?.netDelta, -2);
+  assert.equal(byPath.get('src/lib.rs')?.code, 'DELETED_TEST_FILE');
+  assert.equal(byPath.get('src/lib.rs')?.baseAssertions, 2);
+  assert.equal(byPath.get('src/lib.rs')?.headAssertions, 0);
+  assert.equal(byPath.get('src/lib.rs')?.netDelta, -2);
+
+  const okRes = runCheck({
+    base,
+    head,
+    cwd: repo,
+    env: { PR_BODY: 'Test-Removal: Replaced legacy fixture tests with symlink stubs' },
+  });
+  assert.equal(okRes.exitCode, EXIT_CODES.OK);
+  assert.equal(okRes.payload.status, 'PASS');
+  assert.equal(okRes.payload.justified, true);
+});
+
 test('check-test-removal caps findings at MAX_FINDINGS (50) and reports truncation', (t) => {
   const repo = initRepo(t);
   const files = {};

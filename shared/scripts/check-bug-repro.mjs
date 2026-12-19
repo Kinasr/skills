@@ -22,6 +22,7 @@ import {
   resolveBaseHead,
   resolveRepoContext,
   runGit,
+  stripCommentsAndStrings,
   stripTrailingLineEnd,
   truncateLogTail,
 } from './test-guards-lib.mjs';
@@ -32,9 +33,7 @@ const MAX_OUTPUT_TAIL_BYTES = 256 * 1024;
 const CLOSE_GRACE_AFTER_TIMEOUT_MS = 1000;
 
 const JS_DIRECT_TEST_EXT_REGEX = /\.(?:mjs|cjs|js)$/i;
-const NODE_TEST_STATIC_IMPORT_REGEX =
-  /(?:^|[;\r\n])[ \t]*import\s+(?:(?:\{[^}]*\}|[\w$,*\s{}]+?)\s+from\s+)?['"]node:test['"]/m;
-const NODE_TEST_CALL_REGEX = /\b(?:import|require)\s*\(\s*['"]node:test['"]\s*\)/;
+const NODE_TEST_CALL_PREFIX_REGEX = /\b(?:import|require)\s*\(/g;
 const PLACEHOLDER_NPM_TEST_REGEX =
   /^\s*echo\s+["']?Error:\s*no test specified["']?(?:\s*&&\s*exit\s+1)?\s*$/i;
 const WIN_CMD_NOT_FOUND_REGEX = /is not recognized as an internal or external command/i;
@@ -161,17 +160,160 @@ function validateExtraPaths(rawPaths) {
   return [...new Set(validated)].sort(cmpStr);
 }
 
-function stripSimpleJsComments(text) {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/^[ \t]*\/\/.*$/gm, '');
+function isJsIdentChar(ch) {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 36
+  );
+}
+
+function isJsWhitespaceCode(code) {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+}
+
+function skipJsWhitespaceAndComments(raw, stripped, start) {
+  let i = start;
+  const len = raw.length;
+  while (i < len) {
+    if (isJsWhitespaceCode(raw.charCodeAt(i))) {
+      i += 1;
+      continue;
+    }
+    if (stripped[i] === ' ' && raw[i] === '/' && raw[i + 1] === '/') {
+      i += 2;
+      while (i < len && raw[i] !== '\n' && raw[i] !== '\r') {
+        i += 1;
+      }
+      continue;
+    }
+    if (stripped[i] === ' ' && raw[i] === '/' && raw[i + 1] === '*') {
+      const end = raw.indexOf('*/', i + 2);
+      i = end === -1 ? len : end + 2;
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+function isLineOrStmtStart(text, idx) {
+  let j = idx - 1;
+  while (j >= 0 && (text[j] === ' ' || text[j] === '\t')) {
+    j -= 1;
+  }
+  return j < 0 || text[j] === '\n' || text[j] === '\r' || text[j] === ';';
+}
+
+function matchesNodeTestSpecifier(raw, idx) {
+  const quote = raw[idx];
+  if (quote !== "'" && quote !== '"') return false;
+  return raw.startsWith('node:test', idx + 1) && raw[idx + 10] === quote;
+}
+
+function hasStaticNodeTestImport(raw, stripped) {
+  const len = stripped.length;
+  let pos = 0;
+  while (pos < len) {
+    const idx = stripped.indexOf('import', pos);
+    if (idx === -1) return false;
+    pos = idx + 6;
+    if (pos < len && isJsIdentChar(stripped[pos])) continue;
+    if (!isLineOrStmtStart(stripped, idx)) continue;
+    if (pos >= len || (!isJsWhitespaceCode(raw.charCodeAt(pos)) && !(stripped[pos] === ' ' && raw[pos] === '/'))) {
+      continue;
+    }
+
+    let i = skipJsWhitespaceAndComments(raw, stripped, pos);
+    if (i >= len) return false;
+
+    if (matchesNodeTestSpecifier(raw, i)) return true;
+    if (raw[i] === "'" || raw[i] === '"') {
+      pos = Math.max(pos, i + 1);
+      continue;
+    }
+
+    let braceDepth = 0;
+    let sawClauseToken = false;
+    while (i < len) {
+      const next = skipJsWhitespaceAndComments(raw, stripped, i);
+      if (next !== i) {
+        i = next;
+        continue;
+      }
+      const ch = stripped[i];
+      if (ch === ';') break;
+      if (ch === '{') {
+        braceDepth += 1;
+        sawClauseToken = true;
+        i += 1;
+        continue;
+      }
+      if (ch === '}') {
+        if (braceDepth === 0) break;
+        braceDepth -= 1;
+        sawClauseToken = true;
+        i += 1;
+        continue;
+      }
+      if (ch === ',' || ch === '*') {
+        sawClauseToken = true;
+        i += 1;
+        continue;
+      }
+      if (
+        braceDepth === 0 &&
+        sawClauseToken &&
+        stripped.startsWith('from', i) &&
+        !isJsIdentChar(stripped[i + 4])
+      ) {
+        const afterFrom = skipJsWhitespaceAndComments(raw, stripped, i + 4);
+        if (matchesNodeTestSpecifier(raw, afterFrom)) return true;
+        break;
+      }
+      if (isJsIdentChar(ch)) {
+        sawClauseToken = true;
+        i += 1;
+        while (i < len && isJsIdentChar(stripped[i])) i += 1;
+        continue;
+      }
+      break;
+    }
+    pos = Math.max(pos, i);
+  }
+  return false;
+}
+
+function hasDynamicNodeTestCall(raw, stripped) {
+  NODE_TEST_CALL_PREFIX_REGEX.lastIndex = 0;
+  let match;
+  while ((match = NODE_TEST_CALL_PREFIX_REGEX.exec(stripped)) !== null) {
+    const afterParen = skipJsWhitespaceAndComments(raw, stripped, match.index + match[0].length);
+    if (!matchesNodeTestSpecifier(raw, afterParen)) continue;
+    const afterSpecifier = skipJsWhitespaceAndComments(raw, stripped, afterParen + 11);
+    if (stripped[afterSpecifier] === ')') return true;
+  }
+  return false;
+}
+
+export function importsNodeTest(rawText) {
+  if (!rawText) return false;
+  const stripped = stripCommentsAndStrings(rawText, 'js');
+  return hasStaticNodeTestImport(rawText, stripped) || hasDynamicNodeTestCall(rawText, stripped);
 }
 
 function blobImportsNodeTest(repoRoot, headSha, filePath) {
   const buf = getFileBufferAtRef(repoRoot, headSha, filePath);
   if (buf.length > MAX_TEXT_BLOB_BYTES || buf.includes(0)) return false;
-  const cleaned = stripSimpleJsComments(buf.toString('utf8'));
-  return NODE_TEST_STATIC_IMPORT_REGEX.test(cleaned) || NODE_TEST_CALL_REGEX.test(cleaned);
+  return importsNodeTest(buf.toString('utf8'));
+}
+
+function guardLeadingDashPath(filePath) {
+  return filePath.startsWith('-') ? `./${filePath}` : filePath;
 }
 
 export function resolveTestCommand({
@@ -204,7 +346,7 @@ export function resolveTestCommand({
     testFiles.every((f) => JS_DIRECT_TEST_EXT_REGEX.test(f)) &&
     testFiles.some((f) => blobImportsNodeTest(repoRoot, headSha, f))
   ) {
-    const args = ['--test', ...testFiles];
+    const args = ['--test', ...testFiles.map(guardLeadingDashPath)];
     return {
       runner: 'node-test',
       command: execPath,
@@ -267,12 +409,13 @@ export function resolveTestCommand({
   );
   const pyTestFiles = testFiles.filter((f) => detectLanguage(f) === 'python');
   if (hasPyMarker && pyTestFiles.length > 0) {
+    const args = pyTestFiles.map(guardLeadingDashPath);
     return {
       runner: 'pytest',
       command: 'pytest',
-      args: [...pyTestFiles],
+      args,
       shell: false,
-      displayCommand: formatDisplayCommand('pytest', pyTestFiles),
+      displayCommand: formatDisplayCommand('pytest', args),
     };
   }
 

@@ -9,6 +9,7 @@ import { PLANNER_TERMS } from '../../scripts/validate-repo.mjs';
 import { EXIT_CODES, GuardError } from './test-guards-lib.mjs';
 import {
   classifyRunnerError,
+  importsNodeTest,
   resolveTestCommand,
   runCheckBugRepro,
   runCli,
@@ -919,6 +920,51 @@ test('CLI flags validation: --help, -h, unknown flag, positional arg, bad --time
     assert.equal(json.status, 'ERROR');
     assert.equal(res.stderr, '');
   }
+});
+
+test('importsNodeTest scans large whitespace linearly and ignores strings/comments', () => {
+  const start = performance.now();
+  assert.equal(importsNodeTest(`import${' '.repeat(10_000)}`), false);
+  const elapsedMs = performance.now() - start;
+  assert.ok(elapsedMs < 100, `expected linear scan under 100ms, got ${elapsedMs.toFixed(2)}ms`);
+
+  assert.equal(importsNodeTest('const s = "import test from \'node:test\'";\n'), false);
+  assert.equal(importsNodeTest('const s = "require(\'node:test\')";\n'), false);
+  assert.equal(importsNodeTest("// import 'node:test'\n/* import('node:test') */\n"), false);
+  assert.equal(importsNodeTest("import 'other';\nconst x = 1;\n"), false);
+
+  assert.equal(importsNodeTest("import 'node:test';\n"), true);
+  assert.equal(importsNodeTest("import {\n  describe,\n  it,\n} from \"node:test\";\n"), true);
+  assert.equal(importsNodeTest("import t, { test } from 'node:test';\n"), true);
+  assert.equal(importsNodeTest("const t = require('node:test');\n"), true);
+  assert.equal(importsNodeTest("const t = await import(/* c */ 'node:test');\n"), true);
+});
+
+test('resolveTestCommand prefixes leading-dash paths with ./ for node-test and pytest', (t) => {
+  const repo = initRepo(t);
+  writeFiles(repo, {
+    '-flag.test.mjs': "import test from 'node:test';\ntest('ok', () => {});\n",
+    '--import=x.test.mjs': "import test from 'node:test';\n",
+    '--override-ini=x_test.py': 'def test_ok():\n    assert True\n',
+    'pytest.ini': '[pytest]\n',
+  });
+  const headSha = commitAll(repo, 'seed leading-dash test files');
+
+  const nodeCmd = resolveTestCommand({
+    repoRoot: repo,
+    headSha,
+    testFiles: ['-flag.test.mjs', '--import=x.test.mjs'],
+  });
+  assert.equal(nodeCmd.runner, 'node-test');
+  assert.deepEqual(nodeCmd.args, ['--test', './-flag.test.mjs', './--import=x.test.mjs']);
+
+  const pyCmd = resolveTestCommand({
+    repoRoot: repo,
+    headSha,
+    testFiles: ['--override-ini=x_test.py'],
+  });
+  assert.equal(pyCmd.runner, 'pytest');
+  assert.deepEqual(pyCmd.args, ['./--override-ini=x_test.py']);
 });
 
 test('check-bug-repro.mjs and check-bug-repro.test.mjs contain zero PLANNER_TERMS', () => {

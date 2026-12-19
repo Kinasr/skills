@@ -171,7 +171,7 @@ node <plugin-root>/shared/scripts/check-source-without-tests.mjs \
 # Bug repro-first check (non-empty --ticket-type != "bug" skips with exit 0)
 node <plugin-root>/shared/scripts/check-bug-repro.mjs \
   --base <base> --head HEAD --ticket-type bug \
-  --test-cmd 'node --test $TEST_FILES' --json
+  --test-cmd 'node -e "const { spawnSync } = require(\"node:child_process\"); const files = JSON.parse(process.env.TEST_FILES_JSON).map((f) => (f.startsWith(\"-\") ? \"./\" + f : f)); process.exit(spawnSync(process.execPath, [\"--test\", ...files], { stdio: \"inherit\" }).status ?? 1);"' --json
 
 # Direct gate execution (precedence: --cmd > KINASR_GATE_CMD > kinasr.gateCmd > config.gateCmd > "npm run gate")
 node <plugin-root>/shared/scripts/gate-hook.mjs run --cmd "npm run gate" --json

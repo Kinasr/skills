@@ -522,6 +522,11 @@ describe('gate-hook install-hook', () => {
     const reinstall = await runCli(['install-hook', '--cwd', repo, '--cmd', 'node --test']);
     assert.equal(reinstall.status, 0);
     assert.equal(git(['config', '--local', '--get', 'kinasr.gateCmd'], repo), 'node --test');
+
+    // Flag-like --cmd values starting with '-' are stored verbatim via '--'.
+    const flagCmd = await runCli(['install-hook', '--cwd', repo, '--cmd=--not-a-flag']);
+    assert.equal(flagCmd.status, 0);
+    assert.equal(git(['config', '--local', '--get', 'kinasr.gateCmd'], repo), '--not-a-flag');
   });
 
   test('refuses security-guard, unrecognized, and symlinked hooks without --force', async () => {
@@ -653,13 +658,20 @@ describe('Slice 4 templates and planner-agnostic checks', () => {
     }
   });
 
-  test('test-guards.yml defines workflow_call inputs, setup-node v4, and no inputs interpolation in run:', () => {
+  test('test-guards.yml defines workflow_call inputs, pinned action SHAs, required plugin_ref, and safe git fetch', () => {
     const raw = fs.readFileSync(path.join(TEMPLATES_DIR, 'test-guards.yml'), 'utf8').replace(/\r\n/g, '\n');
     assert.equal(raw.includes('\t'), false);
     assert.match(raw, /^on:\n  workflow_call:/m);
     assert.match(raw, /permissions:\n  contents: read/m);
-    assert.match(raw, /uses:\s*actions\/setup-node@v4/);
+    assert.match(raw, /uses:\s*actions\/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4/);
+    assert.match(raw, /uses:\s*actions\/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4/);
+    assert.doesNotMatch(raw, /uses:\s*actions\/(?:checkout|setup-node)@v4\b/);
     assert.match(raw, /node-version:\s*20/);
+    assert.match(raw, /plugin_ref:\n[^\n]*\n\s+required:\s*true\n\s+type:\s*string\n/);
+    assert.doesNotMatch(raw, /plugin_ref:[\s\S]*?\n\s+default:/);
+    assert.match(raw, /git fetch --no-tags --end-of-options origin "\$BASE_SHA"/);
+    assert.match(raw, /sha_regex='\^\[0-9a-fA-F\]\{40\}\(\[0-9a-fA-F\]\{24\}\)\?\$'/);
+    assert.match(raw, /for name in BASE_SHA HEAD_SHA PLUGIN_REF;/);
     for (const input of ['base_sha', 'head_sha', 'ticket_type', 'test_cmd', 'pr_body', 'config_path', 'plugin_ref']) {
       assert.match(raw, new RegExp(`^      ${input}:`, 'm'));
     }

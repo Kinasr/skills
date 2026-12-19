@@ -721,9 +721,9 @@ export function runInstallHook({
   }
 
   const resolvedSelf = fs.realpathSync(path.resolve(scriptPath));
-  runGit(['config', '--local', 'kinasr.gateHookPath', resolvedSelf], { cwd: repoCtx.repoRoot });
+  runGit(['config', '--local', '--', 'kinasr.gateHookPath', resolvedSelf], { cwd: repoCtx.repoRoot });
   if (cmd !== undefined) {
-    runGit(['config', '--local', 'kinasr.gateCmd', cmd], { cwd: repoCtx.repoRoot });
+    runGit(['config', '--local', '--', 'kinasr.gateCmd', cmd], { cwd: repoCtx.repoRoot });
   }
 
   if (isVersionedCachePath(resolvedSelf)) {
