@@ -25,8 +25,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
 
 ## Preflight & Plugin-Root Check
 
-1. Confirm you are in a git work tree on a non-base, non-detached branch with a committed `HEAD` and clean working tree. Otherwise halt with `HALTED_GUARD`.
-2. Resolve `<pluginRoot>` as two directories above this skill directory (`SKILL.md`). Confirm all **11 required sibling assets** exist as regular files before running any git or GitHub command:
+1. Resolve `<pluginRoot>` as two directories above this skill directory (`SKILL.md`). Confirm all **11 required sibling assets** exist as regular files before running any git or GitHub command:
    - `../../shared/references/land-loop.md`
    - `../../shared/references/delegate-discovery.md`
    - `../../shared/references/relay-readonly.md`
@@ -38,7 +37,8 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
    - `../../shared/scripts/check-bug-repro.mjs`
    - `../../shared/scripts/check-source-without-tests.mjs`
    - `../../shared/scripts/check-auto-merge.mjs`
-3. If any asset is missing or unreadable, halt immediately with `HALTED_GUARD` and instruct the user to reinstall the whole plugin (standalone single-skill installs are unsupported).
+2. If any asset is missing or unreadable, halt immediately with `HALTED_GUARD` and instruct the user to reinstall the whole plugin (standalone single-skill installs are unsupported).
+3. Confirm you are in a git work tree on a non-base, non-detached branch with a committed `HEAD` and clean working tree. Otherwise halt with `HALTED_GUARD`.
 
 ## Execution
 

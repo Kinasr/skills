@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   CHECK_NAME,
@@ -19,6 +20,7 @@ import {
 import { EXIT_CODES } from './test-guards-lib.mjs';
 import { EXIT_CODES as SECURITY_EXIT_CODES } from './security-guard.mjs';
 
+const CLI_PATH = fileURLToPath(new URL('./check-auto-merge.mjs', import.meta.url));
 const tempDirs = [];
 
 function makeTempDir(prefix = 'kinasr-auto-merge-test-') {
@@ -128,6 +130,9 @@ describe('pure helpers', () => {
     assert.equal(isLockfilePath('Package.Resolved'), true);
     assert.equal(isLockfilePath('shrinkwrap.yaml'), true);
     assert.equal(isLockfilePath('npm-shrinkwrap.json'), true);
+    assert.equal(isLockfilePath('.terraform.lock.hcl'), true);
+    assert.equal(isLockfilePath('modules/vpc/.terraform.lock.hcl'), true);
+    assert.equal(isLockfilePath('go.work.sum'), true);
     assert.equal(isLockfilePath('.lock'), false);
     assert.equal(isLockfilePath('nested/.lock'), false);
     assert.equal(isLockfilePath('nested\\.lock'), false);
@@ -163,8 +168,14 @@ describe('pure helpers', () => {
     assert.equal(normalizeModelFamily('google/gemini-2.5-pro'), 'google');
     assert.equal(normalizeModelFamily('openai/o3'), 'openai');
     assert.equal(normalizeModelFamily('gpt-4.1'), 'openai');
+    assert.equal(normalizeModelFamily('o1-preview'), 'openai');
     assert.equal(normalizeModelFamily('o1-mini'), 'openai');
+    assert.equal(normalizeModelFamily('o3-mini'), 'openai');
     assert.equal(normalizeModelFamily('o4-mini'), 'openai');
+    assert.equal(normalizeModelFamily('o3foo'), null);
+    assert.equal(normalizeModelFamily('o100'), null);
+    assert.equal(normalizeModelFamily('anthropic.claude-3-7-sonnet-20250219-v1:0'), 'anthropic');
+    assert.equal(normalizeModelFamily('us.anthropic.claude-opus-4-1-v1:0'), 'anthropic');
     assert.equal(normalizeModelFamily('codex-mini'), 'openai');
     assert.equal(normalizeModelFamily('chatgpt-4o-latest'), 'openai');
     assert.equal(normalizeModelFamily('meta/llama-3.3-70b'), 'meta');
@@ -225,6 +236,22 @@ describe('runCheckAutoMerge eligibility and bounds', () => {
     assert.equal(res.payload.metrics.totalChangedLines, 200);
     assert.equal(res.payload.metrics.workflowsPresent, false);
     assert.equal(res.payload.checks.modelFamily, 'SKIPPED');
+  });
+
+  it('detects workflow files added on base tip after branching', async () => {
+    const { dir, baseSha } = initRepo({ withWorkflow: false });
+    writeFile(dir, 'src/feat.txt', 'feature change\n');
+    commitAll(dir, 'feat: branch change');
+
+    git(dir, ['checkout', 'main']);
+    writeFile(dir, '.github/workflows/ci.yml', 'name: CI\non: [pull_request]\n');
+    commitAll(dir, 'ci: add workflow after branch point');
+    git(dir, ['checkout', 'feat/sample']);
+
+    const res = await runCheckAutoMerge({ base: 'main', cwd: dir });
+    assert.equal(res.exitCode, EXIT_CODES.OK);
+    assert.equal(res.payload.base, baseSha);
+    assert.equal(res.payload.metrics.workflowsPresent, true);
   });
 
   it('fails EMPTY_DIFF, TOO_MANY_FILES, TOO_MANY_LINES, DIRTY_WORKING_TREE, and BINARY_FILES_PRESENT', async () => {
@@ -432,6 +459,29 @@ describe('live security-guard and check-test-removal integrations', () => {
       (err) => err.exitCode === EXIT_CODES.ERROR && /bad cfg/.test(err.message),
     );
   });
+
+  it('fails SECURITY_GUARD_FAILED when security-guard reports overridesApplied > 0', async () => {
+    const { dir } = initRepo();
+    writeFile(dir, 'src/ok.txt', 'ok\n');
+    commitAll(dir, 'feat: ok');
+
+    const res = await runCheckAutoMerge({
+      base: 'main',
+      cwd: dir,
+      _securityGuard: {
+        runSnapshot: async () => ({ snapshotPath: null }),
+        runVerify: async () => ({
+          status: 'CLEAN',
+          guardExitCode: SECURITY_EXIT_CODES.CLEAN,
+          findings: [],
+          overridesApplied: [{ type: 'declared', value: 'AGENTS.md' }],
+        }),
+      },
+    });
+    assert.equal(res.exitCode, EXIT_CODES.FAIL);
+    assert.equal(res.payload.checks.securityGuard, 'FAIL');
+    assert.ok(res.payload.reasons.some((r) => r.code === 'SECURITY_GUARD_FAILED'));
+  });
 });
 
 describe('model-family rules, CLI behavior, and multi-failure aggregation', () => {
@@ -542,15 +592,68 @@ describe('model-family rules, CLI behavior, and multi-failure aggregation', () =
     assert.equal(code, EXIT_CODES.FAIL);
     const payload = JSON.parse(io.getOut());
     assert.equal(payload.eligible, false);
-    assert.deepEqual(
-      payload.reasons.map((r) => r.code).sort(),
+    assert.equal(
+      payload.reasons.map((r) => r.code).sort().join(','),
       [
         'CODING_STANDARDS_MODIFIED',
         'LOCKFILE_MODIFIED',
-        'SECURITY_GUARD_FAILED',
         'SAME_MODEL_FAMILY',
+        'SECURITY_GUARD_FAILED',
         'TEST_REMOVAL_PRESENT',
-      ].sort(),
+      ].sort().join(','),
     );
+  });
+
+  it('runs as a standalone CLI subprocess and emits exit-4 JSON envelope on guard error', async () => {
+    const { dir, baseSha } = initRepo();
+    writeFile(dir, 'src/ok.txt', 'ok\n');
+    commitAll(dir, 'feat: ok');
+
+    const passProc = spawnSync(
+      process.execPath,
+      [CLI_PATH, '--base', baseSha, '--exact-base', '--cwd', dir, '--json'],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(passProc.status, EXIT_CODES.OK, passProc.stderr);
+    const passJson = JSON.parse(passProc.stdout);
+    assert.equal(passJson.eligible, true);
+    assert.equal(passJson.status, 'PASS');
+
+    const failProc = spawnSync(
+      process.execPath,
+      [
+        CLI_PATH,
+        '--base', baseSha,
+        '--exact-base',
+        '--cwd', dir,
+        '--host-model', 'claude-sonnet-4',
+        '--reviewer-model', 'anthropic/claude-opus-4',
+        '--json',
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(failProc.status, EXIT_CODES.FAIL, failProc.stderr);
+    assert.equal(JSON.parse(failProc.stdout).eligible, false);
+
+    const missingBaseProc = spawnSync(
+      process.execPath,
+      [CLI_PATH, '--cwd', dir, '--json'],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(missingBaseProc.status, EXIT_CODES.ERROR);
+    const missingBaseJson = JSON.parse(missingBaseProc.stdout);
+    assert.equal(missingBaseJson.schema, 1);
+    assert.equal(missingBaseJson.status, 'ERROR');
+
+    const badCfgIo = makeFakeCapture();
+    const badCfgCode = await runCli(
+      ['--base', baseSha, '--exact-base', '--cwd', dir, '--config', path.join(dir, 'missing-guard.json'), '--json'],
+      badCfgIo,
+    );
+    assert.equal(badCfgCode, EXIT_CODES.ERROR);
+    const badCfgJson = JSON.parse(badCfgIo.getOut());
+    assert.equal(badCfgJson.schema, 1);
+    assert.equal(badCfgJson.status, 'ERROR');
+    assert.ok(badCfgJson.error?.code);
   });
 });

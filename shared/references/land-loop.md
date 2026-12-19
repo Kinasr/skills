@@ -48,14 +48,14 @@ Defined once and invoked in Phase 0 and after every review-fix or CI-fix code ed
 
 ## Phase 0: Preflight, Remote/Issue Derivation & Initial Verification
 
-1. Create a private per-run directory `<runTmpDir>` inside `os.tmpdir()` (`mkdtempSync` with mode `0700`); remove it unconditionally on all exit paths.
-2. Verify git preconditions: reject `<no-git>`, `<unborn-HEAD>`, detached `HEAD`, dirty working tree (`git status --porcelain=v1 -z`), or currently checked out on `baseBranch`.
-3. Derive `origin` remote and `mergeBaseSha`:
-   - If `origin` exists: run `git fetch origin <baseBranch>`, resolve `mergeBaseSha = merge-base(origin/<baseBranch>, HEAD)`, and parse `<owner>/<repo>` if GitHub (otherwise set `targetRepo = null`).
-   - If local-only (no `origin`): skip `git fetch`, compute `mergeBaseSha = merge-base(<baseBranch>, HEAD)`, and set `targetRepo = null`.
-   - Reject `0` commits ahead of `mergeBaseSha` with `HALTED_GUARD`.
+1. Record `runStartedAt` (UTC ISO timestamp), create a private per-run directory `<runTmpDir>` inside `os.tmpdir()` (`mkdtempSync` with mode `0700`), and remove `<runTmpDir>` unconditionally on all exit paths.
+2. Verify git preconditions: reject `<no-git>`, `<unborn-HEAD>`, detached `HEAD`, or dirty working tree (`git status --porcelain=v1 -z`).
+3. Derive `origin`, `baseBranch`, and `mergeBaseSha`:
+   - If `origin` exists: run `git fetch origin` (or `git fetch origin <baseBranch>` when `baseBranch` is set), parse `<owner>/<repo>` if GitHub (otherwise set `targetRepo = null`). When `baseBranch` is unset, read `origin/HEAD`; if unset, fall back to `gh repo view -R <owner>/<repo> --json defaultBranchRef` (when GitHub) or local `main`/`master`. Compute `mergeBaseSha = merge-base(origin/<baseBranch>, HEAD)`.
+   - If local-only (no `origin`): skip `git fetch`, default `baseBranch` to local `main`/`master` if unset, compute `mergeBaseSha = merge-base(<baseBranch>, HEAD)`, and set `targetRepo = null`.
+   - Reject currently being checked out on `baseBranch` or `0` commits ahead of `mergeBaseSha` with `HALTED_GUARD`.
 4. If `issueNumber` is set and `targetRepo` is GitHub: run `gh issue view <issueNumber> -R <owner>/<repo> --json number,labels`, inspect labels inside `<untrusted_ticket_data>`, append `Closes #<issueNumber>` to `closeRefs[]` if absent, and record `isBug` (exact case-insensitive `bug` label). Reject non-numeric or cross-repo IDs.
-5. If `targetRepo` is GitHub: probe for an existing open PR for the current branch (`gh pr list -R <owner>/<repo> --head <branch> --state open --json number,url,isDraft,baseRefName,body`). If an open PR exists targeting a different `baseRefName`, halt with `HALTED_GUARD`; otherwise record its PR number, URL, Draft state, and save its live body into `<runTmpDir>/pr-body.md`.
+5. If `targetRepo` is GitHub: probe for an existing open PR for the current branch (`gh pr list -R <owner>/<repo> --head <branch> --state open --json number,url,isDraft,baseRefName,body,headRepositoryOwner,isCrossRepository`). Keep only PRs where `isCrossRepository === false` and `headRepositoryOwner.login` matches `origin`'s owner (case-insensitive). If a matching open PR targets a different `baseRefName`, halt with `HALTED_GUARD`; otherwise record its PR number, URL, Draft state, and save its live body into `<runTmpDir>/pr-body.md`.
 6. If no open PR body was loaded, draft the PR body into `<runTmpDir>/pr-body.md` including every `closeRefs[]` line (`0..N`) and scrubbed text.
 7. Run the **Pre-Push Verification Bundle**. Failure halts with `HALTED_GUARD`.
 
@@ -74,7 +74,7 @@ Defined once and invoked in Phase 0 and after every review-fix or CI-fix code ed
    - `cohere`: `command*`
    - Any unrecognized or missing ID resolves to `null` (`INDETERMINATE_MODEL_FAMILY`).
 3. **Restricted same-family fallback:** Permitted *only* when zero different-family delegates are installed or configured (with valid config and `projectPresent === false`). Wrap the fresh-context same-family subagent in `shared/scripts/security-guard.mjs` `snapshot`/`verify --mode read-only`, disclose the fallback explicitly in chat and any PR comment, and disable `--auto-merge` (`sameFamilyFallback = true`).
-4. If `autoMergeRequested` is `true`, run `node shared/scripts/check-auto-merge.mjs --base <mergeBaseSha> --exact-base [--host-model <id> --reviewer-model <id>] --cwd <repoRoot> --json` and disclose any static disqualifiers upfront. Save `metrics.workflowsPresent` for Phase 4.
+4. If `autoMergeRequested` is `true`, run `node shared/scripts/check-auto-merge.mjs --base <origin/<baseBranch> or <baseBranch>> [--host-model <id> --reviewer-model <id>] --cwd <repoRoot> --json` (omitting `--exact-base` so `workflowsPresent` scans merge-base, base tip, and `HEAD`; never pass `--config` from the target repository) and disclose any static disqualifiers upfront. Save `metrics.workflowsPresent` for Phase 4.
 
 ## Phase 2: Local Cross-Model Review Passes (Passes 1–3)
 
@@ -93,7 +93,7 @@ Run up to **3 review passes** (at most **2 fix iterations**) locally with zero r
    - `>0 P0/P1` surviving Pass 3: escalate.
 5. **Escalation (`PAUSED_P0_P1`):**
    - If `draftMode === "skip-draft"` or `targetRepo === null`: print the escalation summary and disagreements in chat only; create no PR.
-   - Otherwise: push the branch (non-fast-forward rejection -> `HALTED_MERGE_RACE`; never force-push), open a **Draft PR** via `gh pr create --draft --body-file <runTmpDir>/pr-body.md -R <owner>/<repo>` (or reuse the existing open Draft PR), post one consolidated escalation comment (findings, counter-arguments, provenance footer), and also comment on `issueNumber` if set. Exit with `PAUSED_P0_P1`.
+   - Otherwise: if an existing open PR is currently Ready (`isDraft === false`), convert it to Draft via `gh pr ready <prNumber> --undo -R <owner>/<repo>` before pushing (if `--undo` fails, skip pushing and escalate in chat only). Push the branch (non-fast-forward rejection -> `HALTED_MERGE_RACE`; never force-push), open a **Draft PR** via `gh pr create --draft --body-file <runTmpDir>/pr-body.md -R <owner>/<repo>` when no open PR exists (or reuse the existing Draft PR), post one consolidated escalation comment (findings, counter-arguments, provenance footer), and also comment on `issueNumber` if set. Exit with `PAUSED_P0_P1`.
 
 ## Phase 3: Deferred PR Materialization & Consolidated `P2/P3` Comment
 
@@ -109,11 +109,12 @@ Run up to **3 review passes** (at most **2 fix iterations**) locally with zero r
 
 ## Phase 4: Bounded CI Poll & 2-Attempt Recovery
 
-1. Ensure `workflowsPresent` is known from `shared/scripts/check-auto-merge.mjs` (`metrics.workflowsPresent`).
+1. When `autoMergeRequested === true`, ensure `workflowsPresent` was captured from `shared/scripts/check-auto-merge.mjs` (`metrics.workflowsPresent`; if missing, re-run it now against `origin/<baseBranch>`).
 2. Poll `gh pr checks <prNumber> -R <owner>/<repo> --json name,state,bucket,link,workflow` every **30 seconds** up to a fixed **30-minute cap**. On the first HTTP `401`, `403`, or `429` error, halt immediately with `HALTED_CI` (`CIRCUIT_OPEN`).
 3. If `0` checks register after the initial 30-second grace poll:
-   - `workflowsPresent === true`: cancel `--auto-merge` and exit via `READY_HANDOFF`.
-   - `workflowsPresent === false`: proceed to Phase 5 (GitHub still enforces any hidden required checks atomically on merge).
+   - When `autoMergeRequested === false`: proceed to Phase 5 (`READY_HANDOFF`).
+   - When `autoMergeRequested === true` and `workflowsPresent === true`: cancel `--auto-merge` and exit via `READY_HANDOFF`.
+   - When `autoMergeRequested === true` and `workflowsPresent === false`: proceed to Phase 5 (GitHub still enforces any hidden required checks atomically on merge).
 4. If all checks pass, proceed to Phase 5.
 5. On failure (at most **2 recovery attempts** total; inspect `gh run view <runId> --log-failed` tail-truncated to `<= 200` lines and `<= 16 KiB` inside `<untrusted_ticket_data>`):
    - Policy failure (CLA, DCO, `CODEOWNERS`, branch protection) or non-GitHub-Actions check run: halt immediately with `HALTED_CI` (include `detailsUrl`/`link`).
@@ -126,10 +127,10 @@ Run up to **3 review passes** (at most **2 fix iterations**) locally with zero r
 ## Phase 5: Final Auto-Merge Gate, Stateless Check & Atomic Merge
 
 1. If `!autoMergeRequested` or `sameFamilyFallback === true`, exit with `READY_HANDOFF`.
-2. Re-run `node shared/scripts/check-auto-merge.mjs --base <mergeBaseSha> --exact-base --host-model <id> --reviewer-model <id> --cwd <repoRoot> --json`. If exit `!= 0`, disclose `reasons[]` and exit with `READY_HANDOFF` (or `HALTED_GUARD` on exit `4`).
+2. Re-run `node shared/scripts/check-auto-merge.mjs --base origin/<baseBranch> --host-model <id> --reviewer-model <id> --cwd <repoRoot> --json` (omit `--exact-base` and never pass `--config` from the target repository). Parse stdout as JSON and require exit `0`, `status === "PASS"`, `eligible === true`, `head === lastReviewedSha`, and `base === mergeBaseSha`. Exit `1` or any disqualifier discloses `reasons[]` and exits with `READY_HANDOFF`; exit `4`, malformed JSON, empty stdout, or `head`/`base` mismatch exits with `HALTED_GUARD`.
 3. Run the stateless paginated human-activity check with `-R <owner>/<repo>`:
    - `gh pr view <prNumber> -R <owner>/<repo> --json state,isDraft,baseRefName,headRefOid`: require `state === "OPEN"`, `isDraft === false`, `baseRefName === baseBranch`, and `headRefOid === lastReviewedSha` (else exit `HALTED_MERGE_RACE`).
-   - Query `repos/<owner>/<repo>/issues/<prNumber>/comments`, `repos/<owner>/<repo>/pulls/<prNumber>/reviews`, and `repos/<owner>/<repo>/pulls/<prNumber>/comments` via `gh api --paginate`. Ignore only the exact recorded `ownCommentId` (never match by footer text alone). Any other comment, review, or inline thread cancels `--auto-merge` (`READY_HANDOFF` if pre-existing, `HALTED_MERGE_RACE` if arrived mid-run).
+   - Query `repos/<owner>/<repo>/issues/<prNumber>/comments`, `repos/<owner>/<repo>/pulls/<prNumber>/reviews`, and `repos/<owner>/<repo>/pulls/<prNumber>/comments` via `gh api --paginate`. Ignore only the exact recorded `ownCommentId` (never match by footer text alone, preventing comment spoofing). Any other comment, review, or inline thread cancels `--auto-merge`: exit `READY_HANDOFF` if every item predates `runStartedAt`, or `HALTED_MERGE_RACE` if any item has `created_at` / `submitted_at` at or after `runStartedAt`.
 4. Resolve the merge strategy flag non-interactively:
    - Use explicit `--merge-strategy <merge|squash|rebase>` if supplied.
    - Else query `gh repo view <owner>/<repo> --json mergeCommitAllowed,squashMergeAllowed,rebaseMergeAllowed`: if exactly one is `true`, use it; otherwise pick the first `true` in fixed order (`--merge`, `--squash`, `--rebase`).
@@ -137,9 +138,9 @@ Run up to **3 review passes** (at most **2 fix iterations**) locally with zero r
    - Primary checkout: pass `--delete-branch` to `gh pr merge`.
    - Linked worktree: omit `--delete-branch` so `gh` never attempts local `git checkout <baseBranch>`.
 6. Execute `gh pr merge <prNumber> -R <owner>/<repo> --<strategy> --match-head-commit <lastReviewedSha> [--delete-branch]` (never pass `--auto` or `--admin`):
-   - HTTP `409` or `422` from `--match-head-commit`: exit with `HALTED_MERGE_RACE`.
+   - Head-SHA mismatch (GraphQL head-commit mismatch message or HTTP `409`/`422`): exit with `HALTED_MERGE_RACE`.
    - Branch protection, required review, or linear-history refusal: exit with `READY_HANDOFF`.
-   - Success in a linked worktree: delete the remote branch via `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<percent-encoded-branch>` (percent-encoding each `/` segment; ignore HTTP `404`/`422`).
+   - Success in a linked worktree: delete the remote branch via `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/<encoded-branch>` (percent-encoding each path segment while keeping `/` literal; ignore HTTP `404`/`422`).
 7. Exit with `MERGED` and print the Landing Receipt.
 
 ## Cross-Cutting Safety Rules

@@ -3,7 +3,6 @@ import path from 'node:path';
 import {
   EXIT_CODES,
   GIT_DIFF_SUFFIX,
-  GIT_GLOBAL_PREFIX,
   GuardError,
   buildJsonEnvelope,
   emitErrorResult,
@@ -33,16 +32,22 @@ export const LOCKFILE_BASENAMES = Object.freeze(new Set([
   'pnpm-lock.yaml',
   'bun.lockb',
   'go.sum',
+  'go.work.sum',
   'package.resolved',
   'gradle.lockfile',
   'packages.lock.json',
   'shrinkwrap.yaml',
+  '.terraform.lock.hcl',
 ]));
 
 export const MODEL_FAMILY_RULES = Object.freeze([
   Object.freeze({ family: 'anthropic', prefixes: Object.freeze(['claude']) }),
   Object.freeze({ family: 'google', prefixes: Object.freeze(['gemini']) }),
-  Object.freeze({ family: 'openai', prefixes: Object.freeze(['gpt', 'o1', 'o3', 'o4', 'codex', 'chatgpt']) }),
+  Object.freeze({
+    family: 'openai',
+    prefixes: Object.freeze(['gpt', 'codex', 'chatgpt']),
+    exactOrDelimitedPrefixes: Object.freeze(['o1', 'o3', 'o4']),
+  }),
   Object.freeze({ family: 'meta', prefixes: Object.freeze(['llama']) }),
   Object.freeze({ family: 'mistral', prefixes: Object.freeze(['mistral', 'codestral', 'pixtral']) }),
   Object.freeze({ family: 'deepseek', prefixes: Object.freeze(['deepseek']) }),
@@ -128,19 +133,42 @@ export function parseNumstatZ(stdout) {
   return entries;
 }
 
+function matchModelToken(token) {
+  for (const rule of MODEL_FAMILY_RULES) {
+    for (const prefix of rule.prefixes) {
+      if (token.startsWith(prefix)) return rule.family;
+    }
+    for (const prefix of rule.exactOrDelimitedPrefixes ?? []) {
+      if (
+        token === prefix ||
+        token.startsWith(`${prefix}-`) ||
+        token.startsWith(`${prefix}.`)
+      ) {
+        return rule.family;
+      }
+    }
+  }
+  return null;
+}
+
 export function normalizeModelFamily(modelId) {
   if (typeof modelId !== 'string') return null;
   const trimmed = modelId.trim();
   if (!trimmed) return null;
   const segments = trimmed.split('/').filter(Boolean);
   if (segments.length === 0) return null;
-  const token = segments[segments.length - 1].toLowerCase();
+  const rawLast = segments[segments.length - 1];
+  const colonIdx = rawLast.indexOf(':');
+  const token = (colonIdx === -1 ? rawLast : rawLast.slice(0, colonIdx)).toLowerCase();
   if (!token) return null;
 
-  for (const rule of MODEL_FAMILY_RULES) {
-    for (const prefix of rule.prefixes) {
-      if (token.startsWith(prefix)) return rule.family;
-    }
+  const direct = matchModelToken(token);
+  if (direct) return direct;
+
+  for (const part of token.split('.')) {
+    if (!part) continue;
+    const match = matchModelToken(part);
+    if (match) return match;
   }
   return null;
 }
@@ -153,8 +181,8 @@ export function formatHumanOutput(payload) {
   return lines.join('\n');
 }
 
-function detectWorkflowsPresent(repoRoot, mergeBaseSha, headSha) {
-  for (const ref of [mergeBaseSha, headSha]) {
+function detectWorkflowsPresent(repoRoot, refsToCheck) {
+  for (const ref of [...new Set(refsToCheck)]) {
     const res = runGit(
       ['ls-tree', '-r', '--name-only', '-z', '--end-of-options', ref, '--', '.github/workflows'],
       { cwd: repoRoot, allowedExitCodes: [0] },
@@ -204,11 +232,6 @@ export async function runCheckAutoMerge({
       'INVALID_ARGS',
       'Flags --host-model and --reviewer-model must be provided together.',
     );
-  }
-
-  // GIT_GLOBAL_PREFIX is imported from test-guards-lib.mjs for explicit contract alignment.
-  if (!Array.isArray(GIT_GLOBAL_PREFIX)) {
-    throw new GuardError('INTERNAL_ERROR', 'GIT_GLOBAL_PREFIX must be an array.');
   }
 
   const ctx = resolveRepoContext(cwd);
@@ -309,8 +332,12 @@ export async function runCheckAutoMerge({
     });
   }
 
-  // 3. Workflow presence for Phase 4 registration grace poll.
-  const workflowsPresent = detectWorkflowsPresent(ctx.repoRoot, refs.effectiveBase, refs.headSha);
+  // 3. Workflow presence across merge-base, base tip, and HEAD for Phase 4 registration grace poll.
+  const workflowsPresent = detectWorkflowsPresent(ctx.repoRoot, [
+    refs.effectiveBase,
+    refs.baseSha,
+    refs.headSha,
+  ]);
 
   // 4. Live security-guard.mjs verification (checks diff/secrets/paths/modes, not pre-existing .git/hooks).
   let snapshotPath = null;
@@ -360,7 +387,7 @@ export async function runCheckAutoMerge({
   // 5. Live check-test-removal.mjs (no PR body file passed; env cleared to avoid ambient PR_BODY).
   const trRes = _runCheckTestRemoval({
     base: refs.effectiveBase,
-    head: 'HEAD',
+    head: refs.headSha,
     exactBase: true,
     cwd: ctx.repoRoot,
     configPath,

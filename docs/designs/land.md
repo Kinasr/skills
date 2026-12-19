@@ -1,7 +1,7 @@
 # Land: Guard, Gate, Cross-Model Review-Fix Loop, PR, and Conditional Auto-Merge (`Kinasr/skills` #55)
 
 *   **Author:** kinasr
-*   **Status:** Proposed
+*   **Status:** Implemented
 *   **Date:** 2026-12-19
 
 ---
@@ -279,7 +279,7 @@ Defined once and invoked at Phase 0 and immediately after every review-fix or CI
 
 `shared/scripts/check-auto-merge.mjs` is a single-phase, zero-network, `HEAD`-only Node.js 20+ CLI and library module. It evaluates only live repository state on `HEAD` and optional model-ID strings passed on the CLI—never accepting caller-authored boolean eligibility flags or JSON receipts from the host model.
 
-*   **Shared library imports (`./test-guards-lib.mjs`):** `EXIT_CODES`, `GIT_DIFF_SUFFIX`, `GIT_GLOBAL_PREFIX`, `GuardError`, `buildJsonEnvelope`, `emitErrorResult`, `emitResult`, `isMainModule`, `normalizeRepoPath`, `parseArgs`, `resolveBaseHead`, `resolveRepoContext`, `runGit`.
+*   **Shared library imports (`./test-guards-lib.mjs`):** `EXIT_CODES`, `GIT_DIFF_SUFFIX`, `GuardError`, `buildJsonEnvelope`, `emitErrorResult`, `emitResult`, `isMainModule`, `normalizeRepoPath`, `parseArgs`, `resolveBaseHead`, `resolveRepoContext`, `runGit`.
 *   **Live security guard import (`./security-guard.mjs`):** `runSnapshot`, `runVerify` (wrapped in `try/finally` so temporary snapshots are deleted even on thrown errors). Within `check-auto-merge.mjs`, `security-guard.mjs` checks diff secrets, Sensitive Set paths, key files, and special git modes (`120000` symlinks, `160000` submodules) across `<mergeBaseSha>..HEAD` without auditing pre-existing `.git/hooks`.
 *   **Live test-removal guard import (`./check-test-removal.mjs`):** `runCheckTestRemoval` (forwarding `--config` when supplied). Running without a PR body file stays fail-closed: any removed assertion or deleted test file triggers `FAIL` or `findings.length > 0` whether justified in a commit trailer or only in a drafted PR body.
 
@@ -305,7 +305,7 @@ node shared/scripts/check-auto-merge.mjs \
 
 #### 4.3 Eligibility Checks & Canonical Reason Codes
 
-`runCheckAutoMerge(options)` aggregates every failing `{ code, message }` entry into `reasons[]` without short-circuiting. It also computes `metrics.workflowsPresent` using `git ls-tree` for `.github/workflows/*.{yml,yaml}` at both `<mergeBaseSha>` and `HEAD` so Phase 4 can run its single 30-second registration check.
+`runCheckAutoMerge(options)` aggregates every failing `{ code, message }` entry into `reasons[]` without short-circuiting. It also computes `metrics.workflowsPresent` using `git ls-tree` for `.github/workflows/*.{yml,yaml}` across deduplicated `<mergeBaseSha>`, `<baseSha>` (the `--base` tip), and `<headSha>` so Phase 4 catches workflows added on the base branch after branching.
 
 | Reason Code | Trigger Condition |
 | --- | --- |
@@ -315,7 +315,7 @@ node shared/scripts/check-auto-merge.mjs \
 | `TOO_MANY_LINES` | Total added plus deleted lines (`totalChangedLines`) exceeds `200`. |
 | `BINARY_FILES_PRESENT` | Any `--numstat` record has binary markers (`-\t-\t`). |
 | `CODING_STANDARDS_MODIFIED` | Any changed path has case-insensitive normalized basename `coding_standards.md` at any depth. |
-| `LOCKFILE_MODIFIED` | Any changed path matches the 9 non-`*.lock` basenames (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lockb`, `go.sum`, `package.resolved`, `gradle.lockfile`, `packages.lock.json`, `shrinkwrap.yaml`) or `/^.+\.lock$/i` (excluding bare `.lock` dotfiles) at any depth. |
+| `LOCKFILE_MODIFIED` | Any changed path matches the 11 non-`*.lock` basenames (`package-lock.json`, `npm-shrinkwrap.json`, `pnpm-lock.yaml`, `bun.lockb`, `go.sum`, `go.work.sum`, `package.resolved`, `gradle.lockfile`, `packages.lock.json`, `shrinkwrap.yaml`, `.terraform.lock.hcl`) or `/^.+\.lock$/i` (excluding bare `.lock` dotfiles) at any depth. |
 | `SECURITY_GUARD_FAILED` | Live `runVerify` (`mode: 'write'`, `base: mergeBaseSha`, `declared: []`, `ackFinding: []`, `allowSymlinks: false`, `allowSubmodules: false`, `deleteSnapshot: true`) reports non-`CLEAN` status, non-empty findings, or applied overrides (exit code `1`; exit codes `2` and `4` propagate to exit `4`). |
 | `TEST_REMOVAL_PRESENT` | Live `runCheckTestRemoval` returns `status !== 'PASS'`, `findings.length > 0`, or `justified === true` (including `Test-Removal:` commit trailers). |
 | `INDETERMINATE_MODEL_FAMILY` | Either `--host-model` or `--reviewer-model` (when paired flags are provided) resolves to `null` under the closed table in §3.4. |
@@ -340,6 +340,8 @@ When `--json` is passed, `emitResult` prints a `schema: 1` envelope produced by 
   "base": "<mergeBaseSha>",
   "head": "<headSha>",
   "findings": [],
+  "totalFindings": 0,
+  "truncated": false,
   "error": null,
   "eligible": true,
   "reasons": [],
@@ -498,8 +500,8 @@ None. All architectural and behavioral questions are resolved against merged [#5
 ### Phase 1: Auto-Merge CLI, Unit Tests & CI Registration
 
 1. **`shared/scripts/check-auto-merge.mjs` (Create)**
-    *   Import `EXIT_CODES`, `GIT_DIFF_SUFFIX`, `GIT_GLOBAL_PREFIX`, `GuardError`, `buildJsonEnvelope`, `emitErrorResult`, `emitResult`, `isMainModule`, `normalizeRepoPath`, `parseArgs`, `resolveBaseHead`, `resolveRepoContext`, `runGit` from `./test-guards-lib.mjs`; `runSnapshot`, `runVerify` from `./security-guard.mjs`; and `runCheckTestRemoval` from `./check-test-removal.mjs`.
-    *   Define constants `CHECK_NAME = 'check-auto-merge'`, `MAX_FILES = 5`, `MAX_CHANGED_LINES = 200`, `LOCKFILE_BASENAMES` (the 9 non-`*.lock` names listed in §4.3), and `MODEL_FAMILY_RULES` (the closed prefix map from §3.4).
+    *   Import `EXIT_CODES`, `GIT_DIFF_SUFFIX`, `GuardError`, `buildJsonEnvelope`, `emitErrorResult`, `emitResult`, `isMainModule`, `normalizeRepoPath`, `parseArgs`, `resolveBaseHead`, `resolveRepoContext`, `runGit` from `./test-guards-lib.mjs`; `runSnapshot`, `runVerify` from `./security-guard.mjs`; and `runCheckTestRemoval` from `./check-test-removal.mjs`.
+    *   Define constants `CHECK_NAME = 'check-auto-merge'`, `MAX_FILES = 5`, `MAX_CHANGED_LINES = 200`, `LOCKFILE_BASENAMES` (the 11 non-`*.lock` names listed in §4.3), and `MODEL_FAMILY_RULES` (the closed prefix map from §3.4).
     *   Export pure helpers: `isLockfilePath(repoPath)` (matches `LOCKFILE_BASENAMES` or `/^.+\.lock$/i`, normalizing backslashes and excluding bare `.lock`), `isCodingStandardsPath(repoPath)` (case-insensitive basename `coding_standards.md`), `parseNumstatZ(stdout)` (parses `git diff --numstat -z --no-renames` safely for spaces, tabs, quotes, Unicode, and Windows paths), and `normalizeModelFamily(modelId)`.
     *   Export async `runCheckAutoMerge(options)`: checks `git status --porcelain=v1 -z` (recording `DIRTY_WORKING_TREE` without short-circuiting), resolves `mergeBaseSha` and `headSha` via `resolveBaseHead`, inspects diff counts/binaries/lockfiles/`CODING_STANDARDS.md` and `metrics.workflowsPresent` (`git ls-tree` at `mergeBaseSha` and `HEAD`), runs `runSnapshot` + `runVerify` inside `try/finally` snapshot cleanup (note: checks diff/secrets/paths/modes, not pre-existing `.git/hooks`), runs `runCheckTestRemoval` forwarding `options.config` (disqualifying on `status !== 'PASS' || findings.length > 0 || justified === true`), evaluates paired model-family normalization when both IDs are provided, aggregates all 11 canonical `reasons[].code` entries, and returns `{ exitCode, payload }` (`0` / `1` / `4`).
     *   Export `runCli(argv, io)` handling `--base`, `--exact-base`, `--cwd`, `--config`, `--host-model`, `--reviewer-model`, `--json`, and `--help`/`-h` (rejecting unknown flags and unpaired model flags with exit `4`).
@@ -520,7 +522,7 @@ Must exit `0` with `0` failed and `0` skipped.
 
 ### Phase 2: Shared Protocol & Thin Skill Entrypoint
 
-4. **`shared/references/land-loop.md` (Create, 160–220 lines)**
+4. **`shared/references/land-loop.md` (Create, 150–220 lines)**
     *   Use canonical `shared/references/...`, `shared/scripts/...`, and `shared/templates/...` paths only (never `../../shared/...`, which `scripts/validate-repo.mjs` rejects outside `SKILL.md`) and zero `PLANNER_TERMS`.
     *   Include these structured sections:
         *   **`## Caller Contract`:** Intent-only inputs (`pluginRoot`, `baseBranch`, `closeRefs[]`, `issueNumber`, `draftMode`, `autoMergeRequested`, `bugMode`, `gateCmd`, `explicitReviewer`, `mergeStrategy`, `declaredPaths[]`) and the 7 canonical Exit Outcomes / Landing Receipt schema.
