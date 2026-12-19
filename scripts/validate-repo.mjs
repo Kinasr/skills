@@ -19,8 +19,9 @@ export const PLANNER_TERMS = [
 export const FORBIDDEN_PATH_REGEX =
   /(?:^|[\s(`"'])(?:\.\.[\/\\]|\.[\/\\]scripts[\/\\]|(?:references|scripts)[\/\\])/m;
 
-const SHARED_CANDIDATE_REGEX = /shared[\/\\]references(?:[\/\\]|$)/gim;
+const SHARED_CANDIDATE_REGEX = /shared[\/\\](references|scripts)(?:[\/\\]|$)/gim;
 const CONCRETE_FILE_TAIL = /^([A-Za-z0-9._-]+\.md)(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9._/\\-])/;
+const CONCRETE_SCRIPT_TAIL = /^([A-Za-z0-9._-]+\.mjs)(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9._/\\-])/;
 const BARE_DIR_TAIL = /^(?![A-Za-z0-9_/\\<*|-]|\.(?=[A-Za-z0-9._/\\-]))/;
 const SKILL_REF_TOKEN_REGEX = /\.\/references\/([^\s)`"',:;!?]+)/g;
 const SKILL_REF_VALID_REGEX = /^([A-Za-z0-9._/-]+\.md)(?:\.)?$/;
@@ -335,24 +336,30 @@ function validateMarkdownPaths(filePath, content, { isSkillMd, isSharedFile, ski
   const ranges = [];
   for (const m of content.matchAll(SHARED_CANDIDATE_REGEX)) {
     const idx = m.index;
-    if (m[0] !== 'shared/references/') throw new Error(`Invalid shared/references path "${m[0]}" in ${filePath}`);
+    const subdir = m[1].toLowerCase();
+    const canonical = `shared/${subdir}/`;
+    if (m[0] !== canonical) throw new Error(`Invalid shared/${subdir} path "${m[0]}" in ${filePath}`);
     const hasParentPrefix = idx >= 6 && content.slice(idx - 6, idx) === '../../';
     const stripStart = hasParentPrefix ? idx - 6 : idx;
-    if (hasParentPrefix && !isSkillMd) throw new Error(`Relative ../../shared/references/ only allowed in SKILL.md: ${filePath}`);
+    if (hasParentPrefix && !isSkillMd) throw new Error(`Relative ../../${canonical} only allowed in SKILL.md: ${filePath}`);
     if (stripStart > 0 && !LEFT_DELIM_REGEX.test(content[stripStart - 1])) {
-      throw new Error(`Invalid shared/references/ prefix in ${filePath}`);
+      throw new Error(`Invalid ${canonical} prefix in ${filePath}`);
     }
     const after = idx + m[0].length;
     const tail = content.slice(after);
-    const fileMatch = CONCRETE_FILE_TAIL.exec(tail);
+    const tailRegex = subdir === 'scripts' ? CONCRETE_SCRIPT_TAIL : CONCRETE_FILE_TAIL;
+    const fileMatch = tailRegex.exec(tail);
     if (fileMatch) {
       const target = fileMatch[1];
-      assertContainedRegularFile([repoRoot, 'shared', 'references'], [target], target, `shared/references/${target}`, filePath);
+      if (subdir === 'scripts' && /\.test\.mjs$/i.test(target)) {
+        throw new Error(`Test script pointer "${canonical}${target}" is not allowed in ${filePath}`);
+      }
+      assertContainedRegularFile([repoRoot, 'shared', subdir], [target], target, `${canonical}${target}`, filePath);
       ranges.push([stripStart, after + target.length]);
     } else if (!hasParentPrefix && BARE_DIR_TAIL.test(tail)) {
       ranges.push([stripStart, after]);
     } else {
-      throw new Error(`Invalid shared/references/ pointer in ${filePath}`);
+      throw new Error(`Invalid ${canonical} pointer in ${filePath}`);
     }
   }
 

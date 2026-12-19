@@ -152,17 +152,18 @@ describe('positive assertions', () => {
     assert.equal(validateSkillDir(foldedNameDir).skillName, 'sample-skill');
   });
 
-  it('allows valid shared/references/, ./references/, sentence-ending periods, and qualified external paths', () => {
+  it('allows valid shared/references/, shared/scripts/, ./references/, sentence-ending periods, and qualified external paths', () => {
     const root = createFullValidRepo(makeTempDir('paths-ok-'));
-    writeFile(path.join(root, 'shared', 'references', 'bar.md'), 'See shared/references/foo.md. Stored in shared/references/.\n');
+    writeFile(path.join(root, 'shared', 'references', 'bar.md'), 'See shared/references/foo.md and shared/scripts/helper.mjs. Stored in shared/references/ and shared/scripts/.\n');
+    writeFile(path.join(root, 'shared', 'scripts', 'helper.mjs'), 'export const ok = true;\n');
     createSkill(path.join(root, 'skills'), 'extra', {
       body: [
-        'See `shared/references/foo.md` and [bar](../../shared/references/bar.md).',
-        'Sentence end: shared/references/foo.md. Dir: shared/references/ and shared/references/.',
+        'See `shared/references/foo.md`, [bar](../../shared/references/bar.md), `shared/scripts/helper.mjs`, and [helper](../../shared/scripts/helper.mjs).',
+        'Sentence end: shared/references/foo.md. Script sentence end: shared/scripts/helper.mjs. Dir: shared/references/ and shared/scripts/.',
         'Skill ref sentence end: ./references/sample.md.',
         'External: delegate-setup/scripts/config.mjs and codex-delegate/references/dispatch-and-poll.md.',
       ].join('\n'),
-      refBody: 'Ref sees `shared/references/foo.md` and delegate-setup/scripts/config.mjs.\n',
+      refBody: 'Ref sees `shared/references/foo.md`, `shared/scripts/helper.mjs`, and delegate-setup/scripts/config.mjs.\n',
     });
     assert.equal(validateRepo(root).ok, true);
     assert.equal(runCli(['--skill-dir', path.join(root, 'skills', 'extra')]).status, 0);
@@ -423,6 +424,40 @@ describe('path boundary, PLANNER_TERMS, --warn-skill-lines, and CLI assertions',
     createSkill(path.join(missingSharedDir, 'skills'), 'go-ahead', { body: 'See shared/references/foo.md' });
     assert.throws(() => validateRepo(missingSharedDir), /Missing required file/);
     assert.throws(() => validateSkillDir(path.join(missingSharedDir, 'skills', 'go-ahead')), /Missing required file/);
+  });
+
+  it('rejects invalid shared/scripts pointers, *.test.mjs references, traversal, and planner terms in shared/scripts/', () => {
+    const badScripts = [
+      ['shared\\scripts\\helper.mjs', /Invalid shared\/scripts path/],
+      ['Shared/scripts/helper.mjs', /Invalid shared\/scripts path/],
+      ['shared/scripts/missing.mjs', /Missing required file shared\/scripts\/missing\.mjs/],
+      ['shared/scripts/helper.test.mjs', /Test script pointer/],
+      ['../../shared/scripts/', /Invalid shared\/scripts\/ pointer/],
+      ['shared/scripts/../foo.mjs', /Invalid shared\/scripts\/ pointer/],
+      ['shared/scripts/nested/helper.mjs', /Invalid shared\/scripts\/ pointer/],
+      ['shared/scripts/helper.js', /Invalid shared\/scripts\/ pointer/],
+    ];
+    for (const [snippet, expected] of badScripts) {
+      const root = createFullValidRepo(makeTempDir('bad-script-'));
+      writeFile(path.join(root, 'shared', 'scripts', 'helper.mjs'), 'export const ok = true;\n');
+      writeFile(path.join(root, 'shared', 'scripts', 'helper.test.mjs'), 'export const t = true;\n');
+      createSkill(path.join(root, 'skills'), 'go-ahead', { body: `Run ${snippet}` });
+      assert.throws(() => validateRepo(root), expected, `Expected failure for: ${snippet}`);
+    }
+
+    const refParent = createFullValidRepo(makeTempDir('bad-script-ref-parent-'));
+    writeFile(path.join(refParent, 'shared', 'scripts', 'helper.mjs'), 'export const ok = true;\n');
+    createSkill(path.join(refParent, 'skills'), 'go-ahead', { refBody: 'Run ../../shared/scripts/helper.mjs\n' });
+    assert.throws(() => validateRepo(refParent), /only allowed in SKILL\.md/);
+
+    const sharedParent = createFullValidRepo(makeTempDir('bad-script-shared-parent-'));
+    writeFile(path.join(sharedParent, 'shared', 'scripts', 'helper.mjs'), 'export const ok = true;\n');
+    writeFile(path.join(sharedParent, 'shared', 'references', 'bad.md'), 'Run ../../shared/scripts/helper.mjs\n');
+    assert.throws(() => validateRepo(sharedParent), /only allowed in SKILL\.md/);
+
+    const plannerInScript = createFullValidRepo(makeTempDir('pt-script-'));
+    writeFile(path.join(plannerInScript, 'shared', 'scripts', 'bad.mjs'), '// mentions to-spec\n');
+    assert.throws(() => validateRepo(plannerInScript), /Planner-only term/);
   });
 
   it('rejects every PLANNER_TERMS hit in skills/ (including non-.md) and shared/ while isolating --skill-dir', () => {
