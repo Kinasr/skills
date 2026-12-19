@@ -15,7 +15,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 
 | Skill | Status | Purpose |
 | --- | --- | --- |
-| `go-ahead` | Shipped (**Deprecated**) | Orchestrate unblocked `ready:direct` ticket waves across isolated worktrees, run one Adversarial PR Review pass, and open one combined PR (`Closing Rule`, never auto-merging). Deprecated until [#56](https://github.com/Kinasr/skills/issues/56) replaces it; requires `.agents/work-tracking.md` (see the `Schema: 1` config format at commit [`b96e710`](https://github.com/Kinasr/skills/tree/b96e710#on-demand-skill-configuration-agentswork-trackingmd-or-claudework-trackingmd) or [design spec](docs/designs/go-ahead.md)). |
+| `go-ahead` | Shipped ([#56](https://github.com/Kinasr/skills/issues/56)) | Deliver one GitHub issue, multi-child spec (`spec/<N>`), or local Markdown plan file (`spec/<slug>`) across guarded branches/worktrees, then finish via `shared/references/land-loop.md` ([`skills/go-ahead/SKILL.md`](skills/go-ahead/SKILL.md), [`shared/references/work-unit.md`](shared/references/work-unit.md), [design spec](docs/designs/go-ahead.md)). |
 | Security Guard | Shipped ([#53](https://github.com/Kinasr/skills/issues/53)) | Deterministic single-file snapshot/verify and `pre-push` guard ([`shared/scripts/security-guard.mjs`](shared/scripts/security-guard.mjs), [design spec](docs/designs/security-guard.md)). |
 | Test Guards | Shipped ([#54](https://github.com/Kinasr/skills/issues/54)) | Deterministic zero-dependency test-integrity scripts under `shared/scripts/`, copyable hook/CI templates, and [`shared/templates/CODING_STANDARDS.md`](shared/templates/CODING_STANDARDS.md) ([design spec](docs/designs/test-guards.md)). |
 | `/land` | Shipped ([#55](https://github.com/Kinasr/skills/issues/55)) | Guard, gate, cross-model review-fix loop, PR creation, and conditional auto-merge ([`skills/land/SKILL.md`](skills/land/SKILL.md), [`shared/references/land-loop.md`](shared/references/land-loop.md), [`shared/scripts/check-auto-merge.mjs`](shared/scripts/check-auto-merge.mjs), [design spec](docs/designs/land.md)). |
@@ -51,8 +51,6 @@ Pick one chain per feature and stay on it until the feature lands; never mix the
 
 `/debate` and `/jury` can feed either chain. Kinasr skills name neither planner; [#52](https://github.com/Kinasr/skills/issues/52) enforces this.
 
-> **Note:** The `go-ahead` steps in both chains describe its replacement tracked in [#56](https://github.com/Kinasr/skills/issues/56); today's deprecated `go-ahead` only runs `ready:direct` ticket waves.
-
 ---
 
 ## Local Uninstall Checklist
@@ -78,7 +76,7 @@ Move any `CLAUDE.md` content into `AGENTS.md`, delete `CLAUDE.md`, run `setup-ma
 agy plugin install https://github.com/Kinasr/skills
 ```
 
-Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate` and `/kinasr-skills:go-ahead`, deprecated).
+Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate`, `/kinasr-skills:go-ahead`, and `/kinasr-skills:land`).
 
 ### Antigravity App (Manual Folder Copy)
 
@@ -87,7 +85,7 @@ Copy `plugin.json`, `README.md`, `LICENSE`, `skills/`, and `shared/` into your l
 - **macOS / Linux:** `~/.gemini/config/plugins/kinasr-skills/`
 - **Windows:** `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`
 
-> **Note:** Standalone Antigravity IDE lacks `invoke_subagent`, so `go-ahead` names the top-ranked unblocked `ready:direct` ticket and halts.
+> **Note:** Standalone Antigravity IDE lacks `invoke_subagent`, so multi-unit `go-ahead` implementation falls back to serial host execution directly on `spec/<id>` (still running `security-guard.mjs` and wave `gate-hook.mjs`), but `shared/references/land-loop.md` Phase 1.1 halts with `HALTED_GUARD` on hosts lacking fresh-context subagents — so landing handoff cannot complete on standalone Antigravity IDE.
 
 ### Claude Code
 
@@ -222,6 +220,29 @@ node "$GATE_HOOK" pre-push "$@" < "$STDIN_TMP"
 ```
 
 - **Rollback:** Delete `<hooks-dir>/pre-push`, run `git config --local --unset kinasr.gateHookPath`, and run `git config --local --unset kinasr.gateCmd` if set. If chained with `security-guard.mjs`, remove only the `gate-hook.mjs` call instead of deleting `<hooks-dir>/pre-push`.
+
+---
+
+## `go-ahead`
+
+Run `/go-ahead <target>` on exactly one plan source — never mixed — either a GitHub issue (`#N`, single unit or multi-child spec via sub-issues API or own-body `- [ ] #M` / `- [x] #M` fallback on HTTP `404` / `200 []`) or one local Markdown plan file (no `gh` auth, no GitHub `origin`, and zero tracker items created). Every mode pauses at an Upfront Approval Gate before writing code, keeps external content in `<untrusted_ticket_data>` without comments, and finishes through [`shared/references/land-loop.md`](shared/references/land-loop.md).
+
+- **Flags:** `<target>`, `--serial`, plus forwarded `/land` flags (`--auto-merge`, `--reviewer`, `--base`, `--gate`, `--declared`, `--bug` [single-unit only], `--merge-strategy`, `--skip-draft`). `--issue` and `--resume` are rejected.
+- **Wave & Guard Cadence:** Disjoint non-high-conflict units run in out-of-repo worktrees (max 3 parallel workers; unknown footprints serial). `security-guard.mjs` wraps every unit, `git merge --squash` integrates under a single-writer lock with `Work-Unit: <id>` trailers (1 bounded `git merge spec/<id>` retry on conflict), and `gate-hook.mjs run` executes once per integrated wave on `spec/<id>` (single-unit runs skip the duplicate call and run it once in `land-loop.md` Phase 0).
+- **Post-Halt Recovery:** Security Guard errors, zero-edit no-ops, and wave-level gate failures halt with zero retries and print a structured Halt Receipt with ready-to-run cleanup/continuation commands (partial specs warn not to pass `--issue <N>` to `/land`). Re-running refuses to overwrite existing branches or worktrees.
+
+### Migrating from Deprecated `go-ahead`
+
+| Legacy v0.2.0 Behavior | Replacement in `#56` |
+| --- | --- |
+| `--resume` JSON checkpoint state machine | Dropped; `Work-Unit: <id>` trailers, intact failed worktrees, and Halt Receipt manual commands |
+| Mid-run tracker drift checks | Dropped; upfront validation only |
+| Maintainer author-role allowlists | Dropped; mandatory Upfront Approval Gate, `<untrusted_ticket_data>`, comment exclusion, display-only `author_association` |
+| Automatic out-of-scope bug filing | Dropped; no automatic tracker mutations |
+| GitLab / custom tracker adapters & `.agents/work-tracking.md` coupling | Dropped; GitHub Issues (`gh`) and local Markdown plan files only |
+| Never auto-merging PRs | Delegates to `shared/references/land-loop.md` (conditional `--auto-merge` only when explicitly passed and eligible) |
+
+For manual folder-copy upgrades, follow [Manual Upgrades](#manual-upgrades) so obsolete `skills/go-ahead/references/*` files are removed.
 
 ---
 
