@@ -1,0 +1,199 @@
+name: Test Guards
+
+on:
+  workflow_call:
+    inputs:
+      base_sha:
+        description: Base commit SHA to compare against.
+        required: true
+        type: string
+      head_sha:
+        description: Head commit SHA to validate.
+        required: true
+        type: string
+      ticket_type:
+        description: Ticket type; set to "bug" to run check-bug-repro.mjs.
+        required: false
+        type: string
+        default: ""
+      test_cmd:
+        description: Optional custom test command for bug repro checks (reads TEST_FILES / TEST_FILES_JSON env).
+        required: false
+        type: string
+        default: ""
+      pr_body:
+        description: Optional pull request body text scanned for Test-Removal justifications.
+        required: false
+        type: string
+        default: ""
+      config_path:
+        description: Optional repo-relative path to a JSON config file loaded from base_sha (never PR head).
+        required: false
+        type: string
+        default: ""
+      plugin_ref:
+        description: Full commit SHA for Kinasr/skills (40-char SHA-1 or 64-char SHA-256).
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Trust boundary:
+# - In CI, always load --config from base_sha and set --test-cmd from the trusted
+#   calling workflow, never from an untrusted PR-head file.
+# - When ticket_type is "bug", check-bug-repro.mjs executes PR-head code
+#   (npm test, pytest, cargo test, or overlaid tests), which inherits
+#   GITHUB_ENV and GITHUB_OUTPUT. Never invoke this workflow from
+#   pull_request_target or any job holding secrets or write tokens.
+jobs:
+  test-guards:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate SHA inputs
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          PLUGIN_REF: ${{ inputs.plugin_ref }}
+        run: |
+          sha_regex='^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$'
+          for name in BASE_SHA HEAD_SHA PLUGIN_REF; do
+            val="${!name}"
+            if [[ ! "$val" =~ $sha_regex ]]; then
+              echo "::error::Input ${name} must be a full 40- or 64-character hex commit SHA."
+              exit 1
+            fi
+          done
+
+      - name: Checkout caller repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: repo
+          ref: ${{ inputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout Kinasr/skills
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Kinasr/skills
+          path: kinasr-skills
+          ref: ${{ inputs.plugin_ref }}
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+
+      # Project toolchain / dependency hook point:
+      # Reusable workflows run in an isolated job, so install your project's
+      # runtime and dependencies inside `repo/` here before running bug repro
+      # checks (for example: npm ci, pip install, go mod download, or cargo fetch).
+      #
+      # - name: Install project dependencies
+      #   working-directory: repo
+      #   run: npm ci
+
+      - name: Fetch base commit if missing
+        working-directory: repo
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          # fetch-depth: 0 usually includes base_sha; with persist-credentials: false
+          # this fallback fetch will fail on private repositories if base_sha is absent.
+          if ! git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}" >/dev/null 2>&1; then
+            git fetch --no-tags --end-of-options origin "$BASE_SHA"
+          fi
+
+      - name: Prepare PR body and base-ref config
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          PR_BODY: ${{ inputs.pr_body }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.txt"
+          if [ -n "$CONFIG_PATH" ]; then
+            git -C repo show --end-of-options "${BASE_SHA}:${CONFIG_PATH}" > "$RUNNER_TEMP/test-guards-config.json"
+          fi
+
+      - name: Check test removal justifications
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          args=(
+            --cwd repo
+            --base "$BASE_SHA"
+            --head "$HEAD_SHA"
+            --pr-body-file "$RUNNER_TEMP/pr-body.txt"
+          )
+          if [ -n "$CONFIG_PATH" ]; then
+            args+=(--config "$RUNNER_TEMP/test-guards-config.json")
+          fi
+          node kinasr-skills/shared/scripts/check-test-removal.mjs "${args[@]}"
+
+      - name: Warn on source changes without tests
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          args=(
+            --cwd repo
+            --base "$BASE_SHA"
+            --head "$HEAD_SHA"
+            --json
+          )
+          if [ -n "$CONFIG_PATH" ]; then
+            args+=(--config "$RUNNER_TEMP/test-guards-config.json")
+          fi
+          set +e
+          node kinasr-skills/shared/scripts/check-source-without-tests.mjs "${args[@]}" > "$RUNNER_TEMP/source-without-tests.json"
+          status=$?
+          set -e
+          cat "$RUNNER_TEMP/source-without-tests.json"
+          if [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (data.status === "WARN") {
+              const msg = String(data.summary || "Source files changed without test changes.")
+                .replace(/%/g, "%25")
+                .replace(/\r/g, "%0D")
+                .replace(/\n/g, "%0A");
+              console.log(`::warning::${msg}`);
+            }
+          ' "$RUNNER_TEMP/source-without-tests.json"
+
+      - name: Check bug repro-first discipline
+        if: ${{ inputs.ticket_type != '' }}
+        shell: bash
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          HEAD_SHA: ${{ inputs.head_sha }}
+          TICKET_TYPE: ${{ inputs.ticket_type }}
+          TEST_CMD: ${{ inputs.test_cmd }}
+          CONFIG_PATH: ${{ inputs.config_path }}
+        run: |
+          args=(
+            --cwd repo
+            --base "$BASE_SHA"
+            --head "$HEAD_SHA"
+            --ticket-type "$TICKET_TYPE"
+          )
+          if [ -n "$TEST_CMD" ]; then
+            args+=(--test-cmd "$TEST_CMD")
+          fi
+          if [ -n "$CONFIG_PATH" ]; then
+            args+=(--config "$RUNNER_TEMP/test-guards-config.json")
+          fi
+          node kinasr-skills/shared/scripts/check-bug-repro.mjs "${args[@]}"

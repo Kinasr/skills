@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"<plugin-root>/shared/scripts/gate-hook.mjs\" claude-stop",
+            "timeout": 300
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -19,9 +19,10 @@ export const PLANNER_TERMS = [
 export const FORBIDDEN_PATH_REGEX =
   /(?:^|[\s(`"'])(?:\.\.[\/\\]|\.[\/\\]scripts[\/\\]|(?:references|scripts)[\/\\])/m;
 
-const SHARED_CANDIDATE_REGEX = /shared[\/\\](references|scripts)(?:[\/\\]|$)/gim;
+const SHARED_CANDIDATE_REGEX = /shared[\/\\](references|scripts|templates)(?:[\/\\]|$)/gim;
 const CONCRETE_FILE_TAIL = /^([A-Za-z0-9._-]+\.md)(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9._/\\-])/;
 const CONCRETE_SCRIPT_TAIL = /^([A-Za-z0-9._-]+\.mjs)(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9._/\\-])/;
+const CONCRETE_TEMPLATE_TAIL = /^([A-Za-z0-9._-]+\.(?:md|json|sh|yml|yaml))(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9._/\\-])/;
 const BARE_DIR_TAIL = /^(?![A-Za-z0-9_/\\<*|-]|\.(?=[A-Za-z0-9._/\\-]))/;
 const SKILL_REF_TOKEN_REGEX = /\.\/references\/([^\s)`"',:;!?]+)/g;
 const SKILL_REF_VALID_REGEX = /^([A-Za-z0-9._/-]+\.md)(?:\.)?$/;
@@ -347,7 +348,7 @@ function validateMarkdownPaths(filePath, content, { isSkillMd, isSharedFile, ski
     }
     const after = idx + m[0].length;
     const tail = content.slice(after);
-    const tailRegex = subdir === 'scripts' ? CONCRETE_SCRIPT_TAIL : CONCRETE_FILE_TAIL;
+    const tailRegex = subdir === 'scripts' ? CONCRETE_SCRIPT_TAIL : subdir === 'templates' ? CONCRETE_TEMPLATE_TAIL : CONCRETE_FILE_TAIL;
     const fileMatch = tailRegex.exec(tail);
     if (fileMatch) {
       const target = fileMatch[1];

@@ -6,7 +6,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 
 `kinasr-skills` complements `mattpocock/skills` rather than duplicating its workflow orchestration, setup, triage, or ticket-slicing skills. Shipped and planned skills here focus on security guardrails, PR landing/review-fix loops, structured debate, cross-model jury review, and guardrailed optimization.
 
-- **Zero symlinks:** Whole-plugin layout (`skills/` plus sibling `shared/references/` and `shared/scripts/`) with zero symlinks, compatible with macOS, Linux, and Windows checkouts.
+- **Zero symlinks:** Whole-plugin layout (`skills/` plus sibling `shared/references/`, `shared/scripts/`, and `shared/templates/`) with zero symlinks, compatible with macOS, Linux, and Windows checkouts.
 - **Explicit user control:** Skills declare `disable-model-invocation: true`, never auto-invoke sibling skills, and require explicit user confirmation on external mutations.
 
 ---
@@ -17,6 +17,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 | --- | --- | --- |
 | `go-ahead` | Shipped (**Deprecated**) | Orchestrate unblocked `ready:direct` ticket waves across isolated worktrees, run one Adversarial PR Review pass, and open one combined PR (`Closing Rule`, never auto-merging). Deprecated until [#56](https://github.com/Kinasr/skills/issues/56) replaces it; requires `.agents/work-tracking.md` (see the `Schema: 1` config format at commit [`b96e710`](https://github.com/Kinasr/skills/tree/b96e710#on-demand-skill-configuration-agentswork-trackingmd-or-claudework-trackingmd) or [design spec](docs/designs/go-ahead.md)). |
 | Security Guard | Shipped ([#53](https://github.com/Kinasr/skills/issues/53)) | Deterministic single-file snapshot/verify and `pre-push` guard ([`shared/scripts/security-guard.mjs`](shared/scripts/security-guard.mjs), [design spec](docs/designs/security-guard.md)). |
+| Test Guards | Shipped ([#54](https://github.com/Kinasr/skills/issues/54)) | Deterministic zero-dependency test-integrity scripts under `shared/scripts/`, copyable hook/CI templates, and [`shared/templates/CODING_STANDARDS.md`](shared/templates/CODING_STANDARDS.md) ([design spec](docs/designs/test-guards.md)). |
 | `/land` | Planned ([#55](https://github.com/Kinasr/skills/issues/55)) | Guard, gate, cross-model review-fix loop, PR creation, and conditional auto-merge. |
 | `/debate` | Planned ([#57](https://github.com/Kinasr/skills/issues/57)) | Three-bucket grilling escape hatch. |
 | `/jury` | Planned ([#44](https://github.com/Kinasr/skills/issues/44)) | Cross-model review panel with verified citations. |
@@ -37,6 +38,7 @@ The following local skills were removed in `v0.7.0` so no local copy shadows `ma
 | `implement` | `implement` (`mattpocock/skills`) |
 | `autopilot` | Removed in favor of `mattpocock/skills` workflows |
 | `backlog-audit` | Removed (`ready:direct` frontier mismatch with Matt's labels); rebuilding it is tracked in [#58](https://github.com/Kinasr/skills/issues/58) |
+| `tdd` | Replaced by deterministic Test Guards scripts under `shared/scripts/` and [`shared/templates/CODING_STANDARDS.md`](shared/templates/CODING_STANDARDS.md) ([#54](https://github.com/Kinasr/skills/issues/54)) |
 
 ---
 
@@ -80,7 +82,7 @@ Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinas
 
 ### Antigravity App (Manual Folder Copy)
 
-Copy `plugin.json`, `README.md`, `LICENSE`, `skills/`, and `shared/` into your local Antigravity plugins directory, keeping `skills/` and `shared/` as siblings (`<dest>/skills/<name>/...`, `<dest>/shared/references/...`, and `<dest>/shared/scripts/...`) so `../../shared/` links resolve:
+Copy `plugin.json`, `README.md`, `LICENSE`, `skills/`, and `shared/` into your local Antigravity plugins directory, keeping `skills/` and `shared/` as siblings (`<dest>/skills/<name>/...`, `<dest>/shared/references/...`, `<dest>/shared/scripts/...`, and `<dest>/shared/templates/...`) so `../../shared/` links resolve:
 
 - **macOS / Linux:** `~/.gemini/config/plugins/kinasr-skills/`
 - **Windows:** `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`
@@ -97,7 +99,7 @@ Invoke shipped skills manually using `/kinasr-skills:<skill>`.
 
 ### Whole-Plugin Install Only
 
-Supported installs are **whole-plugin installs only** (`agy plugin install`, `claude plugin install`, or copying the full plugin folder with `skills/` and `shared/` as siblings). Skills may reference files under `shared/references/` and `shared/scripts/`, which breaks `npx skills add --skill <name>` because it copies only a single `skills/<name>/` folder. Per-skill and multi-harness packaging moves to [#2](https://github.com/Kinasr/skills/issues/2).
+Supported installs are **whole-plugin installs only** (`agy plugin install`, `claude plugin install`, or copying the full plugin folder with `skills/` and `shared/` as siblings). Skills may reference files under `shared/references/`, `shared/scripts/`, and `shared/templates/`, which breaks `npx skills add --skill <name>` because it copies only a single `skills/<name>/` folder. Per-skill and multi-harness packaging moves to [#2](https://github.com/Kinasr/skills/issues/2).
 
 ### Manual Upgrades
 
@@ -144,12 +146,91 @@ node <plugin-root>/shared/scripts/security-guard.mjs install-hook
 
 ---
 
+## Test Guards
+
+Four zero-dependency Node.js 20+ CLI scripts under `shared/scripts/` (requiring Git 2.31+ for git-backed checks), backed by [`shared/scripts/test-guards-lib.mjs`](shared/scripts/test-guards-lib.mjs), replace prose TDD rules with deterministic checks and copyable templates under `shared/templates/` ([design spec](docs/designs/test-guards.md)):
+
+- [`shared/scripts/check-test-removal.mjs`](shared/scripts/check-test-removal.mjs) — fails when a test file is deleted, renamed to a non-test path, or loses net assertions without a non-empty `Test-Removal: <reason>` line in the PR body or a commit trailer (ignoring fenced code blocks, HTML comments, and indented code blocks).
+- [`shared/scripts/check-source-without-tests.mjs`](shared/scripts/check-source-without-tests.mjs) — emits a non-blocking warning (`status: "WARN"`, exit `0`) when source files are added, modified, or type-changed without any test file changing (including inline Rust `#[cfg(test)]` edits).
+- [`shared/scripts/check-bug-repro.mjs`](shared/scripts/check-bug-repro.mjs) — for `bug` PRs, runs tests on `HEAD` (must pass) and on `merge-base` with only the PR's changed test files (plus any `--extra-path` regular files) overlaid in an isolated temporary worktree (must fail).
+- [`shared/scripts/gate-hook.mjs`](shared/scripts/gate-hook.mjs) — runs the configured gate command (default `npm run gate`) directly (`run`), as a Claude Code `Stop` hook (`claude-stop`), as a Git `pre-push` hook (`pre-push`), or installs the cooperative `pre-push` shim (`install-hook`).
+
+Built-in multi-language defaults cover **JS/TS**, **Python**, **Go**, and **Rust**; pass `--config <path>` to extend or replace patterns, `assertionPatterns`, `gateCmd`, `testCmd`, or `reproTimeoutMs`.
+
+### Local, CI & `/land` Usage
+
+```sh
+# Test-removal check (reads PR_BODY env only when --pr-body-file is omitted)
+node <plugin-root>/shared/scripts/check-test-removal.mjs \
+  --base <base> --head HEAD --pr-body-file pr-body.txt --json
+
+# Non-blocking source-without-tests check (exits 0 on PASS and WARN)
+node <plugin-root>/shared/scripts/check-source-without-tests.mjs \
+  --base <base> --head HEAD --json
+
+# Bug repro-first check (non-empty --ticket-type != "bug" skips with exit 0)
+node <plugin-root>/shared/scripts/check-bug-repro.mjs \
+  --base <base> --head HEAD --ticket-type bug \
+  --test-cmd 'node -e "const { spawnSync } = require(\"node:child_process\"); const files = JSON.parse(process.env.TEST_FILES_JSON).map((f) => (f.startsWith(\"-\") ? \"./\" + f : f)); process.exit(spawnSync(process.execPath, [\"--test\", ...files], { stdio: \"inherit\" }).status ?? 1);"' --json
+
+# Direct gate execution (precedence: --cmd > KINASR_GATE_CMD > kinasr.gateCmd > config.gateCmd > "npm run gate")
+node <plugin-root>/shared/scripts/gate-hook.mjs run --cmd "npm run gate" --json
+```
+
+- **Shared flags:** `--exact-base` compares directly against `--base` instead of `merge-base`; `--cwd <dir>` selects the target repo; `--config <path>` loads JSON overrides; `--help` / `-h` prints usage. `check-bug-repro.mjs` also accepts repeatable `--extra-path <path>` and `--timeout-ms <ms>` (default `300000`); `gate-hook.mjs` `run`, `claude-stop`, and `pre-push` accept optional `--timeout-ms <ms>` with process-tree cleanup; custom `--test-cmd` / `config.testCmd` commands receive changed test paths via `TEST_FILES` (newline-separated POSIX paths) and `TEST_FILES_JSON` (JSON array) rather than `{files}` string interpolation.
+- **Known Rust limitation:** `check-bug-repro.mjs` works with standalone Rust test files (`tests/*.rs` and `src/**/tests.rs`); inline `#[cfg(test)]` edits inside `src/*.rs` cannot be overlaid onto `base_sha` without also overlaying the fix.
+- **Exit codes:** `0` (`PASS`, non-blocking `WARN`, `SKIPPED`, or `claude-stop` JSON `decision: "block"` response), `1` (`FAIL`: blocking check or gate failure), `4` (`ERROR`: bad flags/config, missing ref, Git `< 2.31`, bare repo, `ENOENT`/timeout/missing runner, `pytest` exit `5`, symlink/gitlink overlay, or refused hook overwrite). Exit `2` remains reserved for `security-guard.mjs`.
+- **`--json` envelope (`schema: 1`):** Always prints one JSON object to `stdout` on every exit code (including exit `4`): `{ schema, check, status, summary, base, head, findings, totalFindings, truncated, error }`, where `error` is `null` or `{ code, message }` on exit `4`, plus check-specific fields (`justified`/`justifications`/`unscopedWaiver`, `changedSourceFiles`/`changedTestFiles`, `testFiles`/`extraPaths`/`command`/`headExitCode`/`baseExitCode`/`headLogTail`/`baseLogTail`, or `command`/`exitCode`/`durationMs`/`logTail`).
+
+### Templates & Trust Boundary
+
+- [`shared/templates/CODING_STANDARDS.md`](shared/templates/CODING_STANDARDS.md) — 5 review-time test-quality rules (highest seam, one test per invariant, `Test-Removal:` justification, no tautological assertions, no mock drift).
+- [`shared/templates/claude-stop-hook.json`](shared/templates/claude-stop-hook.json) — Claude Code `Stop` hook config invoking `gate-hook.mjs claude-stop` (replace `<plugin-root>` with the installed plugin path or `${CLAUDE_PLUGIN_ROOT}` / `$CLAUDE_PROJECT_DIR`; guards against loops via `stop_hook_active: true`, caches clean-tree passes in `<git-dir>/kinasr-gate-stamp.json`, opt out with `--no-cache`).
+- [`shared/templates/pre-push-gate.sh`](shared/templates/pre-push-gate.sh) — minimal POSIX `sh` shim (`# kinasr-gate-hook-shim`) loaded directly by `gate-hook.mjs install-hook` (checks `$KINASR_GATE_HOOK`, then `git config --local kinasr.gateHookPath`).
+- [`shared/templates/test-guards.yml`](shared/templates/test-guards.yml) — reusable GitHub Actions workflow (`on: workflow_call`). **Trust boundary:** in CI, always load `--config` from the trusted `base_sha` and set `--test-cmd` from the calling workflow, never from an untrusted PR-head file. When `ticket_type` is `bug`, `check-bug-repro.mjs` executes PR-head code (inheriting `GITHUB_ENV` / `GITHUB_OUTPUT`), so never invoke it from `pull_request_target` or any job holding secrets or write tokens.
+
+### Cooperative Local `pre-push` Hook
+
+```sh
+node <plugin-root>/shared/scripts/gate-hook.mjs install-hook
+# Optional: persist a gate command, inspect without writing, or overwrite an existing hook
+node <plugin-root>/shared/scripts/gate-hook.mjs install-hook --cmd "npm run gate" --print
+```
+
+- `install-hook` writes `shared/templates/pre-push-gate.sh` to `<hooks-dir>/pre-push` (pass `--force` to replace an existing, symlinked, or non-local `core.hooksPath` hook), sets `git config --local kinasr.gateHookPath`, and sets `git config --local kinasr.gateCmd` only when `--cmd` is supplied.
+- Unlike `security-guard.mjs` (which scans pushed commits only), `gate-hook.mjs pre-push` runs against the **working tree** (warning on `stderr` if dirty), skips empty or delete-only pushes, and can be bypassed cooperatively with `git push --no-verify`.
+- **Chaining with `security-guard.mjs`:** Both `pre-push` hooks read `stdin` to EOF. To run both in one `<hooks-dir>/pre-push` wrapper, buffer `stdin` once to a temp file so empty input stays 0 bytes (no injected blank newline):
+
+```sh
+#!/usr/bin/env sh
+set -eu
+
+STDIN_TMP="$(mktemp)"
+trap 'rm -f "$STDIN_TMP"' EXIT HUP INT TERM
+cat > "$STDIN_TMP"
+
+SECURITY_GUARD="${KINASR_SECURITY_GUARD:-$(git config --local --get kinasr.securityGuardPath)}"
+GATE_HOOK="${KINASR_GATE_HOOK:-$(git config --local --get kinasr.gateHookPath)}"
+
+if command -v cygpath >/dev/null 2>&1; then
+  SECURITY_GUARD="$(cygpath -w "$SECURITY_GUARD")"
+  GATE_HOOK="$(cygpath -w "$GATE_HOOK")"
+fi
+
+node "$SECURITY_GUARD" pre-push "$@" < "$STDIN_TMP"
+node "$GATE_HOOK" pre-push "$@" < "$STDIN_TMP"
+```
+
+- **Rollback:** Delete `<hooks-dir>/pre-push`, run `git config --local --unset kinasr.gateHookPath`, and run `git config --local --unset kinasr.gateCmd` if set. If chained with `security-guard.mjs`, remove only the `gate-hook.mjs` call instead of deleting `<hooks-dir>/pre-push`.
+
+---
+
 ## Local Validation
 
 Requires **Node.js 20+** (zero external npm dependencies). Run the repository validator and test suite locally:
 
 ```sh
-node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs
+node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs
 # Optional SKILL.md logical-line warning (exits 0):
 node scripts/validate-repo.mjs --warn-skill-lines 120
 ```
