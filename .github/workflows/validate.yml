@@ -20,4 +20,4 @@ jobs:
       - name: Validate repository structure and manifests
         run: node scripts/validate-repo.mjs
       - name: Run unit tests
-        run: node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs
+        run: node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs

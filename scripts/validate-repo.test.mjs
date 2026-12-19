@@ -169,6 +169,28 @@ describe('positive assertions', () => {
     assert.equal(runCli(['--skill-dir', path.join(root, 'skills', 'extra')]).status, 0);
   });
 
+  it('allows valid shared/templates/ pointers for md, json, sh, yml, and yaml and bare directory references', () => {
+    const root = createFullValidRepo(makeTempDir('templates-ok-'));
+    writeFile(path.join(root, 'shared', 'templates', 'CODING_STANDARDS.md'), '# Coding Standards\n\nRules.\n');
+    writeFile(path.join(root, 'shared', 'templates', 'hook.json'), '{"ok":true}\n');
+    writeFile(path.join(root, 'shared', 'templates', 'hook.sh'), '#!/usr/bin/env sh\necho ok\n');
+    writeFile(path.join(root, 'shared', 'templates', 'ci.yml'), 'name: CI\n');
+    writeFile(path.join(root, 'shared', 'templates', 'alt.yaml'), 'name: Alt\n');
+    writeFile(
+      path.join(root, 'shared', 'references', 'templates.md'),
+      'Stored in shared/templates/: shared/templates/CODING_STANDARDS.md, shared/templates/hook.json, shared/templates/hook.sh, shared/templates/ci.yml, and shared/templates/alt.yaml.\n',
+    );
+    createSkill(path.join(root, 'skills'), 'tpl-skill', {
+      body: [
+        'See `shared/templates/CODING_STANDARDS.md`, [hook](../../shared/templates/hook.json), `shared/templates/hook.sh`, `shared/templates/ci.yml`, and [alt](../../shared/templates/alt.yaml).',
+        'Dir: shared/templates/. Sentence end: shared/templates/ci.yml.',
+      ].join('\n'),
+      refBody: 'Ref sees `shared/templates/hook.sh` and shared/templates/.\n',
+    });
+    assert.equal(validateRepo(root).ok, true);
+    assert.equal(runCli(['--skill-dir', path.join(root, 'skills', 'tpl-skill')]).status, 0);
+  });
+
   it('skips git-index check on ENOENT or absent .git', () => {
     const root = createFullValidRepo(makeTempDir());
     assert.equal(validateRepo(root, { runGitLsFiles: () => null }).ok, true);
@@ -458,6 +480,41 @@ describe('path boundary, PLANNER_TERMS, --warn-skill-lines, and CLI assertions',
     const plannerInScript = createFullValidRepo(makeTempDir('pt-script-'));
     writeFile(path.join(plannerInScript, 'shared', 'scripts', 'bad.mjs'), '// mentions to-spec\n');
     assert.throws(() => validateRepo(plannerInScript), /Planner-only term/);
+  });
+
+  it('rejects invalid shared/templates pointers, traversal, subdirectories, disallowed extensions, and planner terms', () => {
+    const badTemplates = [
+      ['shared\\templates\\guide.md', /Invalid shared\/templates path/],
+      ['Shared/templates/guide.md', /Invalid shared\/templates path/],
+      ['shared/templates/missing.md', /Missing required file shared\/templates\/missing\.md/],
+      ['../../shared/templates/', /Invalid shared\/templates\/ pointer/],
+      ['shared/templates/../foo.md', /Invalid shared\/templates\/ pointer/],
+      ['shared/templates/sub/foo.md', /Invalid shared\/templates\/ pointer/],
+      ['shared/templates/foo.txt', /Invalid shared\/templates\/ pointer/],
+      ['shared/templates/foo.mjs', /Invalid shared\/templates\/ pointer/],
+    ];
+    for (const [snippet, expected] of badTemplates) {
+      const root = createFullValidRepo(makeTempDir('bad-template-'));
+      writeFile(path.join(root, 'shared', 'templates', 'guide.md'), '# Guide\n');
+      writeFile(path.join(root, 'shared', 'templates', 'sub', 'foo.md'), '# Nested\n');
+      writeFile(path.join(root, 'shared', 'templates', 'foo.txt'), 'plain text\n');
+      writeFile(path.join(root, 'shared', 'templates', 'foo.mjs'), 'export const x = 1;\n');
+      createSkill(path.join(root, 'skills'), 'go-ahead', { body: `See ${snippet}` });
+      assert.throws(() => validateRepo(root), expected, `Expected failure for: ${snippet}`);
+    }
+
+    const refParent = createFullValidRepo(makeTempDir('bad-template-ref-parent-'));
+    writeFile(path.join(refParent, 'shared', 'templates', 'guide.md'), '# Guide\n');
+    createSkill(path.join(refParent, 'skills'), 'go-ahead', { refBody: 'See ../../shared/templates/guide.md\n' });
+    assert.throws(() => validateRepo(refParent), /only allowed in SKILL\.md/);
+
+    const plannerInTemplateMd = createFullValidRepo(makeTempDir('pt-template-md-'));
+    writeFile(path.join(plannerInTemplateMd, 'shared', 'templates', 'bad.md'), 'Uses to-spec here.\n');
+    assert.throws(() => validateRepo(plannerInTemplateMd), /Planner-only term/);
+
+    const plannerInTemplateJson = createFullValidRepo(makeTempDir('pt-template-json-'));
+    writeFile(path.join(plannerInTemplateJson, 'shared', 'templates', 'bad.json'), '{"note":"wayfinder"}\n');
+    assert.throws(() => validateRepo(plannerInTemplateJson), /Planner-only term/);
   });
 
   it('rejects every PLANNER_TERMS hit in skills/ (including non-.md) and shared/ while isolating --skill-dir', () => {
