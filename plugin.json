@@ -12,6 +12,7 @@
   "suggestedPrompts": [
     "Run go-ahead (deprecated) on unblocked ready tickets until its replacement ships",
     "Show the uninstall checklist for skills superseded by mattpocock/skills",
-    "Run /land to verify guards, run cross-model review, open a PR, and watch CI"
+    "Run /land to verify guards, run cross-model review, open a PR, and watch CI",
+    "Run /debate to compress open planning questions into three decision buckets"
   ]
 }

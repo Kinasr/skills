@@ -13,7 +13,8 @@
     "agent-skills",
     "guardrails",
     "code-review",
-    "mattpocock-skills"
+    "mattpocock-skills",
+    "debate"
   ],
   "documentationUrl": "https://github.com/Kinasr/skills#readme",
   "supportUrl": "https://github.com/Kinasr/skills/issues"

@@ -122,6 +122,14 @@ describe('positive assertions', () => {
     assert.match(cli.stdout, /^OK: validated repository/);
   });
 
+  it('passes validateSkillDir and CLI line budget on live skills/debate', () => {
+    const debateDir = path.resolve(THIS_DIR, '..', 'skills', 'debate');
+    assert.equal(validateSkillDir(debateDir).skillName, 'debate');
+    const cli = runCli(['--skill-dir', debateDir, '--warn-skill-lines', '120']);
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.equal(cli.stderr, '');
+  });
+
   it('passes --allow-missing-skills with absent skills/ and absent shared/', () => {
     const root = makeTempDir('allow-missing-');
     createValidManifests(root);
@@ -373,6 +381,12 @@ describe('path boundary, PLANNER_TERMS, --warn-skill-lines, and CLI assertions',
     createSkill(path.join(missingReq, 'skills'), 'other-skill');
     assert.throws(() => validateRepo(missingReq), /Missing required skill directory: skills\/go-ahead/);
 
+    const missingDebate = makeTempDir('missing-debate-');
+    createValidManifests(missingDebate);
+    createSkill(path.join(missingDebate, 'skills'), 'go-ahead');
+    createSkill(path.join(missingDebate, 'skills'), 'land');
+    assert.throws(() => validateRepo(missingDebate), /Missing required skill directory: skills\/debate/);
+
     const sharedFile = createFullValidRepo(makeTempDir('shared-file-'), { withShared: false });
     writeFile(path.join(sharedFile, 'shared'), 'not a dir');
     assert.throws(() => validateRepo(sharedFile), /Expected shared to be a directory/);
@@ -602,7 +616,7 @@ describe('path boundary, PLANNER_TERMS, --warn-skill-lines, and CLI assertions',
     });
 
     const repoRes = validateRepo(validLandRepo);
-    assert.deepEqual(repoRes.validatedSkills, ['go-ahead', 'land']);
+    assert.deepEqual(repoRes.validatedSkills, [...REQUIRED_SKILLS].sort());
     assert.equal(validateSkillDir(path.join(validLandRepo, 'skills', 'land')).skillName, 'land');
 
     const badLandLoop = createFullValidRepo(makeTempDir('bad-land-loop-'));
