@@ -1,441 +1,401 @@
-# go-ahead: Parallel Execution Orchestrator Skill
+# go-ahead: Slim Single-Ticket or Spec Delivery Orchestrator (Kinasr/skills #56)
 
-*   **Author:** kinasr
-*   **Status:** Implemented (v0.2.0; runtime smoke checks pending)
-*   **Date:** 2026-11-27
+* **Author:** kinasr
+* **Status:** Implemented
+* **Date:** 2026-12-19
 
 --------------------------------------------------------------------------------
 
 ## Overview
 
-`go-ahead` is the 6th user-invoked skill (`skills/go-ahead/SKILL.md`, backed by skill-local `./references/` sub-protocols) in the `kinasr-skills` plugin. It completes the backlog-to-PR workflow after `triage`, `backlog-audit`, and `to-tickets` by orchestrating parallel implementation of `ready:direct` tickets across isolated git worktrees in dependency- and overlap-ordered waves, delivering a single combined pull request to the repository's default branch using `./AGENTS.md` `Closing Rule`, and running one fresh-context read-only Adversarial PR Review pass (checking for missed acceptance criteria, cross-ticket regressions, edge cases, and unnecessary modifications) before push or PR creation.
+`go-ahead` (`skills/go-ahead/SKILL.md`, targeting ~100 lines and staying within the 120-line warning threshold, `disable-model-invocation: true`) replaces the deprecated v0.2.0 wave orchestrator in `Kinasr/skills` and deletes its three files under `skills/go-ahead/references/`. It adds one shared contract, `shared/references/work-unit.md`, and finishes every completed branch through `shared/references/land-loop.md` (shipped in `#55` at `HEAD = 86916dc`, alongside `/debate` from `#57`).
 
-The skill brings portable, tracker-aware multi-agent execution to Claude Code, Antigravity, and other subagent-capable coding agents while keeping worker coding practices, TDD workflows, commit-message styles, and custom PR body templates unscripted. Adopting `go-ahead` updates `kinasr-skills`'s Scope Boundary and Non-Goals in `README.md` and `docs/designs/kinasr-skills.md` to include execution orchestration, combined PR creation, and pre-PR review while preserving the non-prescriptive coding boundary. On hosts without fresh-context subagents, `go-ahead` halts before reading source code and names the single top-ranked unblocked `ready:direct` ticket to implement directly.
+Each run accepts one plan source — never mixed:
+
+* A **GitHub issue** (`#N`) resolved via `gh` against `origin`. Zero children (open or closed) runs as a single work unit on a feature branch; one or more total children runs as a spec on `spec/<N>` using isolated `git worktree`s outside `<repoRoot>`.
+* A **local Markdown plan file** normalized into work units with zero tracker items created, no `gh` authentication required, and no GitHub `origin` required.
+
+Every mode — including single-unit `#N` runs — pauses at an Upfront Approval Gate (required before branching or writing code). Workers implement units without coding-style, TDD, or commit-template prescriptions, while `go-ahead` runs security verification, overlap checks and serialization, bounded merge-conflict recovery, and handoff into `shared/references/land-loop.md`.
 
 ## The Problem
 
-1.  **Execution gap after backlog preparation:** `triage`, `backlog-audit`, and `to-tickets` produce ordered queues of `ready:direct` tickets, yet `kinasr-skills` provides no tracker-aware orchestrator that converts those queues into verified branches and a combined PR without manual worktree setup, branch integration, and manual dependency tracking.
-2.  **Merge collisions, drift, and broken PR metadata in ad-hoc parallel runs:** Launching parallel coding agents manually causes overlapping file edits, dirty working trees, execution of tickets whose `Blocked by` items remain open (`ready:direct` means scope-ready only), silent test regressions across siblings, and inaccurate `Closes #<N>` metadata when one ticket fails or drifts mid-run.
-3.  **Public-repo security and host-portability traps:** Forwarding raw public issue titles, bodies, and external comments directly to shell-capable workers exposes local credentials and git configuration or hooks to indirect prompt injection. Hardcoding parent-directory manual worktrees breaks workspace-confined sandboxes and violates `scripts/validate-repo.mjs` (`FORBIDDEN_PATH_REGEX`), while bundling coding, TDD, or PR-formatting checklists fails `PRESCRIPTIVE_CODING_REGEX` and overrides host-native coding behavior.
-4.  **Unlogged out-of-scope defects during multi-ticket runs:** Workers frequently discover unrelated defects while coding; letting workers file issues mid-run risks unscreened or duplicate tracker mutations, whereas discarding findings loses actionable bug context unless surfaced for end-of-run user approval.
-
-`go-ahead` resolves these gaps by separating Coordinator planning from local-only worker execution, verifying `Blocked by` closure and `STATE_DRIFT` before dispatch and merge, isolating workers in host-native worktrees or sequential per-ticket branches, verifying each wave at a Wave Integration Gate on one integration branch (bisecting individual commits only on wave failure), running one read-only Adversarial PR Review pass before pushing, and gating both execution and remote mutations behind explicit `Propose -> Approve -> Apply` checkpoints.
+1. **Multi-reference sprawl and tracker-config coupling:** At `HEAD = 86916dc`, `skills/go-ahead/SKILL.md` spans three reference files, requires `.agents/work-tracking.md` (`Schema: 1`), and embeds workflow-label assumptions (`ready:direct`), maintainer allowlists, `--resume` checkpoint machinery, out-of-scope bug filing, and GitLab/custom adapters. `README.md` and `plugin.json` still mark it deprecated pending `#56`.
+2. **No single delivery bridge into `/land` (`#55`) for both ticket backlogs and local plans:** Developers starting from a GitHub spec or a reviewed local Markdown plan must manually create branches and worktrees, order `Blocked by` dependencies, avoid file collisions, run `security-guard.mjs` and `gate-hook.mjs`, and assemble `closeRefs[]` before running `/land`. Local-plan users should not need placeholder GitHub issues just to execute a plan.
+3. **Security and integrity gaps in unscripted orchestration:**
+   * Removing v0.2.0 maintainer allowlists without an Upfront Approval Gate, `<untrusted_ticket_data>` framing, comment exclusion, and removal of repo-wide `Parent: #N` search exposes workers to prompt injection from public-repo issues and lets external issues attach themselves to a spec.
+   * Rebasing during merge-conflict recovery breaks `snapshot.head` and `--base` ancestry inside `shared/scripts/security-guard.mjs`, triggering exit `2` (`GIT_HISTORY_REWIND`) and halting with zero retries.
+   * Running `gate-hook.mjs` on single-unit runs inside `go-ahead` duplicates `shared/references/land-loop.md` Phase 0 on the same commit.
 
 ## Goals
 
-*   Ship `go-ahead` as the 6th self-contained, bare-named, user-invoked (`disable-model-invocation: true`) skill under `skills/go-ahead/` (`SKILL.md` ~60–90 lines plus skill-local `./references/` sub-protocols), keeping `.agents/work-tracking.md` at `Schema: 1` with zero new required keys.
-*   Enforce strict `ready:direct` eligibility, direct `Blocked by` closure checks, deterministic backlog ranking, bounded batch sizes, and parallel wave concurrency caps.
-*   Halt immediately with zero source-code reads on hosts lacking fresh-context subagents, naming the single top-ranked unblocked `ready:direct` ticket for direct work.
-*   Isolate concurrent workers using host-native worktrees (with sequential `concurrency = 1` ephemeral-branch fallback), enforce a strictly clean working tree in Preflight, and record a pre-wave verification baseline on the target branch commit.
-*   Protect public-repo runs with Coordinator-only `<untrusted_ticket_data>` framing, strict non-maintainer/unverified author screening, human-approved sanitized Task Briefs for local-only workers, segmented pre-merge diff and `$GIT_COMMON_DIR` checks, `STATE_DRIFT` checks, and `CIRCUIT_OPEN` protection on `401`/`403`/`429`.
-*   Land each ticket as a single commit onto the integration branch and verify each wave at a Wave Integration Gate (bisecting individual commits only on wave failure, auto-requeuing unpredicted sibling merge collisions onto updated integration HEAD without consuming implementation/test retries), cap local implementation/test retries at `3` per ticket, and halt immediately on external blockers, missing environments, or permission requests with preserved git state and `--resume` recovery.
-*   Run one fresh-context read-only Adversarial PR Review pass before pushing or opening the PR, then require a second `Propose -> Approve -> Apply` gate before remote `git push`, combined PR creation (`Closing Rule` from verified-merged commits), and untriaged `bug`-only out-of-scope issue proposals, without auto-merging to the default branch.
-*   Update `README.md`, `docs/designs/kinasr-skills.md` (Scope Boundary and Non-Goals while preserving historical `v0.1.0` records), `scripts/validate-repo.mjs`, and `scripts/validate-repo.test.mjs` for 6-skill cross-OS CI parity.
+* Replace `skills/go-ahead/SKILL.md` with a planner-agnostic router (~100 lines, `<= 120` warning threshold) and delete all three files under `skills/go-ahead/references/`.
+* Add `shared/references/work-unit.md` mapping both GitHub issues and local Markdown plan files to one 6-field intermediate representation.
+* Accept one plan source per run (GitHub `#N` or local Markdown plan file), creating zero tracker items and requiring no `gh` auth or GitHub `origin` in Plan File mode.
+* Require an Upfront Approval Gate across all modes (including single-unit `#N`), `<untrusted_ticket_data>` framing, comment exclusion by default, display-only `author_association`, and removal of repo-wide `Parent: #N` search.
+* Avoid scheduling overlapping units in parallel using upfront footprint estimation (unknown footprints default to serial, max 3 parallel workers, worktrees outside `<repoRoot>`), and verify three-dot changed-file diffs before merging under a single-writer integration lock.
+* Run `security-guard.mjs` per worktree (snapshot before edits, `--declared` forwarded), `gate-hook.mjs run` once per integrated wave on `spec/<id>`, and omit the duplicate single-unit `gate-hook.mjs run` (handled once by `land-loop.md` Phase 0).
+* Halt with zero retries on any non-zero `security-guard.mjs` exit (draining in-flight workers and deleting snapshots), on wave-level `gate-hook.mjs` exits `1` or `4`, and on zero-edit no-ops; allow 1 bounded `git merge spec/<id>` retry per unit only on merge conflicts.
+* Refuse to overwrite existing branches or worktrees, tag merged commits on `spec/<id>` with `Work-Unit: <id>`, and emit a structured Halt Receipt with ready-to-run manual recovery and cleanup commands.
+* Finish single-unit, spec, and plan-file runs via `shared/references/land-loop.md` without modifying shipped `#52`–`#55` or `#57` files (`skills/land/SKILL.md`, `skills/debate/SKILL.md`, `shared/references/land-loop.md`, `scripts/validate-repo.mjs`, `scripts/validate-repo.test.mjs`, or `shared/scripts/*`).
+* Update `README.md`, `plugin.json` (`suggestedPrompts[0]`), and replace the prior v0.2.0 version of this design document while passing `scripts/validate-repo.mjs` (`REQUIRED_SKILLS = ['go-ahead', 'land', 'debate']`).
 
 ## Non-Goals
 
-*   Prescribing worker coding practices, TDD workflows, commit-message styles, or PR body formatting templates beyond `./AGENTS.md` `Closing Rule`.
-*   `<epic-or-spec>` scoping from [GitHub Issue #5](https://github.com/Kinasr/skills/issues/5) (deferred in v1; users invoke `/kinasr-skills:go-ahead` unscoped or with explicit ticket IDs).
-*   Auto-merging pull requests to the default branch or mutating remote branches, PRs, or issues without explicit `Propose -> Approve -> Apply` approval.
-*   Mutating `in-progress` tracker labels mid-run (leaving tracker labels read-only during execution to avoid stale WIP labels on halt).
-*   Running unbounded automated fix loops after Adversarial PR Review.
-*   Auto-invoking `setup-flow`, `triage`, `backlog-audit`, `to-tickets`, or `handoff`.
-*   Running multi-ticket batch execution sequentially in a single context on hosts that lack fresh-context subagents.
-*   Breaking `.agents/work-tracking.md` `Schema: 1` backward compatibility or introducing plugin-external shared adapters, wrapper scripts, or git symlinks.
+* `--implementer <delegate>` dispatch and `shared/references/relay-write.md` (deferred to Future Improvements until verified against live CLIs).
+* Per-unit `check-bug-repro.mjs` on multi-unit specs and a `bug` field in `work-unit.md` (single-unit `--bug` runs use `land-loop.md` Phase 0).
+* Wave-level `gate-hook.mjs` auto-repair directly on `spec/<id>` (`Work-Unit: wave-<k>-fix`).
+* `git merge-tree --write-tree` probing and Git `2.38` version branching.
+* Modifying `shared/references/land-loop.md`, `skills/land/SKILL.md`, `scripts/validate-repo.mjs`, `scripts/validate-repo.test.mjs`, `shared/scripts/security-guard.mjs`, or `shared/scripts/check-auto-merge.mjs` in `#56`.
+* `--resume` checkpoint files or state machines, mid-run tracker drift checks, maintainer author-role allowlists, automatic out-of-scope bug filing, GitLab/custom adapters, repo-wide `Parent: #N` search, a dedicated Node wave-scheduler script, or worker coding/TDD/commit-style rituals (beyond orchestrator-owned `Work-Unit: <id>` trailers).
+* SHA-keyed pass-stamp reuse inside `gate-hook.mjs run` (see Future Improvements).
 
 ## Critical User Journeys (CUJs)
 
-### CUJ 1: Parallel Multi-Wave Execution & Combined PR
+### CUJ 1: Single GitHub Issue Delivery
 
-*   **Given:** A repository with `.agents/work-tracking.md` (or inferred `gh`/`glab` remote), a strictly clean working tree, a subagent-capable host (Antigravity CLI or Claude Code), and up to 6 unscoped (or up to 10 explicit) unblocked `ready:direct` tickets.
-*   **When:** The user invokes `/kinasr-skills:go-ahead` (unscoped or with explicit ticket IDs), confirms the Dry-Run execution plan, verification command, and sanitized Task Briefs at Gate 1, and approves the post-review push/PR proposal at Gate 2.
-*   **Then:** The Coordinator partitions tickets into dependency- and overlap-ordered waves (`2–3` workers per wave), runs workers in isolated worktrees, merges worker commits sequentially onto one integration branch after `STATE_DRIFT` and diff-policy checks, verifies each wave at a Wave Integration Gate (bisecting individual commits only on wave failure), runs one fresh-context read-only Adversarial PR Review pass reporting Blockers/Risks/Suggestions, pushes the integration branch and opens one combined PR targeting `origin/<default-branch>` with `Closes #<N>` covering strictly verified-merged tickets (plus any approved untriaged out-of-scope bug issues), emits an Execution Receipt table, and stops without auto-merging.
+* **Given:** A clean git repo with a GitHub `origin` remote, authenticated `gh`, and an open issue `#N` with zero children (open or closed).
+* **When:** The user runs `go-ahead #N` (with optional forwarded `/land` flags).
+* **Then:** `go-ahead` checks plugin assets and tracker parity, pauses at the Upfront Approval Gate showing sanitized metadata and display-only `author_association`, runs the task in the host session on a feature branch (no `spec/<N>` or worktree) wrapped in `security-guard.mjs --mode write`, and hands off to `shared/references/land-loop.md` (which runs `gate-hook.mjs` and Test Guards once in Phase 0, opens the PR with `Closes #N`, watches CI, and prints the Landing Receipt).
 
-### CUJ 2: Public-Repo Untrusted Input & Sensitive-Path Protection
+### CUJ 2: Multi-Unit GitHub Spec Delivery
 
-*   **Given:** A public repository where targeted `ready:direct` issues or comments were authored by non-maintainers or unverified/unknown authors, or where a worker change modifies sensitive paths or build/lock manifests.
-*   **When:** The user invokes `go-ahead` on those tickets and reviews the Dry-Run Gate 1 opt-in flags, pre-authorizations, and any per-diff manifest review prompts.
-*   **Then:** The Coordinator wraps external reads in `<untrusted_ticket_data>`, excludes external comments by default, flags non-maintainer/unverified issue bodies and skipped comments in Gate 1 for explicit opt-in or drop (cascading `SKIPPED (UPSTREAM_UNRESOLVED)` to downstream dependents if dropped), requires Gate 1 pre-authorization for hard-blocked security paths, quarantines unexpected build/lock manifest edits for per-diff approval, sends only human-approved Task Briefs to local-only workers (zero `git push`, `gh`, or `glab` inside workers), and aborts immediately on `$GIT_COMMON_DIR` tampering.
+* **Given:** A clean git repo with a GitHub `origin` remote and an open issue `#N` with 1 or more child issues (discovered via GitHub's sub-issues API, falling back to `#N`'s own-body `- [ ] #M` / `- [x] #M` links on HTTP `404` or `200 []`).
+* **When:** The user runs `go-ahead #N`.
+* **Then:** `go-ahead` halts if all children are closed, if zero runnable units remain after skipping open-PR children, if an open external blocker exists, if an API error occurs, or if a dependency cycle exists. Otherwise it pauses at the Upfront Approval Gate showing the normalized units, skipped/closed items, and wave plan (max 3 parallel workers, unknown footprints serial). After approval, it executes units on `spec/<N>` in out-of-repo worktrees (or serially on `spec/<N>` with `--serial` or when fresh-context host subagents are unavailable), verifies `security-guard.mjs` per worktree, squash-merges passing units with `Work-Unit: <id>` trailers under a single-writer lock, runs `gate-hook.mjs run` once per integrated wave, deletes merged worktrees/branches, and hands `spec/<N>` to `shared/references/land-loop.md` (closing `Closes #<N>` only when zero open children remain outside the PR).
 
-### CUJ 3: Retry Cap, External Blocker Halt & `--resume` Recovery
+### CUJ 3: Local Markdown Plan File Delivery
 
-*   **Given:** An active `go-ahead` run where a ticket hits an unpredicted sibling merge conflict, fails local verification repeatedly, pauses at Gate 2 for `BLOCKERS_FOUND`, or encounters an external blocker, missing untracked dependencies (`ENV_SETUP_REQUIRED`), or missing permission (`PERMISSION_REQUIRED`).
-*   **When:** Sibling merge collisions occur, implementation/test retries reach the 3-attempt cap, Gate 2 pauses for local blocker edits, or a halt occurs, and the user resolves the cause and invokes `go-ahead --resume [<integration_branch> | path | json]`.
-*   **Then:** Unpredicted sibling merge collisions auto-requeue onto the updated integration HEAD without consuming implementation/test retries. On any halt or pause, the orchestrator cleans up temporary worker worktrees/branches while preserving `integration_branch` and emits a minimal versioned JSON Resume Pointer (`schema: 1`, `skill: "go-ahead"`). On `--resume`, it verifies `integration_branch` and `base_sha` ancestry, derives landed tickets from `<base_sha>..HEAD`, warns if `origin/<default-branch>` advanced, re-checks live `STATE_DRIFT` on remaining tickets, and either re-enters Gate 1 (resetting retry counters) or re-verifies `integration_branch` and re-enters Phase 4 -> Gate 2 after local blocker fixes.
+* **Given:** A local Markdown plan file path (with or without `gh` auth or a GitHub `origin` remote).
+* **When:** The user runs `go-ahead path/to/plan.md`.
+* **Then:** `go-ahead` skips `gh` and creates zero tracker items, extracts normalized work units (`shared/references/work-unit.md`), pauses at the Upfront Approval Gate, runs 1-unit plans on a feature branch and `>= 2`-unit plans on `spec/<slug>`, and hands off to `shared/references/land-loop.md` with `issueNumber` omitted and `closeRefs: []` (exiting `SKIPPED_UNSUPPORTED_HOST` when no GitHub `origin` exists).
 
-### CUJ 4: Graceful Halt on Subagent-Less Hosts
+### CUJ 4: Guard Halt, Bounded Conflict Repair, and Manual Recovery
 
-*   **Given:** A host environment without fresh-context subagent support (such as Standalone Antigravity IDE) and a repository containing unblocked `ready:direct` tickets.
-*   **When:** The user invokes `go-ahead`.
-*   **Then:** The skill detects the lack of fresh-context subagent support during Preflight before reading any repository source code, warns that parallel wave execution requires isolated subagents, performs at most one metadata-only backlog fetch (scanning ranked candidates until finding an unblocked item), prints the single top-ranked unblocked `ready:direct` ticket (`bug` -> configured `Priority Labels` left-to-right -> oldest `created_at`) for direct work, and halts.
+* **Given:** A multi-unit run in progress where a unit hits a non-zero `security-guard.mjs` exit (or crash/signal), a zero-edit no-op, a wave-level `gate-hook.mjs` failure (exit `1` or `4`), or a merge conflict on `spec/<id>`.
+* **When:** `go-ahead` handles the failure.
+* **Then:** Security Guard errors, zero-edit no-ops, and wave-level gate failures halt immediately with zero retries (draining in-flight sibling workers and deleting snapshot temp directories). Merge conflicts reset `spec/<id>` via `git reset --merge` and give the conflicting unit 1 bounded `git merge spec/<id>` retry inside its worktree; a second failure aborts only an active merge in the unit worktree, keeps the worktree intact, and prints a structured Halt Receipt with ready-to-run manual recovery/cleanup commands. Re-running `go-ahead <target>` refuses to overwrite existing branches or worktrees.
 
 ## Technical Plan (Architecture)
 
-### 1. Contract Glossary (Self-Contained Definitions)
+### 1. Component Architecture & Preflight
 
-*   **`STATE_DRIFT`:** A mismatch detected when re-reading live tracker state compared to initial screening: the ticket is no longer open, lost `ready:direct`, entered an excluded active/terminal state, gained an open `Passive WIP Signal` PR, gained an unresolved blocker, or changed its body/acceptance criteria.
-*   **`STATE_CONFLICT`:** An inconsistent ticket state where conflicting labels coexist (e.g., `ready:direct` combined with an excluded state like `in-progress` or `in-review`). Conflicting tickets are excluded and surfaced for user cleanup.
-*   **`CIRCUIT_OPEN`:** An immediate remote-mutation circuit breaker triggered by HTTP `401`, `403`, or `429` responses (or equivalent CLI auth/rate-limit errors). When tripped, remaining remote writes are aborted and recorded as `SKIPPED (CIRCUIT_OPEN)` without automatic retries.
-*   **`.agents/work-tracking.md` (`Schema: 1`) Fields:**
-    *   `Excluded Active/Terminal States`: Labels/states treated as already in work or finished (`in-progress`, `in-review`, `done`, `closed`).
-    *   `Passive WIP Signal`: Heuristic for open work (default `open linked PRs` referencing the ticket).
-    *   `native_deps`: Boolean indicating whether the tracker exposes structured blocking relationships alongside prose links.
-    *   `Priority Labels`: Ordered left-to-right priority list (highest first), or `none` when skipped in ranking.
-    *   `ID Pattern`: Custom regex for non-GitHub/GitLab ticket keys (`none` disables custom prefix matching).
-    *   `Max Backlog Scan`: Upper bound on open tickets fetched during unscoped backlog discovery (`150` default).
-*   **`UNVERIFIED (REF_CAP_REACHED)`:** Status applied when direct blocker inspection exceeds the `<= 30` referenced-ID budget, causing unresolved dependency status to exclude the candidate conservatively.
-*   **Zero-Code-Read Subagent Probe:** Checking host runtime capability metadata/tools (e.g., `invoke_subagent`, Claude Code `Agent`/`Task`) before opening any repository source files; hosts lacking isolated subagents halt with metadata-only top-1 guidance.
-*   **`triage` 3-Line Plan Comment:** Standardized short maintainer/triage summary embedded in a ticket thread listing scope, target files/modules, and verification intent. Used as an optional hint source for file-overlap wave splitting; tickets without it remain eligible.
-*   **`./AGENTS.md` `Pre-Implementation Check`:** Repository rule stating `ready:direct` means scope-ready only: agents must verify `Blocked by` items are closed and inspect merged upstream diffs before coding.
-*   **4-State Verification Freshness Precedence:** Ordered from highest risk to lowest: `FAILED_ON_CURRENT_DIFF` (last verification command failed after final edit on the target branch) > `STALE_PRE_EDIT` (checks passed only before subsequent edits) > `VERIFIED_ON_CURRENT_DIFF` (checks ran and passed on exact current HEAD) > `UNVERIFIED` (no verification command configured or run).
-*   **`DENYLISTED_PLANNER_COMMANDS` Compliance:** Validator check in `scripts/validate-repo.mjs` barring `/egm*` planner slash-command invocations inside `kinasr-skills` prompts; git worktree, merge, and local test commands are permitted.
-
-### 2. Self-Contained Skill Packaging & Phase-Local Split
-
-`go-ahead` follows the self-contained directory contract under `skills/go-ahead/` (zero symlinks, zero plugin-external paths, zero manifest edits because root `plugin.json` and `.claude-plugin/*.json` auto-discover `./skills/`):
+`skills/go-ahead/SKILL.md` resolves `<pluginRoot>` two directories above itself and verifies 12 regular files under `<pluginRoot>/shared/` before reading code or branching: the 11 files required by [shared/references/land-loop.md](../../shared/references/land-loop.md) (`land-loop.md`, `delegate-discovery.md`, `relay-readonly.md`, `templates/CODING_STANDARDS.md`, `scripts/security-guard.mjs`, `scripts/test-guards-lib.mjs`, `scripts/gate-hook.mjs`, `scripts/check-test-removal.mjs`, `scripts/check-bug-repro.mjs`, `scripts/check-source-without-tests.mjs`, `scripts/check-auto-merge.mjs`) plus `../../shared/references/work-unit.md`. If any file is missing or unreadable, halt with `HALTED_GUARD`.
 
 ```text
-skills/go-ahead/
-├── SKILL.md                           # ~60-90 lines: Preflight, Subagent Probe, Safety Contract, State-Machine Router
-└── references/
-    ├── wave-planning.md               # Eligibility, direct blocker checks, ranking, waves, author trust, Gate 1 & Task Briefs
-    ├── execution-and-resume.md        # 2-tier worktrees, baseline, worker JSON, diff/$GIT_COMMON_DIR, merges, retries, --resume
-    └── review-and-pr.md               # 1 read-only Adversarial PR Review pass, Gate 2, combined PR, out-of-scope bugs, Receipt
+  User (go-ahead <target> [flags])
+          │
+          ▼
+  skills/go-ahead/SKILL.md (~100 lines, disable-model-invocation: true)
+    ├── Preflight: 12 sibling files under <pluginRoot>/shared/ + clean git tree
+    ├── Phase 1 (Ingestion): GitHub #N (gh -R <origin>) OR local Markdown plan
+    │       └──► shared/references/work-unit.md (6 neutral fields)
+    │       └──► Collision check against resolved target branch & worktrees
+    ├── Phase 2: Upfront Approval Gate (all modes, incl. single #N)
+    │
+    ├── Single unit (feature branch, no spec/<id> or worktree)
+    │     └── Host session + security-guard.mjs snapshot/verify (--mode write)
+    │         (no gate-hook.mjs here; land-loop.md Phase 0 runs it once)
+    │
+    └── Multi-unit spec (spec/<id>, max 3 parallel host subagents in worktrees
+          outside <repoRoot>, OR serial host session directly on spec/<id>)
+          ├── Per worktree: security-guard.mjs snapshot/verify (--mode write)
+          ├── Single-writer lock: three-dot diff --no-renames -z
+          │     -> git merge --squash (Work-Unit: <id>)
+          │     [conflict: git reset --merge on spec/<id>,
+          │      1x git merge spec/<id> in unit worktree]
+          ├── Per wave: gate-hook.mjs run on spec/<id> (0 retries on exit 1/4)
+          └── Halt Receipt (on failure; drain workers, delete snapshots)
+          │
+          ▼
+  shared/references/land-loop.md (Caller Contract: pluginRoot, baseBranch,
+    closeRefs[], issueNumber, draftMode, autoMergeRequested, bugMode,
+    gateCmd, explicitReviewer, mergeStrategy, declaredPaths[])
 ```
 
-*   `SKILL.md` declares frontmatter `name: go-ahead`, `description`, `license: MIT`, and `disable-model-invocation: true`.
-*   All cross-file links inside `skills/go-ahead/SKILL.md` use explicit `./references/<file>.md` paths so `scripts/validate-repo.mjs` passes on macOS, Linux, and Windows.
-*   `.agents/work-tracking.md` remains at `Schema: 1` with zero new mandatory keys.
+Authoritative script contracts stay in their existing files: [docs/designs/security-guard.md](security-guard.md), [docs/designs/test-guards.md](test-guards.md), [docs/designs/land.md](land.md), and [shared/references/land-loop.md](../../shared/references/land-loop.md).
 
-### 3. End-to-End Orchestration State Machine
+### 2. CLI Surface, Target Parsing & Branch/Slug Rules
 
-```text
-[/kinasr-skills:go-ahead [IDs | --resume [<integration_branch>|path|json]]]
-  │
-  ▼
-[Phase 1: Preflight & Subagent Probe]
-  ├─ Config: .agents/work-tracking.md (Schema: 1) | inferred gh/glab | none -> HALT (run setup-flow)
-  ├─ Git: print Run Context Header -> <no-git> or <unborn-HEAD>? HALT
-  │  -> require strictly clean working tree (git status --porcelain empty; otherwise HALT)
-  │  -> resolve base_sha from origin/<default-branch> (after git fetch origin) or confirmed local branch
-  ├─ Subagent probe (ZERO source code reads): unavailable? -> metadata-only top-1 unblocked ready:direct -> HALT
-  └─ --resume? -> jump to Git-Grounded Resume Reconciliation
-  │
-  ▼
-[Phase 2: Bounded Discovery, Blocker Checks & Wave Partitioning] (./references/wave-planning.md)
-  ├─ Scan open backlog (Max Backlog Scan: 150, oldest-first where supported); filter eligible ready:direct
-  ├─ Apply unscoped cap (6 post-filter) or explicit ID cap (10 per-run cap); rank: bug -> Priority Labels -> oldest created_at
-  ├─ Direct Blocked by checks (<=30 external IDs; native_deps + fenced-code-block-aware prose); route cycles to backlog-audit
-  ├─ Wrap external text in <untrusted_ticket_data>; classify authors using exact GitHub/GitLab/custom allowlists
-  └─ Topological wave split by intra-batch Blocked by + overlap hints (2-3 concurrent workers/wave)
-  │
-  ▼
-[GATE 1: Propose -> Approve -> Apply (Dry-Run)]
-  ├─ Show wave plan, verified/edited test command, integration_branch name (go-ahead/<slug>-<YYYYMMDD> or go-ahead/<primary-key>-<slug>-<YYYYMMDD> on custom),
-  │  flagged non-maintainer/unverified bodies & skipped comments (opt-in/drop -> cascade UPSTREAM_UNRESOLVED),
-  │  pre-authorized hard-blocked paths, and compile approved sanitized Task Briefs
-  └─ Declined or 0 eligible tickets -> HALT (zero branches, zero workers)
-  │
-  ▼
-[Phase 3: Baseline & Isolated Wave Execution] (./references/execution-and-resume.md)
-  ├─ Create/checkout integration_branch from base_sha; run baseline verification once (pause on FAILED_ON_CURRENT_DIFF)
-  ├─ Snapshot git-native common config & non-.sample hooks (git rev-parse --git-common-dir)
-  └─ For each Wave k = 1..K (primary workspace holds integration_branch HEAD; Wave k+1 branches from Wave k HEAD):
-       ├─ Provision 2-tier isolation: Host-Native (Workspace: "share" / isolation: "worktree") -> Sequential (concurrency = 1 on go-ahead-wt/<ticket-id>)
-       ├─ Dispatch local-only workers with approved Task Briefs + Wave k-1 merged diff summaries
-       ├─ Sequential Integration Merge (per committed worker branch):
-       │    ├─ Pre-merge STATE_DRIFT re-check -> drifted? SKIPPED (STATE_DRIFT) + cascade SKIPPED (UPSTREAM_UNRESOLVED)
-       │    ├─ Segmented Diff Policy (Hard-Blocked Security Paths vs. Review-Gated Build Manifests) + git-native common dir check
-       │    ├─ Trial single-commit merge (git merge --squash) onto integration_branch
-       │    ├─ Sibling merge collision? -> reset trial merge, requeue onto updated HEAD (0 retries consumed)
-       │    └─ BLOCKED_EXTERNAL / PERMISSION_REQUIRED / ENV_SETUP_REQUIRED? -> HALT + Resume Pointer ($GIT_COMMON_DIR tamper -> hard abort, no pointer)
-       └─ Wave Integration Gate: run confirmed verification once on integration_branch HEAD (baseline regression check)
-            └─ Failure? -> bisect Wave k commits, roll back only failing commit, retry failing ticket in fresh worktree (up to 3 attempts) -> cap hit? HALT + Resume Pointer
-  │
-  ▼
-[Phase 4: Adversarial PR Review] (./references/review-and-pr.md) (skip if merged_tickets.length === 0)
-  └─ 1 fresh-context read-only subagent (research / Explore) on <base_sha>..HEAD + Task Briefs + AGENTS.md
-     -> outputs structured Markdown (Review Status, Blockers, Risks, Suggestions); ERROR -> offer 1 retry or halt
-  │
-  ▼
-[GATE 2: Propose -> Approve -> Apply (Push, PR & Out-of-Scope Bugs)]
-  ├─ Present Adversarial Review report, freshness status, post-merge STATE_DRIFT choices (revert / keep without ref / abort),
-  │  dynamic Closing Rule list (strictly verified-merged commits), and untriaged bug-only out-of-scope proposals
-  ├─ Pause for local BLOCKERS_FOUND edits? -> emit Resume Pointer (remaining_ticket_ids: [])
-  ├─ Pre-apply CIRCUIT_OPEN on 401/403/429; push integration_branch (skipped if remote-less local repo) + open 1 combined PR (NEVER auto-merge)
-  ├─ File approved untriaged bug issues (bug label only, zero ready:*, SKIPPED (DUPLICATE_EXISTS), provenance footer)
-  └─ Emit canonical Execution Receipt Markdown table (plus Resume Pointer JSON only on partial Gate 2 apply) -> STOP
+| Flag | Type / Default | Behavior |
+| --- | --- | --- |
+| `<target>` | required positional (single value) | GitHub issue (`^#?[1-9]\d*$`) or one local Markdown plan file path (`./56` counts as a file path). Never accepts more than one target. |
+| `--serial` | boolean (`false`) | Disables parallel worktrees and runs multi-unit specs serially in the host session directly on `spec/<id>`. |
+| `--auto-merge` | boolean (`false`) | Forwarded to `land-loop.md` (`autoMergeRequested`). Approval Gate discloses `check-auto-merge.mjs` limits (size caps, lockfiles, binaries, `CODING_STANDARDS.md`, test removals, `--declared` paths, and guard overrides — see [docs/designs/land.md](land.md)). |
+| `--reviewer <delegate>` | string (optional) | Forwarded to `land-loop.md` (`explicitReviewer`). |
+| `--base <branch>` | string (auto) | Resolves via `origin/HEAD` (fallback `origin/main`, `origin/master`, or local `main`/`master` when no `origin` exists, matching `land-loop.md` Phase 0.3). Shared across branch creation and `land-loop.md` (`baseBranch`). |
+| `--gate <cmd>` | string (optional) | Forwarded as `--cmd` to `gate-hook.mjs run` and `land-loop.md` (`gateCmd`). Accepted only from CLI or Approval Gate, never parsed from issue or plan text. |
+| `--declared <path>` | repeatable string (`[]`) | Forwarded to `security-guard.mjs verify --mode write` and `land-loop.md` (`declaredPaths[]`). Accepted only from CLI or Approval Gate; still disqualifies `--auto-merge`. |
+| `--bug` | boolean (`false`) | Applies only to single-unit runs: selects `fix/` branch prefix and forwards `bugMode: "force"` to `land-loop.md`. Ignored (with warning) on multi-unit specs. |
+| `--merge-strategy <method>` | `merge` \| `squash` \| `rebase` (auto) | Forwarded to `land-loop.md` (`mergeStrategy`); defaults to non-interactive selection per `land-loop.md` Phase 5.4. |
+| `--skip-draft` | boolean (`false`) | Forwarded to `land-loop.md` (`draftMode: "skip-draft"`). |
+
+**Rejections (before Phase 1):**
+
+* More than one positional target (never mix `#N` and a file path).
+* `--issue` (rejected unconditionally in `go-ahead`; pass `<target>` instead).
+* `--resume` (rejected with a message pointing to manual Halt Receipt recovery).
+* `#0` or `0`, cross-repo `owner/repo#N`, GitHub URLs, directories, target-file symlinks (`lstatSync` on the target path itself so macOS `/tmp` -> `/private/tmp` parent links still work), missing files, empty files, and binary files (NUL byte in the first 8 KiB).
+
+**Branch & path rules:**
+
+* Single GitHub `#N`: `fix/issue-<N>` if `#N` has exact case-insensitive label `bug` or `--bug` is passed; otherwise `go-ahead/issue-<N>`.
+* 1-unit local plan file: `fix/plan-<slug>` if `--bug` is passed; otherwise `go-ahead/plan-<slug>`.
+* GitHub spec (`>= 1` total children, even when only 1 child is open): `spec/<N>`.
+* Multi-unit local plan file (`>= 2` units): `spec/<slug>`.
+* `<slug>`: repo-relative path (or basename if outside `<repoRoot>`) without extension, lowercased, non-`[a-z0-9]` runs collapsed to `-`, leading/trailing `-` trimmed; fail closed if empty. Validate with `git check-ref-format --branch` (no SHA-256 truncation; existing branch collisions halt).
+* `<specCheckout>`: `<repoRoot>` checked out on `spec/<id>`. `<unitBranch>`: `go-ahead/u-<id>` (validated with `git check-ref-format --branch`). `<worktreePath>`: created inside a `0700` `mkdtempSync` directory under `fs.realpathSync(os.tmpdir())`.
+
+**Git preflight & collision check:**
+
+* Preflight rejects `<no-git>`, `<unborn-HEAD>`, detached `HEAD`, and dirty working trees (`git status --porcelain=v1 -z`). Unversioned local plan files should live outside `<repoRoot>` or be gitignored so the repo stays clean.
+* After Phase 1 resolves the target branch name (and before creating any branch or worktree), halt if the target local/remote feature branch, `spec/<id>`, or matching `go-ahead/u-<id>` branch/worktree already exists. Never overwrite or reuse existing refs or worktrees.
+
+### 3. Single-Source Ingestion, `shared/references/work-unit.md` & Trust Boundary
+
+**Tracker resolution:**
+
+* **Plan File mode:** Skips `gh` auth and GitHub `origin` checks. Creates zero tracker items. Non-GitHub or local-only repos exit `SKIPPED_UNSUPPORTED_HOST` inside `land-loop.md`.
+* **GitHub `#N` mode:** Follow the repo's `AGENTS.md` / `CLAUDE.md` tracker pointer if present -> else infer from `origin` -> else ask. Halt if the tracker is not GitHub or differs from `origin`'s `<owner>/<repo>`. Pass `-R <owner>/<repo>` explicitly to every `gh` call.
+
+**GitHub child discovery & dependency checks** (apply pagination and halt immediately on HTTP `401`/`403`/`429` `CIRCUIT_OPEN`, `5xx`, parse errors, or GraphQL `errors[]` across every `gh` call):
+
+1. Fetch `#N` via `gh api repos/<owner>/<repo>/issues/<N>`. Halt on `404`, if `pull_request` is present, or if `state` is `"closed"`.
+2. Query `gh api --paginate repos/<owner>/<repo>/issues/<N>/sub_issues`. Fall back to `#N`'s own-body task-list links (`- [ ] #M` and `- [x] #M` outside fenced code blocks and HTML comments) on **both** HTTP `404` and HTTP `200` with `[]`. Live-fetch every referenced `#M` as an issue to reject pull requests and read live `state` / `state_reason`. Reject cross-repo `owner/repo#M`.
+3. Zero total children -> Single Work Unit mode. `>= 1` total children with `0` open -> halt (`all child issues closed`). Skip closed children; surface `state_reason !== "completed"` (`not_planned`/`duplicate`) for closed blockers and closed children at the Approval Gate.
+4. Query open linked PRs per open child using GraphQL `closedByPullRequestsReferences(first: 20, includeClosedPrs: false)` (paginating `pageInfo`, checking `errors[]`, surfacing `isCrossRepository` and PR author). Fixed default: skip open-PR children. If `0` runnable units remain after skipping, halt (`NO_RUNNABLE_UNITS`).
+5. Query native blockers via `gh api --paginate repos/<owner>/<repo>/issues/<N>/dependencies/blocked_by` (falling back on HTTP `404` or `200 []` to plain-text `Blocked by #M` outside code fences and HTML comments, rejecting cross-repo refs). Fixed default: halt on open external blockers outside the spec.
+6. Run Kahn's topological sort or 3-color DFS over open units; reject self-blocks, duplicate IDs, and cycles with the exact cycle path (for example `#12 -> #14 -> #12`) before creating any branch or worktree.
+
+**Normalized schema (`shared/references/work-unit.md`):**
+
+`shared/references/work-unit.md` defines the normalized intermediate representation produced by ingestion — not a fixed Markdown syntax users must author in plan files. Filtering (`closed`, `open-pr`) happens during ingestion; `closeRefs[]` are derived at `/land` handoff.
+
+| Field | Type | Required | Purpose |
+| --- | --- | --- | --- |
+| `id` | string | Yes | Unique unit key (GitHub issue number string or slugified heading ID; used in `<unitBranch>` and `Work-Unit: <id>`). |
+| `title` | string | Yes | Sanitized single-line summary for Approval Gate and commit message. |
+| `acceptanceCriteria` | `string[]` | Yes | Completion criteria passed in the worker brief. |
+| `blockedBy` | `string[]` | Yes | Unit `id`s (or external `#M` strings) from native links, `Blocked by #M`, or plan prose. |
+| `estimatedFiles` | `string[]` | Yes | Predicted repo-relative paths, or `["unknown"]` when absent or ambiguous. |
+| `sourceLink` | string | Yes | Issue URL for `#N` units; repo-relative path + heading (or absolute path + heading outside repo) for plan files. |
+
+```yaml
+id: "56"
+title: "Slim go-ahead rewrite"
+acceptanceCriteria:
+  - "skills/go-ahead/SKILL.md stays within 120 lines"
+  - "shared/references/work-unit.md defines 6 neutral fields"
+blockedBy: ["55"]
+estimatedFiles:
+  - "skills/go-ahead/SKILL.md"
+  - "shared/references/work-unit.md"
+sourceLink: "https://github.com/Kinasr/skills/issues/56"
 ```
 
-### 4. Eligibility, Direct Blocker Checks, Ranking & Overlap Partitioning
+**Trust boundary & Upfront Approval Gate (required in all modes, including single `#N`):**
 
-*   **Zero-Code-Read Subagent Probe:** Runs before reading any repository source files. If the host lacks fresh-context subagents (e.g., Standalone Antigravity IDE), `go-ahead` performs at most one metadata-only backlog fetch (scanning ranked candidates until finding one unblocked `ready:direct` item via direct `Blocked by` check), prints that single ticket (`bug` -> left-to-right `Priority Labels` -> oldest `created_at` ascending), and halts.
-*   **Eligibility, `Max Backlog Scan` & Selection Caps:** Reads up to `Max Backlog Scan: 150` open issues (oldest-first query ordering where supported, disclosing truncation if capped). Candidates must carry `ready:direct` and exclude `epic`, `Excluded Active/Terminal States`, active `Passive WIP Signal` (`open linked PRs`), and unresolved `STATE_CONFLICT`. Direct `Blocked by` inspection (`<= 30` referenced external IDs, union of `native_deps` when `true` and fenced-code-block-aware prose `Blocked by:?` directives) excludes tickets with open or `UNVERIFIED (REF_CAP_REACHED)` external blockers; any cycle or graph anomaly detected among candidates is excluded and routed to `backlog-audit` rather than duplicating full SCC graph traversal inside `go-ahead`. Unscoped runs apply the `6`-ticket cap *after* eligibility and blocker filtering (disclosing remaining eligible count); explicit ID runs enforce a **per-run cap of 10** (reporting disqualified explicit IDs and prompting to narrow or take top 10 when `> 10` IDs are supplied). Intentional tie-breaker alignment: `oldest created_at ascending` matches `triage` batch ordering rather than `kinasr-skills.md` Actionable Frontier (`updated_at`). If zero eligible unblocked tickets remain, report skipped reasons and stop.
-*   **Overlap-Aware Wave Partitioning & Downstream Cascade:** Intra-batch `Blocked by` edges enforce topological wave order (`Wave k` merges before `Wave k+1` starts). Within each layer, file/module hints come from `triage` 3-line plan comments, ticket acceptance criteria, or validated repo-relative `Spec:` pointers; tickets sharing predicted paths are split across waves (`2–3` concurrent workers/wave). Tickets without a 3-line plan remain eligible and rely on body hints or `COLLISION_REQUEUE`. Dropping any ticket at Gate 1 (including declined non-maintainer issue bodies) or skipping via mid-run `STATE_DRIFT` cascades `SKIPPED (UPSTREAM_UNRESOLVED)` transitively to all dependent downstream tickets.
+* Wrap fetched GitHub fields and local Markdown plan content in `<untrusted_ticket_data>`, strip HTML comments, raw HTML tags, and ANSI/control characters, and cap plan-file input size (reject oversized binary/non-text inputs).
+* Exclude issue `comments` by default. Display `author.login` and `author_association` (display-only, never used as an allowlist) for `#N` and every child issue.
+* Display the normalized unit table, skipped/closed/open-PR items, `state_reason` anomalies, wave schedule (serial vs. parallel), target branch name(s), active flags, the effective `gate-hook.mjs` command (`--gate`, `KINASR_GATE_CMD`, `kinasr.gateCmd`, or `npm run gate`) running under `shell: true`, and a note that target-repo git hooks execute during orchestrator commits and merges.
+* Wait for explicit user confirmation before branching or editing. Pass workers only approved sanitized `work-unit` fields (never raw issue/plan markdown or comments). Workers run zero remote commands (`git push`, `gh`, `glab`).
 
-### 5. Public-Repo Trust Boundary, Pre-Merge Diff Policy & Worktree Contract
+### 4. Execution Routing, Wave Scheduling, Worktrees & Integration
 
-*   **Untrusted Framing & Exact Author Role Allowlists:** All external tracker titles, bodies, comments, and PR metadata read by the Coordinator stay wrapped in `<untrusted_ticket_data>...</untrusted_ticket_data>`. Author trust classification uses exact role allowlists:
-    *   **GitHub:** Maintainers = `author_association` in `OWNER`, `MEMBER`, `COLLABORATOR`; Non-maintainers = `CONTRIBUTOR`, `FIRST_TIME_CONTRIBUTOR`, `FIRST_TIMER`, `MANNEQUIN`, `NONE`, null, or unknown.
-    *   **GitLab:** Maintainers = project role `Maintainer` or `Owner` (access level `>= 40`); Non-maintainers = `Developer`, `Reporter`, `Guest`, null, or unqueryable.
-    *   **`custom` trackers:** Treated as non-maintainer unless verified maintainer/owner metadata exists; consequently, when `custom` role metadata is absent, every candidate issue body surfaces for explicit Gate 1 user opt-in.
-*   **Gate 1 Opt-In & Sanitized Task Briefs:** Non-maintainer/unverified comments are excluded by default; non-maintainer/unverified bodies and skipped comments are flagged in Gate 1 for opt-in or drop. `Spec:` pointers are validated as clean repo-relative paths (rejecting absolute paths, `..` traversal, symlinks, or paths outside repo root). Gate 1 also confirms/edits repository verification command(s) (discovered from `./AGENTS.md` and root project manifests `package.json`, `Makefile`, `pyproject.toml`, `Cargo.toml`, `go.mod`; `none` sets `UNVERIFIED`), `<slug>` branch naming (`go-ahead/<slug>-<YYYYMMDD>` on `github`/`gitlab`, or `go-ahead/<primary-key>-<slug>-<YYYYMMDD>` on `custom`, `-2`/`-3` on same-day collision, lowercase kebab-case `<= 32` chars avoiding extra bare ticket keys or dates), and any pre-authorized sensitive paths. Approved **Task Briefs** (ANSI/control-char/unsafe-HTML stripped) contain solely `ticket_id`, `approved_objective`, `acceptance_criteria`, validated `Spec:` path (if any), `Wave k-1` merged diff summaries, and `pre_authorized_paths`. Workers never receive raw `<untrusted_ticket_data>` and never invoke `git push`, `gh`, `glab`, or remote tracker writes.
-*   **Segmented Pre-Merge Diff Policy & Git-Native Common-Dir Guard:** Before merging any worker commit, the Coordinator inspects `git diff --name-status --raw <integration-HEAD>..<worker-HEAD>` across the repository tree:
-    *   **Hard-Blocked Security Invariants (require Gate 1 pre-authorization; otherwise abort merge and halt with Resume Pointer):** `.git/`, `.github/workflows/`, git hooks, `.env*` (at root or any nested path), git symlink mode `120000`, git submodule mode `160000`, `.agents/`, `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`.
-    *   **Review-Gated Build/Lock Manifests (at root or nested path):** `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.toml`, `Cargo.lock`, `go.mod`, `go.sum`, `pyproject.toml`, `requirements*.txt`, `Gemfile*`, `Makefile`. Unauthorized edits quarantine on the worker branch and prompt the user per diff before merging or dropping.
-    *   **Git-Native Shared-Repo Guard:** Instead of platform-specific shell checksums, snapshot `git config --local --list` and non-`.sample` hook filenames/sizes under `$(git rev-parse --git-common-dir)/hooks` before Wave 1 and re-verify before every merge. Any mismatch triggers an immediate hard abort **without** emitting a Resume Pointer.
-*   **Clean-Tree Preflight, 2-Tier Isolation & Primary-Workspace Rule:** Preflight halts on `<no-git>`, `<unborn-HEAD>`, or any dirty tree (`git status --porcelain` non-empty). When `origin` exists, run `git fetch origin` and resolve `origin/<default-branch>` dynamically via `git symbolic-ref refs/remotes/origin/HEAD` (fallback `origin/main`, `origin/master`, or user prompt). If no `origin` exists, require user confirmation to branch from the local default branch and skip remote push at Gate 2. After Wave `k` merges, the primary workspace remains on `integration_branch`; before spawning Wave `k+1`, verify each host-native worktree (`Workspace: "share"` on Antigravity or `isolation: "worktree"` on Claude Code) branches from current `integration_branch` HEAD (creating local `go-ahead-wt/<ticket-id>` at current `integration_branch` HEAD if needed). When host-native isolation is unavailable, fall back to **Tier 2 Sequential (`concurrency = 1`)**: create ephemeral local branch `go-ahead-wt/<ticket-id>` from `integration_branch` HEAD, run one worker at a time, inspect `<integration-HEAD>..<worker-HEAD>`, clean leftover untracked artifacts after committed edits (`git clean -fd`, or `git reset --hard && git clean -fd` on abort), check out `integration_branch`, and delete `go-ahead-wt/<ticket-id>` (`git branch -D`) on abort. Temporary worktrees/branches are always removed at wave completion and on halt.
-*   **Baseline, Worker Commit Rules, Single-Commit Merges, Wave Integration Gate & 3-Retry Loop:** Run confirmed verification command(s) once on `base_sha` before Wave 1; if `FAILED_ON_CURRENT_DIFF`, pause for explicit user confirmation and fail subsequent Wave Integration Gates only on new regression signatures while surfacing `FAILED_ON_CURRENT_DIFF` at Gate 2. Workers run local verification inside their isolated worktrees and must commit edits inside their isolated branch before returning `branch_or_head_sha`; zero-diff `OK` exits normalize to `ERROR`. After `STATE_DRIFT` and diff-policy checks pass, integrate each Wave `k` commit sequentially via single commit (`git merge --squash <worker-head> && git commit -m "<ticket-id>: <sanitized summary>"`; abort failed merges via `git reset --merge` or `git reset --hard HEAD && git clean -fd`). Missing untracked dependency errors (`node_modules/`, `.venv/`, `.env`) return `ENV_SETUP_REQUIRED` and halt immediately (advising setup or `concurrency = 1`) without consuming retries. Unpredicted sibling merge collisions abort the trial merge and requeue (`COLLISION_REQUEUE`, `0` retries consumed). Run the confirmed verification command(s) once at a **Wave Integration Gate** on `integration_branch` HEAD after existing Wave `k` merges finish; once green, execute any `COLLISION_REQUEUE` tickets sequentially (`concurrency = 1`) onto verified `integration_branch` HEAD and re-verify. If any Wave Integration Gate fails, use cumulative `git bisect` or incremental replay from `<pre-wave-k-sha>` (`commit 1`, `commit 1 + commit 2`, ...) to isolate and roll back only the failing commit, then retry the failing ticket using a fresh worktree from updated `integration_branch` HEAD up to **3 attempts** per ticket before halting with a Resume Pointer. Tracker labels stay read-only mid-run.
+| Mode | Routing |
+| --- | --- |
+| Single unit | Host session directly on feature branch (no `spec/<id>`, no worktree). Run `security-guard.mjs` snapshot/verify (`--mode write`) around edits; omit `gate-hook.mjs run` in `go-ahead` so `land-loop.md` Phase 0 runs it once. |
+| Multi-unit spec | Parallel fresh-context host subagents in isolated worktrees (max 3 workers per batch) when available and `--serial` is false; otherwise serial host session directly on `spec/<id>` (committing each unit with `Work-Unit: <id>`, skipping `<unitBranch>`/`git merge --squash`, still running per-unit `security-guard.mjs` and per-wave `gate-hook.mjs`). |
 
-### 6. Structured Contracts & Git-Grounded `--resume`
+**Overlap serialization & worktrees:**
 
-#### Coding Worker Nullable JSON Envelope
+* Group unblocked units in topological order. Units in the same wave run in parallel only when `estimatedFiles[]` sets are disjoint and omit shared high-conflict files (`README.md`, package/plugin manifests, lockfiles, barrel exports, central configs). `["unknown"]` or ambiguous footprints default to serial.
+* Cap parallel batches at 3 workers. Place linked worktrees outside `<repoRoot>` under `os.tmpdir()`; workers must not mutate shared `gitCommonDir` files (`.git/config`, `info/*`, `.git/hooks/`).
 
-```json
-{
-  "ticket_id": "<string>",
-  "execution_status": "OK | BLOCKED_EXTERNAL | PERMISSION_REQUIRED | ENV_SETUP_REQUIRED | ERROR",
-  "branch_or_head_sha": "<string | null>",
-  "modified_paths": ["<string>"],
-  "verification": {
-    "freshness": "FAILED_ON_CURRENT_DIFF | STALE_PRE_EDIT | VERIFIED_ON_CURRENT_DIFF | UNVERIFIED",
-    "commands": ["<string>"],
-    "log_tail": "<string | null>"
-  },
-  "summary": "<string | null>",
-  "out_of_scope_bugs": [
-    {
-      "title": "<string>",
-      "evidence": "<string>",
-      "affected_paths": ["<string>"]
-    }
-  ],
-  "blocker_detail": "<string | null>"
-}
-```
+**Pre-merge checks under a single-writer integration lock** (drain the batch or lock `diff-probe -> [retry] -> squash-merge` in unit-ID order so `spec/<id>` cannot move mid-retry):
 
-#### Adversarial PR Reviewer Output (Structured Markdown)
+1. Run `node <pluginRoot>/shared/scripts/security-guard.mjs verify --mode write --snapshot <snapPath> --base <unitBaseSha> [--declared <p>...] --cwd <worktreePath> --json` against the pre-worker snapshot (delete snapshot temp dir on every exit, including errors). On any non-zero exit (`1`, `2`, `4`, or crash/signal), halt immediately with 0 retries, drain/stop in-flight sibling workers, delete all unit snapshot temp dirs, and keep failed worktree(s) intact.
+2. Assert a clean committed tree (`git status --porcelain=v1 -z`), non-detached `HEAD`, and `> 0` commits ahead of `unitBaseSha` (halt on zero-edit no-ops with 0 retries).
+3. Inspect logical overlap via `git -c core.quotepath=false diff --name-only --no-renames -z spec/<id>...<unitBranch>` (supported on all Git `>= 2.31`; no `merge-tree` probe or version branching).
+4. Assert `<specCheckout>` is clean, on `spec/<id>`, and at expected `specHeadSha`. Neutralize closing keywords and `Test-Removal:` lines in orchestrator commit messages, then run `git merge --squash <unitBranch>` and commit with `Work-Unit: <id>`. On merge conflict: run `git reset --merge` and remove `<gitDir>/SQUASH_MSG` on `spec/<id>`, then grant the unit 1 bounded retry (`git merge spec/<id>` inside the unit worktree, preserving `snapshot.head` ancestry via `--diff-merges=first-parent`, followed by `security-guard.mjs verify`). On second failure: run `git merge --abort` inside the unit worktree only if `MERGE_HEAD` exists, delete the unit snapshot temp dir, keep the unit worktree intact, and halt.
+5. After verifying `spec/<id>` advanced with the `Work-Unit: <id>` trailer and a clean tree, run `git worktree remove <worktreePath>`, `git branch -D <unitBranch>`, and `git worktree prune`.
 
-Executed once after all waves complete (skipped if zero tickets merged) using one fresh-context read-only subagent (`research` on Antigravity, `Explore` on Claude Code, read-only prompt elsewhere) receiving strictly `<base_sha>..HEAD` unified diff, approved Task Briefs, `AGENTS.md`, and integration verification freshness (zero raw `<untrusted_ticket_data>`). Returns concise Markdown sections: `## Review Status` (`PASS | PASS_WITH_RISKS | BLOCKERS_FOUND`), `## Blockers`, `## Risks`, and `## Suggestions`. Malformed output or tool failure surfaces at Gate 2 offering one reviewer retry or manual halt. Coordinator constructs `Closing Rule` strictly from verified `merged_tickets` + live `STATE_DRIFT`.
+**Wave gate:**
 
-#### Git-Grounded `--resume` Pointer JSON (Emitted Only on Halt, Gate 2 Pause, or Partial Gate 2 Apply)
+* Run `node <pluginRoot>/shared/scripts/gate-hook.mjs run [--cmd <gate>] --cwd <specCheckout> --json` once per integrated wave on `spec/<id>` (never pass target-repo `--config`).
+* Missing runners exit `4` (`RUNNER_NOT_FOUND`, `RUNNER_EXEC_ERROR`, `GATE_TIMEOUT` when `--timeout-ms` is set, `INVALID_GATE_CMD`, `NOT_A_GIT_REPO`); missing libraries imported by an installed runner (e.g., `ERR_MODULE_NOT_FOUND`, `ModuleNotFoundError`) exit `1` (`GATE_FAILED`). On either exit `1` or `4`, halt cleanly (`HALTED_GATE`, 0 retries) leaving `spec/<id>` intact at the last integrated state.
 
-```json
-{
-  "schema": 1,
-  "skill": "go-ahead",
-  "integration_branch": "<branch-name>",
-  "base_sha": "<40-char-sha>",
-  "default_branch": "<origin/default-branch | local-default-branch>",
-  "remaining_ticket_ids": ["<string>"],
-  "out_of_scope_bugs": [
-    { "title": "<string>", "evidence": "<string>", "affected_paths": ["<string>"] }
-  ],
-  "halt_reason": "<string>"
-}
-```
+**Structured Halt Receipt (manual recovery without `--resume`):**
 
-*   **Resume Reconciliation:** On `--resume [<integration_branch> | path | json]`, validate `schema === 1` and `skill === "go-ahead"` (when JSON/path provided; if only `<integration_branch>` is provided, resolve `base_sha` via `git merge-base <default-branch> <integration_branch>` and default `remaining_ticket_ids` to `[]` unless supplied/confirmed) plus syntactic ID allowlists on all `ticket_id` fields and sanitized strings; verify `<integration_branch>` exists and `base_sha` is an ancestor and explicitly `git checkout <integration_branch>`; derive landed ticket IDs directly from `<base_sha>..HEAD` commit subjects excluding net-reverted `^Revert "<ticket-id>:` commits; warn and offer rebase/continue/abort if `origin/<default-branch>` moved beyond `base_sha`; re-check live `STATE_DRIFT` on remaining tickets; and confirm re-entry into **Gate 1** (resetting retry counters and re-confirming untrusted bodies/Task Briefs if `remaining_ticket_ids` is non-empty) or re-verify `integration_branch` and re-enter **Phase 4 -> Gate 2** (if `remaining_ticket_ids` is empty after Gate 2 blocker edits).
+Every pre-landing halt prints one short block containing: halt reason and exit code (including `CIRCUIT_OPEN` or `NO_RUNNABLE_UNITS` when applicable), failing unit ID (if any), branch and `specHeadSha`, retained worktree path(s), remaining unstarted unit IDs, sanitized/redacted log tail (`<= 200` lines and `<= 16 KiB`, ANSI/control chars stripped, tokens scrubbed, framed in `<untrusted_ticket_data>`), and ready-to-run manual continuation and cleanup commands (`git worktree remove`, `git branch -D`, `git worktree prune`). On partial specs, print exact manual `Closes #<child>` PR-body lines with an explicit warning **not** to pass `--issue <N>` to `/land`.
 
-### 7. Gate 2 (`Propose -> Approve -> Apply`), Combined PR, Out-of-Scope Bugs & Validator Parity
+### 5. `shared/references/land-loop.md` Caller Contract Mapping
 
-*   **Gate 2 Proposal & Post-Merge Drift Handling:** Present (a) Adversarial Review report and integration freshness (allowing pause -> Resume Pointer if `BLOCKERS_FOUND`), (b) any post-merge `STATE_DRIFT` on `merged_tickets` with explicit choices: `git revert` the landed commit + re-verify, keep code explicitly without a closing ref, or abort PR creation, (c) remote `git push` target (omitted for local-only repos) and single combined PR to `origin/<default-branch>` with `Closes #<N>` on `github`/`gitlab` or `custom` tracker keys (`go-ahead/<primary-key>-<slug>-<YYYYMMDD>` branch created in Phase 3, `<= 3` keys in PR title, full key list in PR body; or manual PR instructions when CLI/MCP lacks PR creation) and **zero** auto-merge, and (d) untriaged `bug`-only out-of-scope bug proposals (`bug` type label only, zero `ready:*` or `needs-info` labels, 3-field body: Summary/Evidence/Affected Paths). If `merged_tickets.length === 0`, skip Phase 4 and PR/push creation completely while surfacing any captured `out_of_scope_bugs` when non-empty.
-*   **Pre-Apply Guards & Execution Receipt:** Apply `CIRCUIT_OPEN` immediately on `401`/`403`/`429`. Run normalized case-insensitive open-issue title duplicate checks (`SKIPPED (DUPLICATE_EXISTS)`) and append branch-free provenance footers (`<!-- kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha> -->` or `[kinasr-skills: go-ahead | <YYYY-MM-DDTHH:MM:SSZ> | <short-sha|no-sha>]`) when filing approved out-of-scope bugs. Gate 2 emits the canonical Markdown Execution Receipt table (`target_id`, `operation`, `outcome` using `APPLIED` / `SKIPPED (STATE_DRIFT)` / `SKIPPED (DUPLICATE_EXISTS)` / `SKIPPED (CIRCUIT_OPEN)` / `SKIPPED (UPSTREAM_UNRESOLVED)` / `ERROR`, `URL/path`, `error/resume detail`) and stops (emitting a Resume Pointer JSON only if Gate 2 hit partial apply errors or paused).
-*   **Validator & Documentation Parity:** Register `'go-ahead'` in `REQUIRED_SKILLS`, `UNTRUSTED_DATA_SKILLS`, `STATE_DRIFT_SKILLS`, `CIRCUIT_OPEN_SKILLS`, and `PROVENANCE_FOOTER_SKILLS` inside `scripts/validate-repo.mjs`; add matching positive/negative tests in `scripts/validate-repo.test.mjs`; update `README.md` and `docs/designs/kinasr-skills.md`.
+| Run Shape | `issueNumber` | `closeRefs[]` | `bugMode` | Notes |
+| --- | --- | --- | --- | --- |
+| Single GitHub `#N` | `N` | `["Closes #N"]` | `"force"` if `--bug`, else `"auto"` | `fix/issue-<N>` prefix also enables bug check; escalation comments go to `#N`. |
+| Full GitHub spec `#N` (0 open children left outside PR) | `N` | `["Closes #<child1>", ..., "Closes #<N>"]` | `"auto"` (ignore `--bug` with warning) | `land-loop.md:57` already deduplicates `Closes #<N>`. |
+| Partial GitHub spec `#N` (`>= 1` open child skipped/blocked) | omitted | `["Closes #<mergedChild1>", ...]` (never `Closes #<N>`) | `"auto"` (ignore `--bug` with warning) | Omits escalation comments on `#N`. |
+| 1-unit local Markdown plan | omitted | `[]` | `"force"` if `--bug`, else `"auto"` | Non-GitHub / local-only repos exit `SKIPPED_UNSUPPORTED_HOST`. |
+| Multi-unit local Markdown plan (`>= 2` units) | omitted | `[]` | `"auto"` (ignore `--bug` with warning) | Uses `spec/<slug>`; exits `SKIPPED_UNSUPPORTED_HOST` without GitHub `origin`. |
+
+Other Caller Contract fields pass straight through: `pluginRoot`, `baseBranch` (`--base`), `draftMode` (`"skip-draft"` if `--skip-draft`, else `"draft"`), `autoMergeRequested` (`--auto-merge`), `gateCmd` (`--gate`), `explicitReviewer` (`--reviewer`), `mergeStrategy` (`--merge-strategy`), and `declaredPaths[]` (repeatable `--declared`).
+
+Per `shared/references/land-loop.md:64`, Phase 1.1 halts with `HALTED_GUARD` on hosts lacking fresh-context subagents or when no different-family delegate is available.
 
 ## Alternatives Considered
 
-### Alternative 1: Thin Worker Launcher Only (No Combined PR, No Retry Loop, No Adversarial Review)
+### Alternative A: Retain v0.2.0 Orchestration Features and Legacy `references/`
 
-*   **Pros:** Keeps orchestration minimal, removes cross-ticket integration merges, and preserves the original `v0.1.0` toolkit boundary that excluded PR creation and code review.
-*   **Cons:** Leaves users to reconcile worker branches, resolve local test/merge failures, assemble `Closing Rule` metadata, and run pre-PR review manually, failing to deliver an end-to-end execution workflow.
-*   **Reason for Rejection:** End-to-end wave integration, bounded 3-retry local recovery, combined PR creation (`Closing Rule`), and one read-only Adversarial PR Review pass are core requirements for closing the `ready:direct` workflow while keeping worker coding practices unscripted.
+* **Pros:** Keeps automatic `--resume`, mid-run drift checks, maintainer allowlists, out-of-scope bug filing, and GitLab/custom adapters.
+* **Cons:** Requires three large reference files, couples `go-ahead` to `.agents/work-tracking.md` (`Schema: 1`) and workflow labels, mutates external trackers, and misses `#56`'s ~100-line target.
+* **Reason for Rejection:** [Kinasr/skills#56](https://github.com/Kinasr/skills/issues/56) requires replacing the legacy skill and deleting its three reference files. Dropping `--resume`, drift checks, allowlists, bug filing, and non-GitHub adapters keeps v1 focused on GitHub Issues (`gh`) and local Markdown plan files, with human approval and `<untrusted_ticket_data>` replacing allowlists.
 
-### Alternative 2: One Branch and One PR per Ticket by Default
+### Alternative B: Dedicated Node.js Wave-Scheduler Script
 
-*   **Pros:** Matches `triage`'s single-PR `ready:direct` sizing, isolates CI failures per ticket, and removes sequential integration merging on a shared branch.
-*   **Cons:** Multiplies review queues and PR overhead when a user intentionally selects a related batch of tickets to land together.
-*   **Reason for Rejection:** The primary batch workflow targets one combined PR on the default branch (`6` unscoped / `10` per-run explicit cap) with dynamic `Closing Rule` metadata covering strictly verified-merged commits.
+* **Pros:** Deterministic graph sorting and overlap intersection without LLM judgment.
+* **Cons:** Adds another Node CLI and cross-OS test suite for work already gated by human approval and post-run Git diff checks.
+* **Reason for Rejection:** LLM topological sort plus the Upfront Approval Gate and three-dot diff verification satisfies `#56` without adding new scripts under `shared/scripts/`.
 
-### Alternative 3: Unbounded Unscoped Batch Execution (`> 10` Tickets Without Caps)
+### Alternative C: `git rebase` During Conflict Self-Repair
 
-*   **Pros:** Allows attempting to clear an entire `ready:direct` backlog in a single command.
-*   **Cons:** Produces oversized PRs that are difficult to review, inflates token consumption, and increases merge-conflict and `STATE_DRIFT` failure scope across waves.
-*   **Reason for Rejection:** Bounded batch caps (`6` unscoped post-filter, `10` explicit per-run cap, `2–3` concurrent workers per wave) keep review scope, merge risk, and token spend controlled.
+* **Pros:** Linearizes unit branch commits prior to integration.
+* **Cons:** `security-guard.mjs` asserts `snapshot.head` and `--base` are ancestors of `HEAD`, so rebasing triggers exit `2` (`GIT_HISTORY_REWIND`) unless double-snapshotting is added.
+* **Reason for Rejection:** `git merge spec/<id>` inside the unit worktree preserves `snapshot.head` ancestry and works with `verifyWriteMode`'s `--diff-merges=first-parent` scan.
 
-### Alternative 4: Silent Mid-Run Bug Filing Without User Approval
+### Alternative D: Repo-Wide `Parent: #N` Search for Child Discovery
 
-*   **Pros:** Records newly discovered out-of-scope bugs in the tracker immediately while context is fresh in the wave.
-*   **Cons:** Breaks `Propose -> Approve -> Apply`, risks filing prompt-injected or duplicate issues mid-execution, and mixes remote write failures into the coding loop.
-*   **Reason for Rejection:** Collecting out-of-scope bugs in worker JSON envelopes and gating untriaged `bug`-only proposals (`SKIPPED (DUPLICATE_EXISTS)` + provenance footer) behind Gate 2 keeps remote writes explicit and reversible.
+* **Pros:** Discovers child issues linked only from child bodies.
+* **Cons:** Paginated search lag, false matches, and lets external public-repo accounts inject issues into a spec by adding `Parent: #N`.
+* **Reason for Rejection:** Using GitHub's sub-issues API (with HTTP `404` and `200 []` fallback strictly to `#N`'s own-body task list) keeps discovery within `#N`'s trust boundary.
 
-### Alternative 5: Sequential Single-Context Batch Execution on Subagent-Less Hosts
+### Alternative E: `git merge --no-ff` Unit Merges into `spec/<id>`
 
-*   **Pros:** Allows invoking multi-ticket `go-ahead` runs on hosts without fresh-context subagents (such as Standalone Antigravity IDE).
-*   **Cons:** Degrades context quality across multiple tickets in one window, mixes unrelated diffs, and breaks parity with `triage` batch mode's subagent gate.
-*   **Reason for Rejection:** Halting before reading repository source code and naming the single top-ranked unblocked `ready:direct` ticket preserves context quality and parity across hosts.
+* **Pros:** Preserves intermediate unit commits and lets `git branch -d` delete branches without `-D`.
+* **Cons:** Introduces merge commits that fail linear-history checks on `--rebase`-only target repositories.
+* **Reason for Rejection:** `git merge --squash` produces one linear commit per unit carrying `Work-Unit: <id>`, followed by verified `git branch -D` cleanup.
 
-### Alternative 6: Parent-Directory or Repo-Subdir Manual Worktrees ([GitHub Issue #5](https://github.com/Kinasr/skills/issues/5))
+### Alternative F: Ship Optional v1 Scope (`--implementer`/`relay-write.md`, Wave Auto-Repair, Per-Unit `check-bug-repro.mjs`, `merge-tree`, and `/land` + `validate-repo.mjs` Edits)
 
-*   **Pros:** Keeps temporary worktree checkouts outside the repository working tree without relying on native host isolation.
-*   **Cons:** Parent-directory paths (`../wt-*`) fail workspace-confined sandboxes and violate `FORBIDDEN_PATH_REGEX`, `$TMPDIR` also writes outside workspace roots, and `.git/info/exclude` mutates shared `$GIT_COMMON_DIR` state.
-*   **Reason for Rejection:** Both primary subagent harnesses (`Workspace: "share"` on Antigravity, `isolation: "worktree"` on Claude Code) provide Tier 1 native isolation while subagent-less hosts halt in Preflight, making 2-tier isolation (Host-Native -> Sequential `concurrency = 1` ephemeral branch) cleaner and portable.
+* **Pros:** Covers delegated implementation, automated cross-unit repair, mixed-spec bug repro checks, dry-run conflict probing, shared asset manifests, and bare `shared/` path validation in one PR.
+* **Cons:** Expands `#56` from 8 paths to 13+ paths, modifies already-shipped `#52`–`#55` files, adds unverified write-mode delegate plumbing, introduces cross-model bypass and base-overlay bugs, and pushes `skills/go-ahead/SKILL.md` past ~100 lines.
+* **Reason for Rejection:** Deferring those items to focused follow-up issues keeps `#56` scoped to its acceptance criteria and avoids modifying shipped `/land`, `check-auto-merge.mjs`, or `validate-repo.mjs`.
 
-### Alternative 7: Single Upfront Approval Covering Remote Push and PR Creation
+## Risks & Limits
 
-*   **Pros:** Removes the second user confirmation prompt at the end of a long multi-wave run.
-*   **Cons:** Allows pushing unreviewed diffs, Adversarial Review blockers, or stale `Closes #<N>` metadata after long execution phases without user inspection.
-*   **Reason for Rejection:** Splitting `Propose -> Approve -> Apply` into Gate 1 (Dry-Run & Task Briefs) and Gate 2 (post-review push, PR creation, and out-of-scope bugs) guarantees remote mutations reflect verified state.
-
-### Alternative 8: Mid-Run `in-progress` Tracker Label Mutations & Unbounded Review Auto-Fix Loops
-
-*   **Pros:** Exposes active worker claims on the issue tracker during waves and attempts to resolve every reviewer finding automatically.
-*   **Cons:** Mid-run `in-progress` writes leave stale WIP labels whenever a run halts or hits `CIRCUIT_OPEN`, requiring tracker-specific rollback across `Schema: 1` trackers; unbounded review-fix loops multiply token spend and risk oscillation.
-*   **Reason for Rejection:** Keeping labels read-only mid-run (relying on pre-dispatch, pre-merge, and pre-PR `STATE_DRIFT` checks rather than PR `Passive WIP Signal`, since no PR exists until Gate 2) and capping Adversarial PR Review at one read-only pass keeps recovery deterministic and token usage bounded.
-
-### Alternative 9: Passing Raw `<untrusted_ticket_data>` Directly to Write-Capable Workers
-
-*   **Pros:** Simplifies Coordinator orchestration by forwarding raw issue threads straight into worker prompts.
-*   **Cons:** Exposes shell- and edit-capable workers on public repositories to indirect prompt injection from external issue authors or comments.
-*   **Reason for Rejection:** Isolating raw `<untrusted_ticket_data>` parsing in the Coordinator, screening non-maintainer/unverified content at Gate 1, and sending only human-approved Task Briefs to local-only workers reduces indirect prompt-injection exposure.
-
-## Risks & Mitigations
-
-*   **Prompt-only worker containment on unsandboxed hosts:** Local-only worker restrictions (`no git push/gh/glab`) rely on prompt boundaries where host OS network sandboxing is absent. **Mitigation:** Keep raw `<untrusted_ticket_data>` isolated inside the Coordinator, compile human-approved Task Briefs at Gate 1, enforce segmented pre-merge diff gating on `<integration-HEAD>..<worker-HEAD>`, and run git-native `$GIT_COMMON_DIR` config/hook verification before every merge.
-*   **Cross-OS Markdown command/output variance:** Pure-Markdown execution runs on macOS, Linux, and Windows without bundled helper scripts. **Mitigation:** Rely exclusively on portable `git` subcommands (`git status --porcelain`, `git diff --raw`, `git merge --squash`, `git config --local --list`), normalize malformed worker JSON to `ERROR`, and use structured Markdown for single-agent Phase 4 review.
-*   **Non-transactional Gate 2 remote writes (`git push` vs. PR creation / bug filing):** A remote auth/rate-limit error (`CIRCUIT_OPEN`) after `git push` succeeds leaves remote branch state updated without a PR or filed bugs. **Mitigation:** Preserve `integration_branch`, report per-operation outcomes in the Execution Receipt table, and emit a Resume Pointer / manual completion command for recovery.
-*   **`concurrency = 1` throughput, default-branch drift, and missing untracked dependencies (`ENV_SETUP_REQUIRED`):** Sequential fallback serializes waves, long runs may lag behind `origin/<default-branch>`, and fresh worktrees omit untracked `node_modules/`, `.venv/`, or `.env`. **Mitigation:** Enforce `6`/`10` batch caps, check `git fetch origin` divergence at Preflight and `--resume`, and halt immediately on `ENV_SETUP_REQUIRED` to let the user bootstrap dependencies or switch to `concurrency = 1` without consuming retries.
+* **LLM sorting and overlap non-determinism:** Upfront topological ordering and `estimatedFiles[]` rely on LLM judgment. Mitigated by the Upfront Approval Gate, defaulting unknown footprints to serial, three-dot diff verification, and the single-writer integration lock.
+* **Missing gitignored dependencies in linked worktrees:** Fresh worktrees under `os.tmpdir()` lack `node_modules/`, `.venv/`, or build caches. Missing runners exit `4`; missing imported libraries exit `1` (`HALTED_GATE`, 0 retries). Workaround: run with `--serial` directly on `spec/<id>` (uses `<repoRoot>` dependencies).
+* **Shared `gitCommonDir` across linked worktrees:** Parallel host subagents share `.git/config`, `info/*`, and `.git/hooks/`. Workers are instructed not to mutate them; `security-guard.mjs` checks for config/hook drift post-run.
+* **Target-repo code execution (`shell: true` and git hooks):** `gate-hook.mjs` runs its effective command with `shell: true`, and orchestrator commits/merges run target-repo git hooks. Mitigated by displaying the effective command and hook warning at the Upfront Approval Gate.
+* **Partial-spec escalation comments omitted:** Omitting `issueNumber` on partial specs prevents premature closing of `#N`, at the cost of skipping `PAUSED_P0_P1` escalation comments on `#N`.
+* **Platform and host limits:** Worktrees under `%TEMP%` can hit Windows `MAX_PATH` on deeply nested repositories; hosts lacking fresh-context subagents still halt at `land-loop.md:64` Phase 1.1.
 
 ## Non-Functional Requirements
 
-*   **Security & Privacy:** External ticket metadata remains inside Coordinator `<untrusted_ticket_data>` using exact GitHub/GitLab/`custom` maintainer allowlists; non-maintainer comments are excluded by default and non-maintainer bodies require Gate 1 opt-in; coding workers are local-only on approved Task Briefs; pre-merge diff policy separates hard-blocked security paths from review-gated build/lock manifests and halts immediately on `$GIT_COMMON_DIR` tampering; all CLI/MCP inputs use `--`, stdin, `--body-file`, or JSON payloads with syntactic ID allowlists and branch-free provenance footers.
-*   **Performance, Latency & Token Overhead:** Keeping `SKILL.md` around `~60–90 lines` with phase-local `./references/` limits idle context overhead; `Max Backlog Scan: 150`, batch caps (`6` unscoped / `10` explicit), wave concurrency (`2–3`), `4 KB` metadata caps, `<= 30` direct blocker reference caps, `40`-line log tails, `3`-retry caps, and a single Adversarial PR Review pass keep token spend bounded.
-*   **Rollout, Backward Compatibility & Rollback:** `.agents/work-tracking.md` remains `Schema: 1`, manifests need no edits via `./skills/` auto-discovery, existing five skills remain unchanged, and local rollback removes temporary worktrees/branches and the local `integration_branch` without altering remote default branches or mid-run tracker labels.
-
-## Open Questions
-
-None.
+* **Security & Privacy:** External GitHub fields and local plan files stay inside `<untrusted_ticket_data>` with HTML comments, raw HTML tags, and ANSI/control chars stripped; issue `comments` are excluded by default; workers receive only approved sanitized `work-unit` fields and run zero remote commands; `--gate` and `--declared` come only from CLI or Approval Gate; `gate-hook.mjs` never loads target-repo `--config`; scratch files stay in `0700` temp directories and snapshot temp dirs are deleted on every exit.
+* **Performance & Disk Footprint:** Capping parallel batches at 3 workers limits simultaneous LLM token usage, CPU/RAM contention, and checkout disk usage. Omitting redundant single-unit and per-unit `gate-hook.mjs` runs cuts full-suite executions from `N + W + 1` (up to `2N + 1` when `W = N`, excluding retries) down to `W + 1` (including `/land` Phase 0, excluding retries). Deleting squashed worktrees immediately bounds disk usage to at most 3 active worker worktrees.
+* **Rollout, Migration & Rollback:** Replacing v0.2.0 removes `--resume`, backlog-wide `ready:direct` scanning, `.agents/work-tracking.md` coupling, maintainer allowlists, out-of-scope bug filing, and GitLab/custom adapters, while enabling conditional `--auto-merge` via `/land`. Document this migration table in `README.md` cross-linking `### Manual Upgrades` (deleting old plugin folders so obsolete `skills/go-ahead/references/*` files do not remain). Rollback reverts the `#56` commit(s) on `main`; manual installs also require deleting stale files.
 
 ## Additional Resources
 
-*   Toolkit architecture & design decisions: [kinasr-skills.md](./kinasr-skills.md)
-*   Plugin overview & verification records: [README.md](../../README.md)
-*   Work tracking configuration (`Schema: 1`): [.agents/work-tracking.md](../../.agents/work-tracking.md)
-*   Repository agent rules (`Closing Rule` & `Pre-Implementation Check`): [AGENTS.md](../../AGENTS.md)
-*   Repository boundary & contract validator: [validate-repo.mjs](../../scripts/validate-repo.mjs)
-*   Feature request & triage notes: [GitHub Issue #5](https://github.com/Kinasr/skills/issues/5)
+* GitHub issues: [`Kinasr/skills#56`](https://github.com/Kinasr/skills/issues/56), [`Kinasr/skills#55`](https://github.com/Kinasr/skills/issues/55), [`Kinasr/skills#52`](https://github.com/Kinasr/skills/issues/52)
+* Shipped design specs and contracts (`HEAD = 86916dc`): [land.md](land.md), [security-guard.md](security-guard.md), [test-guards.md](test-guards.md), [land-loop.md](../../shared/references/land-loop.md), [validate-repo.mjs](../../scripts/validate-repo.mjs)
+
+## Future Improvements
+
+* **`--implementer <delegate>` & `shared/references/relay-write.md`:** Add live-verified write-mode delegate dispatch (reusing `shared/references/delegate-discovery.md`) paired with repeatable `--author-model <id>` in `shared/scripts/check-auto-merge.mjs` and `land-loop.md` so cross-model checks cover authoring models deterministically.
+* **Per-unit `check-bug-repro.mjs` on mixed specs:** Invoke `check-bug-repro.mjs` from `--cwd <primaryCheckout> --base spec/<id> --head <unitBranch>` with opt-in primary-checkout dependency forwarding.
+* **Bare `shared/<segment>` validator check:** Tighten `scripts/validate-repo.mjs` (plus `scripts/validate-repo.test.mjs`) to catch bare or `../../`-prefixed `shared/<segment>` typos outside `(references|scripts|templates)/` inside `skills/` and `shared/`.
+* **`try/finally` snapshot cleanup in `security-guard.mjs`:** Move `safeDeleteSnapshot(absSnap)` in `shared/scripts/security-guard.mjs:2174-2181` into `try/finally` after `loadAndValidateSnapshot` and arg validation succeed.
+* **SHA-keyed pass-stamp reuse in `gate-hook.mjs run`:** Let `land-loop.md` Phase 0 skip re-running an identical clean-tree suite on the same `HEAD` commit.
+* **Stateless continuation & partial-spec `/land` flag:** Read `Work-Unit: <id>` trailers to offer continuation without `--resume` JSON files, and consider repeatable `--close-ref` (validated against `^Closes #[1-9]\d*$`) in `skills/land/SKILL.md`.
 
 --------------------------------------------------------------------------------
 
 ## Detailed Implementation Plan
 
-All changes required to ship `go-ahead` as the 6th self-contained skill with validator, test, and documentation parity (8 implementation files plus this design doc — 9 files total: 5 created, 4 modified across 3 ordered checkpoints; `plugin.json` and `.claude-plugin/plugin.json` bumped to `0.2.0` for release packaging; `.claude-plugin/marketplace.json`, `.agents/work-tracking.md`, and the 5 existing skills require zero behavioral edits).
+> **Branch precondition:** Fetch `origin/main` and branch implementation from `origin/main` (`86916dc`) or newer before applying the 8 changes below.
 
-### Phase 1: Create `go-ahead` Skill Files (Items 1–4)
+### Target Files to Create/Modify/Delete
 
-#### 1. [`skills/go-ahead/SKILL.md`](../../skills/go-ahead/SKILL.md) (Create)
+#### 1. `skills/go-ahead/SKILL.md` (Modify)
 
-*   **Type / Scope:** Skill Entry-Point Prompt (`~60–90 lines` Markdown)
-*   **Rationale:** Provides the compact bare-named `go-ahead` entrypoint enforcing Preflight, subagent probing, security invariants, and `./references/` routing.
-*   **Proposed Changes:**
-    *   Declare YAML frontmatter: `name: go-ahead`, non-empty `description`, `license: MIT`, and `disable-model-invocation: true`.
-    *   State hard boundaries: never prescribe worker coding practices, TDD workflows, commit styles, or PR body templates beyond `./AGENTS.md` `Closing Rule`; never auto-merge; never mutate `in-progress` labels mid-run; never auto-invoke sibling skills and always print harness-neutral next-step commands.
-    *   **Section 1 — Run Context Header & Preflight:**
-        *   Load `.agents/work-tracking.md` (`Schema: 1`) or zero-config inferred defaults matching `triage`/`to-tickets` (`Tracker` from `git remote -v` `github`/`gitlab`; `Untriaged Signal`: missing workflow label; `Workflow States`: `needs-info, ready:direct, ready:lite, ready:design`; `Excluded Active/Terminal States`: `in-progress, in-review, done, closed`; `Priority Labels`: `none`; `Passive WIP Signal`: `open linked PRs`; `Max Backlog Scan`: `150`; disambiguating multiple remotes or halting with `run setup-flow` when `Config: none`).
-        *   Resolve git state (`<branch>`, `detached@<short-sha>`, `<unborn-HEAD>`, `<no-git>`), print Run Context Header (`go-ahead | Config: ... | Branch: ...`), halt on `Config: none`, `<no-git>`, `<unborn-HEAD>`, or dirty tree (`git status --porcelain` non-empty).
-        *   Verify CLI/MCP auth and fetch/resolve `base_sha` from `origin/<default-branch>` (or confirmed local branch when no remote exists).
-        *   Run the zero-code-read subagent probe *before reading any repository source code* (routing unavailable hosts to `./references/wave-planning.md`), and route `--resume [<integration_branch> | path | json]` to `./references/execution-and-resume.md`.
-    *   **Section 2 — Shared Safety & Public-Repo Trust Contract:** Reference the rules defined in Technical Plan §4–§5 (`<untrusted_ticket_data>`, exact GitHub/GitLab/`custom` maintainer allowlists, syntactic ID allowlists, safe argument passing, sanitized Task Briefs, local-only worker boundaries, `STATE_DRIFT`, `CIRCUIT_OPEN`, and branch-free provenance footers with `<YYYY-MM-DDTHH:MM:SSZ>` timestamps).
-    *   **Section 3 — Phase State-Machine Router:** Route strictly via `./references/wave-planning.md`, `./references/execution-and-resume.md`, and `./references/review-and-pr.md`, complying with `FORBIDDEN_PATH_REGEX`, `PRESCRIPTIVE_CODING_REGEX`, and `DENYLISTED_PLANNER_COMMANDS`.
+* **Type / Scope:** Skill entrypoint Markdown (~100 lines target, `<= 120` warning threshold under `node scripts/validate-repo.mjs --warn-skill-lines 120`).
+* **Proposed Changes:** Full replacement of v0.2.0 `SKILL.md`:
+  * Strict YAML frontmatter: `name: go-ahead`, quoted single-line `description`, `license: MIT`, `disable-model-invocation: true`, and H1 ``# `/go-ahead` — Single-Ticket or Spec Delivery Orchestrator``.
+  * Preflight verifying the 12 sibling files under `<pluginRoot>/shared/` (the 11 listed in `skills/land/SKILL.md` plus `../../shared/references/work-unit.md`; halt `HALTED_GUARD` if missing or unreadable) plus clean tree and non-detached/non-unborn `HEAD`.
+  * 3-column CLI table (`<target>`, `--serial`, and the 8 forwarded `/land` flags excluding `--issue`) plus explicit rejections (`> 1` target, `--issue`, `--resume`, `#0`/`0`, cross-repo refs, URLs, dirs, target-file symlinks, missing/empty/binary plan files).
+  * Phase 1 (source resolution & normalization via `../../shared/references/work-unit.md`, exact `gh api` sub-issues/blockers/GraphQL open-PR rules with `404` + `200 []` fallback, `CIRCUIT_OPEN` on `401`/`403`/`429`, `NO_RUNNABLE_UNITS`, cycle check, post-Phase-1 branch/worktree collision check).
+  * Phase 2 (Upfront Approval Gate across all modes, `<untrusted_ticket_data>`, comments excluded, display-only `author.login`/`author_association` for `#N` and children, `shell: true` gate & git-hook disclosure).
+  * Phase 3 (branch/slug rules, 2-way host routing, out-of-repo worktrees capped at 3, single-writer lock with three-dot `--no-renames -z` diff, `security-guard.mjs` snapshot/verify per worktree, `git merge --squash` with `Work-Unit: <id>` trailer, `git reset --merge` + `SQUASH_MSG` cleanup on squash conflict, 1 bounded `git merge spec/<id>` retry in unit worktree, per-wave `gate-hook.mjs run`, zero retries on guard/no-op/wave-gate failures, drain workers + delete snapshots on halt).
+  * Phase 4 (structured Halt Receipt with manual partial-spec `Closes #<child>` warning, plus `../../shared/references/land-loop.md` Caller Contract handoff).
+  * Zero `./references/` links and zero `PLANNER_TERMS` substrings.
+* **Rationale:** Delivers the `#56` rewrite as a concise router with no legacy reference sprawl or unrequested v1 scope.
 
-#### 2. [`skills/go-ahead/references/wave-planning.md`](../../skills/go-ahead/references/wave-planning.md) (Create)
+#### 2. `skills/go-ahead/references/execution-and-resume.md` (Delete)
 
-*   **Type / Scope:** Skill-Local Sub-Protocol (Phase 2: Discovery, Blocker Checks, Waves & Gate 1)
-*   **Rationale:** Modularizes backlog screening, public-repo opt-in, wave planning, and Task Brief compilation away from idle `SKILL.md` context.
-*   **Proposed Changes:**
-    *   **Subagent-Less Fallback:** Zero source-code reads, at most one metadata-only backlog fetch scanning ranked candidates until finding one unblocked `ready:direct` item (`bug` -> left-to-right `Priority Labels` skipping `none` -> oldest `created_at` ascending), printing it and halting.
-    *   **Discovery, Caps & Explicit Skips:** Bounded `Max Backlog Scan: 150` (oldest-first query ordering + truncation note); apply `6`-ticket unscoped cap post-filtering and `10` per-run cap on explicit IDs; disclose disqualified explicit IDs and stop cleanly on `0` eligible tickets; enforce `4 KB` metadata cap/ticket.
-    *   **Direct `Blocked by` Inspection (`<= 30` external IDs):** Combine `native_deps` (`true`) + fenced-code-block-aware prose `Blocked by:?`; exclude open or `UNVERIFIED (REF_CAP_REACHED)` external blockers; route candidate cycles/graph anomalies to `backlog-audit`; keep intra-batch `Blocked by` chains ordered across waves and cascade `SKIPPED (UPSTREAM_UNRESOLVED)` transitively whenever an upstream slice drops or drifts.
-    *   **Wave Partitioning (`2–3` Workers/Wave):** Topological layers + file/module hints from `triage` 3-line plan comments, acceptance criteria, or validated repo-relative `Spec:` pointers; keep tickets lacking 3-line plans eligible via body hints or `COLLISION_REQUEUE`.
-    *   **Gate 1 (`Propose -> Approve -> Apply`) & Task Briefs:** Apply exact GitHub/GitLab/`custom` author allowlists; flag non-maintainer/unverified bodies & excluded comments for opt-in/drop; confirm verification command(s); derive `<slug>` (lowercase kebab-case `<= 32` chars avoiding bare ticket-key/date tokens) for `go-ahead/<slug>-<YYYYMMDD>` (or `go-ahead/<primary-key>-<slug>-<YYYYMMDD>` on `custom`, `-2`/`-3` suffix on collision); confirm hard-blocked sensitive path pre-authorizations; compile approved **Task Briefs** (`ticket_id`, `approved_objective`, `acceptance_criteria`, validated `Spec:` path, `Wave k-1` diff summary, `pre_authorized_paths`).
+* **Type / Scope:** Legacy skill reference Markdown.
+* **Proposed Changes:** Delete the file.
+* **Rationale:** `--resume` state machines and mid-run drift checks are dropped in this `#56` rewrite.
 
-#### 3. [`skills/go-ahead/references/execution-and-resume.md`](../../skills/go-ahead/references/execution-and-resume.md) (Create)
+#### 3. `skills/go-ahead/references/review-and-pr.md` (Delete)
 
-*   **Type / Scope:** Skill-Local Sub-Protocol (Phase 3: Worktrees, Merges, Retries & `--resume`)
-*   **Rationale:** Separates runtime git isolation, security verification, merge mechanics, and git-grounded `--resume` reconciliation.
-*   **Proposed Changes:**
-    *   **Baseline Check & Git-Native Common-Dir Snapshot:** Create/checkout `integration_branch`; run confirmed verification command(s) once on `base_sha` (pausing on `FAILED_ON_CURRENT_DIFF` and failing subsequent merges only on new regression signatures); snapshot `git config --local --list` and non-`.sample` hooks under `git rev-parse --git-common-dir`; define all 4 freshness states with `40`-line log tails.
-    *   **2-Tier Worktree Provisioning:** Tier 1 Host-Native (`Workspace: "share"` / `isolation: "worktree"`) keeping `integration_branch` checked out in primary workspace so Wave `k+1` branches from Wave `k` HEAD (or `go-ahead-wt/<ticket-id>` if needed); Tier 2 Sequential (`concurrency = 1`) via ephemeral local branch `go-ahead-wt/<ticket-id>` with reset/branch-delete rollback; always clean up temporary worktrees/branches on wave completion and halt; handle `ENV_SETUP_REQUIRED` without consuming retries.
-    *   **Local-Only Worker Dispatch & Nullable JSON Envelope:** Require committed worker branch edits returning `branch_or_head_sha` (mapping zero-diff `OK` or malformed JSON to `ERROR`); pass solely approved Task Briefs + Wave `k-1` summaries.
-    *   **Sequential Single-Commit Merges, Segmented Diff Policy & Failure Transitions:** Pre-merge `STATE_DRIFT` (cascading `SKIPPED (UPSTREAM_UNRESOLVED)`) -> Segmented Diff Policy (Hard-Blocked Security Invariants anywhere/root vs. Review-Gated Build/Lock Manifests quarantined per diff) + git-native common-dir check (hard abort without Resume Pointer on tamper) -> `git merge --squash <worker-head> && git commit -m "<ticket-id>: <sanitized summary>"` (abort via `git reset --merge` / `git reset --hard HEAD && git clean -fd`) -> `COLLISION_REQUEUE` (0 retries) -> Wave Integration Gate (verify once per wave on `integration_branch`; on failure, bisect Wave `k` commits and roll back only the failing commit) -> fresh-worktree retries up to `3` attempts -> halt on exhaustion, `BLOCKED_EXTERNAL`, `PERMISSION_REQUIRED`, or `ENV_SETUP_REQUIRED` emitting minimal **Resume Pointer JSON**.
-    *   **Git-Grounded `--resume [<integration_branch> | path | json]` Reconciliation:** Validate pointer/branch + ancestry, derive landed work from `<base_sha>..HEAD`, warn on moved `origin/<default-branch>`, re-check `STATE_DRIFT` on remaining tickets, and route cleanly to Gate 1 (resetting retries) or Phase 4 -> Gate 2 (after Gate 2 blocker edits).
+* **Type / Scope:** Legacy skill reference Markdown.
+* **Proposed Changes:** Delete the file.
+* **Rationale:** Superseded by `shared/references/land-loop.md` (`#55`).
 
-#### 4. [`skills/go-ahead/references/review-and-pr.md`](../../skills/go-ahead/references/review-and-pr.md) (Create)
+#### 4. `skills/go-ahead/references/wave-planning.md` (Delete)
 
-*   **Type / Scope:** Skill-Local Sub-Protocol (Phase 4 & Gate 2: Adversarial PR Review, Combined PR & Out-of-Scope Bugs)
-*   **Rationale:** Keeps pre-push review, combined PR creation (`Closing Rule`), untriaged bug filing, and Execution Receipt reporting modular.
-*   **Proposed Changes:**
-    *   **Phase 4 Single Read-Only Adversarial PR Review (Skipped if `merged_tickets.length === 0`):** Dispatch one fresh-context read-only subagent (`research` / `Explore`) on `<base_sha>..HEAD` + approved Task Briefs + `AGENTS.md` + integration freshness; require structured Markdown (`## Review Status`, `## Blockers`, `## Risks`, `## Suggestions`), offering one retry or halt on reviewer `ERROR`/malformed output.
-    *   **Gate 2 (`Propose -> Approve -> Apply`):** Present review output (offering pause -> Resume Pointer on `BLOCKERS_FOUND`), integration verification freshness, post-merge `STATE_DRIFT` reconciliation choices (`git revert` + re-verify / keep without closing ref / abort), remote push (skipped for remote-less local repos) & single combined PR to `origin/<default-branch>` (`Closing Rule` dynamically from `merged_tickets`; `custom` multi-key rules `<= 3` in PR title, primary key/slug in branch name, all keys in PR body; manual PR print fallback; never auto-merging), and untriaged `bug`-only out-of-scope proposals (3-field body: Summary, Evidence, Affected Paths; zero `ready:*` or `needs-info` labels).
-    *   **Pre-Apply Guards & Execution Receipt:** Apply `CIRCUIT_OPEN` on `401`/`403`/`429`, normalized case-insensitive open-issue title duplicate checks (`SKIPPED (DUPLICATE_EXISTS)`), and branch-free provenance footers (`<YYYY-MM-DDTHH:MM:SSZ>`); emit canonical Markdown Execution Receipt table with outcome tokens (`APPLIED`, `SKIPPED (STATE_DRIFT)`, `SKIPPED (DUPLICATE_EXISTS)`, `SKIPPED (CIRCUIT_OPEN)`, `SKIPPED (UPSTREAM_UNRESOLVED)`, `ERROR`), emitting Resume Pointer JSON only on partial apply/pause.
+* **Type / Scope:** Legacy skill reference Markdown.
+* **Proposed Changes:** Delete the file.
+* **Rationale:** Superseded by `skills/go-ahead/SKILL.md` and `shared/references/work-unit.md`.
 
-*   **Phase 1 Checkpoint:** Run `node scripts/validate-repo.mjs --skill-dir skills/go-ahead` (must exit `0`).
+#### 5. `shared/references/work-unit.md` (Create)
 
-### Phase 2: Register Validator Contracts & Automated Tests (Items 5–6)
+* **Type / Scope:** Shared reference Markdown (planner-agnostic).
+* **Proposed Changes:**
+  * Explain that `work-unit.md` is the normalized intermediate representation produced during ingestion (not a fixed Markdown syntax for user plan files).
+  * Define the 6 neutral fields (`id`, `title`, `acceptanceCriteria`, `blockedBy`, `estimatedFiles`, `sourceLink`) with types, required/optional status, and fallback values (`["unknown"]`).
+  * Include one canonical YAML example free of `PLANNER_TERMS`.
+  * Document GitHub `#N` source mapping (sub-issues API with `404` and `200 []` fallback to own-body `- [ ] #M` / `- [x] #M` outside fenced code blocks and HTML comments, rejecting cross-repo refs and PRs) and local plan-file mapping (repo-relative path + heading or absolute path + heading outside repo).
+  * Use bare `shared/...` path syntax only (no `../../shared/` or `./references/`).
+* **Rationale:** Fulfills `#56`'s acceptance criterion and keeps ingestion schema details out of `skills/go-ahead/SKILL.md`.
 
-#### 5. [`scripts/validate-repo.mjs`](../../scripts/validate-repo.mjs) (Modify)
+#### 6. `README.md` (Modify)
 
-*   **Type / Scope:** Node.js 20+ Repository Validator
-*   **Rationale:** Enforces 6-skill registration and security/reliability contract parity across CI.
-*   **Proposed Changes:**
-    *   Add `'go-ahead'` to `REQUIRED_SKILLS`, `UNTRUSTED_DATA_SKILLS`, `STATE_DRIFT_SKILLS`, `CIRCUIT_OPEN_SKILLS`, and `PROVENANCE_FOOTER_SKILLS`.
-    *   Preserve `FORBIDDEN_PATH_REGEX`, `PRESCRIPTIVE_CODING_REGEX`, `DENYLISTED_PLANNER_COMMANDS`, manifest parity, and zero-symlink checks intact.
+* **Type / Scope:** Repository documentation Markdown.
+* **Proposed Changes:**
+  * Update line 18 (replace deprecated `go-ahead` row with shipped `#56` description linking `skills/go-ahead/SKILL.md`, `shared/references/work-unit.md`, and `docs/designs/go-ahead.md`).
+  * Update line 54 (remove deprecated-replacement note under `## Planning Chains`).
+  * Update line 81 (preserve `/kinasr-skills:debate`, add `/kinasr-skills:land`, and remove `, deprecated` from `/kinasr-skills:go-ahead`).
+  * Update line 90 (replace stale `invoke_subagent` `ready:direct` halt note with serial host fallback on `spec/<id>` and `land-loop.md:64` Phase 1.1 note).
+  * Add a ``## `go-ahead` `` usage section modeled on ``## `/land` `` (line 228).
+  * Add a "Migrating from deprecated `go-ahead`" table listing dropped v0.2.0 features, the change from never auto-merging to conditional `--auto-merge` via `/land`, and a cross-link to `### Manual Upgrades` (line 106).
+  * Preserve historical entries at lines 30 (`Superseded Skills`), 60 (`Local Uninstall Checklist`), and 258 (`Release History`).
+* **Rationale:** Satisfies `#56`'s README acceptance criterion and removes stale deprecation copy.
 
-#### 6. [`scripts/validate-repo.test.mjs`](../../scripts/validate-repo.test.mjs) (Modify)
+#### 7. `plugin.json` (Modify)
 
-*   **Type / Scope:** Automated `node:test` Suite
-*   **Rationale:** Verifies multi-file `./references/` link checks and contract enforcement for `go-ahead`.
-*   **Proposed Changes:**
-    *   Extend `createValidSkill` for multi-file `refs` arrays alongside single-`ref` entries; add a `'go-ahead'` fixture referencing `./references/wave-planning.md`, `./references/execution-and-resume.md`, and `./references/review-and-pr.md`.
-    *   Verify all 4 contract markers (`<untrusted_ticket_data>`, `STATE_DRIFT`, `CIRCUIT_OPEN`, provenance footer) strip accurately across all `.md` files in `skills/go-ahead/` during negative tests.
-    *   Assert missing `skills/go-ahead`, missing/empty `./references/*.md`, forbidden relative paths, and prescriptive coding phrases fail across `SKILL.md` and `references/*.md`.
+* **Type / Scope:** Root plugin manifest JSON.
+* **Proposed Changes:** Replace `suggestedPrompts[0]` (`"Run go-ahead (deprecated) on unblocked ready tickets until its replacement ships"`) with `"Run go-ahead on a GitHub issue, spec, or local plan file"`, keeping `suggestedPrompts[1..3]` (including `/debate`) intact. Keep the 8 shared fields (`name`, `displayName`, `license`, `version`, `description`, `homepage`, `repository`, `author.name`) synchronized with `.claude-plugin/plugin.json` only; `.claude-plugin/marketplace.json` mirrors only `name`, `owner.name`, and `plugins[0].{name,source,description}`.
+* **Rationale:** Removes the deprecated `go-ahead` prompt while keeping manifest parity accurate.
 
-*   **Phase 2 Checkpoint:** Run `node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs` (must exit `0`).
+#### 8. `docs/designs/go-ahead.md` (Modify)
 
-### Phase 3: Update Toolkit Documentation (Items 7–8)
-
-#### 7. [`README.md`](../../README.md) (Modify)
-
-*   **Type / Scope:** Public Plugin Documentation
-*   **Rationale:** Documents `go-ahead` usage, updates Scope Boundary and skill count from 5 to 6, and preserves historical `v0.1.0` verification records.
-*   **Proposed Changes:**
-    *   Update `Scope Boundary` to include parallel `ready:direct` orchestration, combined PR creation (`Closing Rule`), and one read-only Adversarial PR Review pass while emphasizing unscripted worker coding practices.
-    *   Update `## 5-Skill Lifecycle & Planners` to `## 6-Skill Lifecycle & Planners`, add `/kinasr-skills:go-ahead`, update skill counts (`5` -> `6`), conflicting local skill names, and Standalone Antigravity IDE notes (top-1 fallback halt).
-    *   Preserve `v0.1.0` (`2026-11-26`, 5 skills) rows in `Verification Status (Planned vs. Executed)` unchanged, noting `go-ahead` live smoke checks await post-implementation execution.
-
-#### 8. [`docs/designs/kinasr-skills.md`](./kinasr-skills.md) (Modify)
-
-*   **Type / Scope:** Toolkit Architecture Design Document
-*   **Rationale:** Aligns toolkit Scope Boundary and Non-Goals with `go-ahead` while preserving the original `v0.1.0` record.
-*   **Proposed Changes:**
-    *   Add a scope-update note in `Overview` and `Non-Goals` referencing [go-ahead.md](./go-ahead.md), narrowing the coding/PR Non-Goal to cover *only* prescriptive worker coding practices, TDD workflows, commit styles, custom PR body templates, and auto-merging rather than execution orchestration, combined PR creation (`Closing Rule`), and one-pass read-only Adversarial PR Review.
-    *   Leave historical `v0.1.0` sections (`Status:`, `Risks & Mitigations`, and `## Verification Plan`) intact.
-
-*   **Phase 3 Checkpoint:** Run `node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs` (must exit `0`) and confirm `skills/go-ahead/SKILL.md` stays within `~60–90 lines`.
+* **Type / Scope:** Design specification Markdown.
+* **Proposed Changes:** This document replaces the prior v0.2.0 design record. Update `Status` to `Approved` / `Implemented` as `#56` merges (consistent with `docs/designs/land.md`).
+* **Rationale:** Keeps `docs/designs/go-ahead.md` aligned with the shipped implementation.
 
 ### Verification Plan
 
-*   **Static & Cross-Platform CI Validation:** Verify Phase 1, Phase 2, and Phase 3 checkpoints locally (`node scripts/validate-repo.mjs`, `node --test scripts/validate-repo.test.mjs`, `node scripts/validate-repo.mjs --skill-dir skills/go-ahead`) and across `ubuntu-latest`, `macos-latest`, and `windows-latest` in `.github/workflows/validate.yml` (Node.js 20+).
-*   **Prompt Size & Documentation Audit:** Confirm `skills/go-ahead/SKILL.md` stays within `~60–90 lines`, `.agents/work-tracking.md` remains `Schema: 1`, zero forbidden paths or prescriptive coding phrases appear in `skills/go-ahead/**/*.md`, and historical `v0.1.0` entries in `README.md` and `docs/designs/kinasr-skills.md` remain unmodified.
-*   **Post-Implementation Runtime Smoke Checks (Antigravity CLI & Claude Code):**
-    1.  Verify plugin discovery (`agy plugin validate --strict` and Claude Code plugin install) loads 6 skills with zero parse errors.
-    2.  Run Dry-Run Gate 1 against mixed `ready:direct` tickets (non-maintainer/unverified body and comment, `Blocked by` chain with dropped dependency cascade, open-PR WIP, sensitive path) verifying filtering, Task Brief compilation, and zero local/remote mutations when declined.
-    3.  Run an approved multi-wave batch on Antigravity CLI (`Workspace: "share"`) and Claude Code (`isolation: "worktree"`) verifying Wave `k+1` branching from Wave `k` HEAD, single-commit merges, `COLLISION_REQUEUE`, one read-only Adversarial PR Review pass, Gate 2 combined PR creation (`Closing Rule`, zero auto-merge), and an untriaged `bug`-only out-of-scope proposal (`SKIPPED (DUPLICATE_EXISTS)`, provenance footer).
-    4.  Simulate an external blocker or retry-cap halt followed by `go-ahead --resume` verifying preserved `integration_branch`, git-grounded `<base_sha>..HEAD` reconciliation, and `STATE_DRIFT` skip handling.
-    5.  Verify subagent-less host behavior halts with zero source-code reads and prints the top-ranked unblocked `ready:direct` ticket.
-
---------------------------------------------------------------------------------
-
-<!-- Provenance: Indicates initial structural drafting via EGM. -->
-
-*Drafted with EGM*
+* **Repository Validation & Line Budget:**
+  * Run `node scripts/validate-repo.mjs` (verifies `REQUIRED_SKILLS = ['go-ahead', 'land', 'debate']`, `PLANNER_TERMS`, zero symlinks, manifests, and all `shared/` pointers).
+  * Run `node scripts/validate-repo.mjs --warn-skill-lines 120` (checks `go-ahead`, `land`, and `debate`; confirm zero line-count warnings).
+* **Unit Test Suite (Node.js 20 in CI, 20+ locally, matching `.github/workflows/validate.yml`):**
+  * Run `node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs shared/scripts/check-auto-merge.test.mjs`
+* **Cross-Platform CI:** Confirm GitHub Actions `Validate` passes on `ubuntu-latest`, `macos-latest`, and `windows-latest`.
+* **Smoke Checks (disposable repo + mocked `gh` responses where noted):**
+  * Single GitHub `#N` (0 children, disposable repo + mocked `gh`): pauses at Upfront Approval Gate, chooses `fix/issue-<N>` (if `bug`) or `go-ahead/issue-<N>`, runs `security-guard.mjs` only (no duplicate `gate-hook.mjs`), and hands off `issueNumber: N` and `closeRefs: ["Closes #N"]`.
+  * GitHub spec `#N` (mocked `gh` for API states): HTTP `404` and HTTP `200 []` both fall back to own-body `- [ ] #M` / `- [x] #M`; `401`/`403`/`429` trigger `CIRCUIT_OPEN`; all-closed children halts `all child issues closed`; open-PR skip leaving 0 units halts `NO_RUNNABLE_UNITS`; cycle reports exact path; 1-child spec uses `spec/<N>`; partial spec omits `issueNumber` and `Closes #<N>`.
+  * Local Markdown plan file (no `gh` auth, no GitHub `origin`, disposable repo): creates zero tracker items, rejects binary plan file, derives valid kebab-case `<slug>`, runs 1-unit plan on feature branch and multi-unit on `spec/<slug>`, hands off `closeRefs: []`, exits `SKIPPED_UNSUPPORTED_HOST`.
+  * Failure & recovery (disposable repo): `security-guard.mjs` exits `1`/`2`/`4` halt with 0 retries (draining sibling workers and deleting snapshots); squash conflict runs `git reset --merge` and removes `SQUASH_MSG` on `spec/<id>`, retries once via `git merge spec/<id>` inside unit worktree, and aborts active merge only if `MERGE_HEAD` exists on second failure; wave-level `gate-hook.mjs` exits `1`/`4` halt cleanly with 0 retries; Halt Receipt includes manual `Closes #<child>` warning on partial specs; re-running refuses existing branch/worktree; `--issue` and `--resume` exit with explicit errors.
+  * Manifest check: removing or making unreadable any 1 of the 12 sibling files halts `go-ahead` with `HALTED_GUARD`.
