@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const REQUIRED_SKILLS = ['go-ahead'];
+export const REQUIRED_SKILLS = ['go-ahead', 'land'];
 
 export const PLANNER_TERMS = [
   'to-spec',

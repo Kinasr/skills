@@ -18,7 +18,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 | `go-ahead` | Shipped (**Deprecated**) | Orchestrate unblocked `ready:direct` ticket waves across isolated worktrees, run one Adversarial PR Review pass, and open one combined PR (`Closing Rule`, never auto-merging). Deprecated until [#56](https://github.com/Kinasr/skills/issues/56) replaces it; requires `.agents/work-tracking.md` (see the `Schema: 1` config format at commit [`b96e710`](https://github.com/Kinasr/skills/tree/b96e710#on-demand-skill-configuration-agentswork-trackingmd-or-claudework-trackingmd) or [design spec](docs/designs/go-ahead.md)). |
 | Security Guard | Shipped ([#53](https://github.com/Kinasr/skills/issues/53)) | Deterministic single-file snapshot/verify and `pre-push` guard ([`shared/scripts/security-guard.mjs`](shared/scripts/security-guard.mjs), [design spec](docs/designs/security-guard.md)). |
 | Test Guards | Shipped ([#54](https://github.com/Kinasr/skills/issues/54)) | Deterministic zero-dependency test-integrity scripts under `shared/scripts/`, copyable hook/CI templates, and [`shared/templates/CODING_STANDARDS.md`](shared/templates/CODING_STANDARDS.md) ([design spec](docs/designs/test-guards.md)). |
-| `/land` | Planned ([#55](https://github.com/Kinasr/skills/issues/55)) | Guard, gate, cross-model review-fix loop, PR creation, and conditional auto-merge. |
+| `/land` | Shipped ([#55](https://github.com/Kinasr/skills/issues/55)) | Guard, gate, cross-model review-fix loop, PR creation, and conditional auto-merge ([`skills/land/SKILL.md`](skills/land/SKILL.md), [`shared/references/land-loop.md`](shared/references/land-loop.md), [`shared/scripts/check-auto-merge.mjs`](shared/scripts/check-auto-merge.mjs), [design spec](docs/designs/land.md)). |
 | `/debate` | Planned ([#57](https://github.com/Kinasr/skills/issues/57)) | Three-bucket grilling escape hatch. |
 | `/jury` | Planned ([#44](https://github.com/Kinasr/skills/issues/44)) | Cross-model review panel with verified citations. |
 | `/hill-climb` | Planned ([#45](https://github.com/Kinasr/skills/issues/45)) | Guardrailed optimization loop (quantitative + UI modes). |
@@ -225,12 +225,26 @@ node "$GATE_HOOK" pre-push "$@" < "$STDIN_TMP"
 
 ---
 
+## `/land`
+
+Run `/land` on one final branch (a standalone feature/bug branch or an assembled `spec/<id>` branch) to execute `security-guard.mjs`, the local gate, `check-test-removal.mjs`, conditional `check-bug-repro.mjs`, non-blocking `check-source-without-tests.mjs`, up to 3 local cross-model review passes (max 2 fix iterations), PR creation, bounded CI recovery, and conditional auto-merge. Standalone single-skill installs are unsupported; install the whole plugin so `skills/land/SKILL.md` can load sibling `shared/` assets.
+
+- **Flags:** `--auto-merge`, `--skip-draft`, `--bug`, `--base <branch>`, `--gate <cmd>`, `--reviewer <delegate>`, `--merge-strategy <merge|squash|rebase>`, `--declared <path>` (repeatable), `--issue <N>` (numeric GitHub issue on `origin`).
+- **PR Materialization:** Runs review passes locally first. Opens a Ready PR directly on `0 P0/P1`, or a Draft PR on unresolved `P0/P1` escalation (`--skip-draft` reports in chat only).
+- **Auto-Merge Requirements:** Requires `--auto-merge`, green CI (or zero workflow files and zero checks after the 30s grace poll), cross-model review with `0 P0/P1`, no human PR activity, and exit `0` from `shared/scripts/check-auto-merge.mjs` (`<= 5` files, `<= 200` lines, clean tree, no binaries/lockfiles/`CODING_STANDARDS.md`/test removals/security overrides).
+
+```sh
+node shared/scripts/check-auto-merge.mjs --base main --host-model claude-sonnet-4 --reviewer-model gemini-2.5-pro --json
+```
+
+---
+
 ## Local Validation
 
 Requires **Node.js 20+** (zero external npm dependencies). Run the repository validator and test suite locally:
 
 ```sh
-node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs
+node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs shared/scripts/check-auto-merge.test.mjs
 # Optional SKILL.md logical-line warning (exits 0):
 node scripts/validate-repo.mjs --warn-skill-lines 120
 ```
