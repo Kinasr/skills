@@ -85,7 +85,7 @@ Copy `plugin.json`, `README.md`, `LICENSE`, `skills/`, and `shared/` into your l
 - **macOS / Linux:** `~/.gemini/config/plugins/kinasr-skills/`
 - **Windows:** `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`
 
-> **Note:** Standalone Antigravity IDE lacks `invoke_subagent`, so multi-unit `go-ahead` runs fall back to serial host execution directly on `spec/<id>` (still running `security-guard.mjs` and wave `gate-hook.mjs`); note `shared/references/land-loop.md` Phase 1.1 still halts if no different-family delegate is available.
+> **Note:** Standalone Antigravity IDE lacks `invoke_subagent`, so multi-unit `go-ahead` implementation falls back to serial host execution directly on `spec/<id>` (still running `security-guard.mjs` and wave `gate-hook.mjs`), but `shared/references/land-loop.md` Phase 1.1 halts with `HALTED_GUARD` on hosts lacking fresh-context subagents — so landing handoff cannot complete on standalone Antigravity IDE.
 
 ### Claude Code
 

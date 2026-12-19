@@ -37,7 +37,7 @@ Deliver one plan source per run — never mixed — and finish every completed b
 
 1. Load and follow `../../shared/references/work-unit.md` to build the 6-field unit list and validate the DAG (duplicate IDs, self-blocks, cycles).
 2. **Plan File mode:** Skip `gh` auth and GitHub `origin` checks; create zero tracker items.
-3. **GitHub `#N` mode:** Check `AGENTS.md` / `CLAUDE.md` tracker pointer if present, else infer from `origin`, else ask. Halt on non-GitHub trackers or repo mismatch. Pass `-R <owner>/<repo>` to every `gh` call and halt immediately on `401`/`403`/`429` (`CIRCUIT_OPEN`), `5xx`, parse error, or GraphQL `errors[]`.
+3. **GitHub `#N` mode:** Check `AGENTS.md` / `CLAUDE.md` tracker pointer if present, else infer from `origin`, else ask. Halt on non-GitHub trackers or repo mismatch. Scope every `gh` call to `origin`'s `<owner>/<repo>` (`-R`, `repos/<owner>/<repo>/...`, or GraphQL `owner`/`name`), halting immediately on `401`/`403`/`429` (`CIRCUIT_OPEN`), `5xx`, parse error, or GraphQL `errors[]`.
 4. **Target branch & collision check:**
    - Single `#N`: `fix/issue-<N>` (if `bug` label or `--bug`), else `go-ahead/issue-<N>`.
    - 1-unit plan: `fix/plan-<slug>` (if `--bug`), else `go-ahead/plan-<slug>`.
