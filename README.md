@@ -19,7 +19,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 | Security Guard | Shipped ([#53](https://github.com/Kinasr/skills/issues/53)) | Deterministic single-file snapshot/verify and `pre-push` guard ([`shared/scripts/security-guard.mjs`](shared/scripts/security-guard.mjs), [design spec](docs/designs/security-guard.md)). |
 | Test Guards | Shipped ([#54](https://github.com/Kinasr/skills/issues/54)) | Deterministic zero-dependency test-integrity scripts under `shared/scripts/`, copyable hook/CI templates, and [`shared/templates/CODING_STANDARDS.md`](shared/templates/CODING_STANDARDS.md) ([design spec](docs/designs/test-guards.md)). |
 | `/land` | Shipped ([#55](https://github.com/Kinasr/skills/issues/55)) | Guard, gate, cross-model review-fix loop, PR creation, and conditional auto-merge ([`skills/land/SKILL.md`](skills/land/SKILL.md), [`shared/references/land-loop.md`](shared/references/land-loop.md), [`shared/scripts/check-auto-merge.mjs`](shared/scripts/check-auto-merge.mjs), [design spec](docs/designs/land.md)). |
-| `/debate` | Planned ([#57](https://github.com/Kinasr/skills/issues/57)) | Three-bucket grilling escape hatch. |
+| `/debate` | Shipped ([#57](https://github.com/Kinasr/skills/issues/57)) | Three-bucket grilling escape hatch via bounded cross-model Devil's Advocate / YAGNI debate ([`skills/debate/SKILL.md`](skills/debate/SKILL.md)). |
 | `/jury` | Planned ([#44](https://github.com/Kinasr/skills/issues/44)) | Cross-model review panel with verified citations. |
 | `/hill-climb` | Planned ([#45](https://github.com/Kinasr/skills/issues/45)) | Guardrailed optimization loop (quantitative + UI modes). |
 
@@ -78,7 +78,7 @@ Move any `CLAUDE.md` content into `AGENTS.md`, delete `CLAUDE.md`, run `setup-ma
 agy plugin install https://github.com/Kinasr/skills
 ```
 
-Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:go-ahead`, deprecated).
+Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate` and `/kinasr-skills:go-ahead`, deprecated).
 
 ### Antigravity App (Manual Folder Copy)
 
