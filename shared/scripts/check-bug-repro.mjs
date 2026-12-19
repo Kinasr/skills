@@ -658,8 +658,12 @@ function runTestCommandAsync(cmdSpec, { cwd, env, timeoutMs, cleanupState }) {
     child.on('exit', (code, signal) => {
       exitCode = code;
       exitSignal = signal;
-      if (timedOut && !graceTimer) {
+      if (!timedOut) {
+        clearTimeout(timeoutTimer);
+      }
+      if (!graceTimer) {
         graceTimer = setTimeout(() => {
+          killProcessTreeSync(child);
           try {
             child.stdout?.destroy();
             child.stderr?.destroy();
@@ -679,6 +683,9 @@ function runTestCommandAsync(cmdSpec, { cwd, env, timeoutMs, cleanupState }) {
     });
 
     child.on('close', (code, signal) => {
+      if (!settled) {
+        killProcessTreeSync(child);
+      }
       finish({
         exitCode: code ?? exitCode,
         signal: signal ?? exitSignal,

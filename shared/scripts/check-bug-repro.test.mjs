@@ -816,16 +816,7 @@ test('pytest-only exit 5 logic: auto-detected pytest exit 5 is ERROR (4), non-py
   assert.equal(customRes.payload.status, 'PASS');
   assert.equal(customRes.payload.baseExitCode, 5);
 
-  // Auto-detected pytest with fake pytest returning exit 5 -> ERROR (4)
-  const fakeBin = makeTempDir(t, 'kinasr-repro-fakebin-');
-  if (process.platform === 'win32') {
-    fs.writeFileSync(path.join(fakeBin, 'pytest.cmd'), '@echo off\r\nexit /b 5\r\n');
-  } else {
-    const fakePytest = path.join(fakeBin, 'pytest');
-    fs.writeFileSync(fakePytest, '#!/bin/sh\nexit 5\n');
-    fs.chmodSync(fakePytest, 0o755);
-  }
-
+  // Auto-detected pytest exit 5 -> ERROR (4)
   const repoPy = initRepo(t);
   writeFiles(repoPy, {
     'pytest.ini': '[pytest]\n',
@@ -837,20 +828,65 @@ test('pytest-only exit 5 logic: auto-detected pytest exit 5 is ERROR (4), non-py
     'app.py': 'def f(): return 2\n',
     'test_app.py': 'def test_f(): assert True\n',
   });
-  commitAll(repoPy, 'add py test');
+  const pyHeadSha = commitAll(repoPy, 'add py test');
 
-  const pathKey = process.platform === 'win32'
-    ? (Object.keys(process.env).find((k) => k.toLowerCase() === 'path') ?? 'PATH')
-    : 'PATH';
-  const envWithFakePytest = {
-    ...process.env,
-    [pathKey]: `${fakeBin}${path.delimiter}${process.env[pathKey] ?? ''}`,
-  };
-  const pyRes = runScriptProcess(['--base', 'main', '--cwd', repoPy, '--json'], {
-    env: envWithFakePytest,
+  if (process.platform === 'win32') {
+    // Node 20 spawn('pytest', ..., { shell: false }) cannot execute a .cmd shim on Windows.
+    const pyCmd = resolveTestCommand({
+      repoRoot: repoPy,
+      headSha: pyHeadSha,
+      testFiles: ['test_app.py'],
+    });
+    assert.equal(pyCmd.runner, 'pytest');
+    assert.throws(
+      () => classifyRunnerError(
+        { exitCode: 5, signal: null, error: null, timedOut: false, output: '', sawWinCmdNotFound: false },
+        pyCmd,
+        300000,
+        'HEAD',
+      ),
+      (err) => err instanceof GuardError && err.code === 'NO_TESTS_COLLECTED' && err.exitCode === EXIT_CODES.ERROR,
+    );
+  } else {
+    const fakeBin = makeTempDir(t, 'kinasr-repro-fakebin-');
+    const fakePytest = path.join(fakeBin, 'pytest');
+    fs.writeFileSync(fakePytest, '#!/bin/sh\nexit 5\n');
+    fs.chmodSync(fakePytest, 0o755);
+
+    const envWithFakePytest = {
+      ...process.env,
+      PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}`,
+    };
+    const pyRes = runScriptProcess(['--base', 'main', '--cwd', repoPy, '--json'], {
+      env: envWithFakePytest,
+    });
+    assert.equal(pyRes.exitCode, EXIT_CODES.ERROR);
+    assert.equal(JSON.parse(pyRes.stdout).error.code, 'NO_TESTS_COLLECTED');
+  }
+});
+
+test('runner exiting 0 with grandchild holding stdout open resolves exit 0 instead of timing out', async (t) => {
+  const repo = initRepo(t);
+  writeFiles(repo, { 'src/val.txt': 'bug\n' });
+  commitAll(repo, 'base');
+  git(repo, ['checkout', '-b', 'fix-grandchild']);
+  writeFiles(repo, {
+    'src/val.txt': 'fixed\n',
+    'tests/val.test.mjs': '// test placeholder\n',
   });
-  assert.equal(pyRes.exitCode, EXIT_CODES.ERROR);
-  assert.equal(JSON.parse(pyRes.stdout).error.code, 'NO_TESTS_COLLECTED');
+  commitAll(repo, 'fix');
+
+  const runnerCmd = `"${process.execPath}" -e "const fs = require('node:fs'); const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 15000)'], { stdio: 'inherit' }); child.unref(); const ok = fs.readFileSync('src/val.txt', 'utf8').includes('fixed'); process.exit(ok ? 0 : 1);"`;
+  const res = await runCheck({
+    base: 'main',
+    cwd: repo,
+    testCmd: runnerCmd,
+    timeoutMs: 3000,
+  });
+  assert.equal(res.exitCode, EXIT_CODES.OK);
+  assert.equal(res.payload.status, 'PASS');
+  assert.equal(res.payload.headExitCode, 0);
+  assert.equal(res.payload.baseExitCode, 1);
 });
 
 test('Step A detached worktree and temp node_modules link work cleanly without stale leftovers', async (t) => {

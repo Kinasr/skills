@@ -39,8 +39,13 @@ on:
 permissions:
   contents: read
 
-# Trust boundary: in CI, always load --config from base_sha and set --test-cmd
-# from the trusted calling workflow, never from an untrusted PR-head file.
+# Trust boundary:
+# - In CI, always load --config from base_sha and set --test-cmd from the trusted
+#   calling workflow, never from an untrusted PR-head file.
+# - When ticket_type is "bug", check-bug-repro.mjs executes PR-head code
+#   (npm test, pytest, cargo test, or overlaid tests), which inherits
+#   GITHUB_ENV and GITHUB_OUTPUT. Never invoke this workflow from
+#   pull_request_target or any job holding secrets or write tokens.
 jobs:
   test-guards:
     runs-on: ubuntu-latest
@@ -97,6 +102,8 @@ jobs:
         env:
           BASE_SHA: ${{ inputs.base_sha }}
         run: |
+          # fetch-depth: 0 usually includes base_sha; with persist-credentials: false
+          # this fallback fetch will fail on private repositories if base_sha is absent.
           if ! git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}" >/dev/null 2>&1; then
             git fetch --no-tags --end-of-options origin "$BASE_SHA"
           fi
@@ -168,7 +175,7 @@ jobs:
           ' "$RUNNER_TEMP/source-without-tests.json"
 
       - name: Check bug repro-first discipline
-        if: ${{ inputs.ticket_type == 'bug' }}
+        if: ${{ inputs.ticket_type != '' }}
         shell: bash
         env:
           BASE_SHA: ${{ inputs.base_sha }}

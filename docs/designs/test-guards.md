@@ -170,7 +170,7 @@ Imports only built-in `node:*` modules: `node:child_process`, `node:crypto`, `no
         *   `js`: `/(?:^|\/)(?:__tests__|tests?)\/.*\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx)$/i`, `/\.(?:test|spec)\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx)$/i`
         *   `python`: `/(?:^|\/)test_[^/]*\.py$/`, `/_test\.py$/`, `/(?:^|\/)tests?\/.*\.py$/`
         *   `go`: `/_test\.go$/`
-        *   `rust`: `/(?:^|\/)tests\/.*\.rs$/`, `/_test\.rs$/`
+        *   `rust`: `/(?:^|\/)tests\/.*\.rs$/`, `/(?:^|\/)tests\.rs$/`, `/_test\.rs$/`
         *   *(Note: helper/fixture files under `tests/` in JS/TS/Go/Rust can be excluded via `ignorePatterns` in `--config` if desired.)*
     *   **Built-in `sourcePatterns`:**
         *   `js`: `/\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx)$/i`
@@ -182,7 +182,7 @@ Imports only built-in `node:*` modules: `node:child_process`, `node:crypto`, `no
         *   Zero-dependency single-pass scanner replacing comment interiors and string literal interiors with spaces while preserving newlines (so line numbers remain exact for `#[cfg(test)]` spans and Python `^\s*assert\b`!).
         *   Handles: JS/TS/Go/Rust `//` line comments and `/* ... */` block comments (nested `/* ... */` depth-tracked in `rust` mode), `"..."` strings with `\` escapes; `'...'` char/string literals in JS/TS/Go/Python; in `rust` mode, consumes `'` **only** when matching a valid char or byte literal (`'x'`, `'\n'`, `'\x41'`, `'\u{...}'`, `b'x'`) so lifetimes (`'a`, `'static`, `'_'`) never swallow the rest of the file; Rust raw strings (`r"..."`, `r#"..."#`, `br#"..."#`, `cr#"..."#` ignoring `\` escaping); JS template literals `` `...` `` (keeping `${...}` code active with nested `{}` brace-depth tracking); Go raw strings `` `...` ``; Python `#` line comments, `"""..."""` / `'''...'''` triple-quoted strings, and `"..."` / `'...'` strings. (Residual JS regex-literal vs. division edge cases are noted in `## Risks & Limits`.)
         *   Also provides `isImportOnlyLine(line, language)` (JS: `/^\s*(?:import|export\s+\*?\s*from)\b/`, Python: `/^\s*(?:import|from)\s+/`, Go: `/^\s*import\b/`, Rust: `/^\s*use\s+/`).
-        *   Also provides `findRustTestRanges(rawSource)` returning line ranges (`[startLine, endLine]`, 1-based inclusive) covered by `#[cfg(test)]` modules (brace-depth tracked on comment/string-stripped code, aborting the search for `{` if `;` is encountered at depth 0 so out-of-line `#[cfg(test)] mod tests;` never latches onto the next production function block!) so inline Rust tests inside `src/*.rs` are handled accurately without flagging production `assert!` / `debug_assert!`!
+        *   Also provides `findRustTestRanges(rawSource)` returning line ranges (`[startLine, endLine]`, 1-based inclusive) covered by `#![cfg(test)]` (whole file), `#[cfg(test)]`, and `#[cfg(all(test, ...))]` modules/items (brace-depth tracked on comment/string-stripped code, tracking paren/bracket depth so `;` inside `[u8; 4]` never aborts while out-of-line `#[cfg(test)] mod tests;` at depth 0 aborts cleanly).
     *   **Built-in `assertionPatterns` (applied per non-import line on stripped code, counting all non-overlapping matches via per-call `g` clone):**
         *   `js`: `/\bexpect\s*\(/`, `/\bassert(?:\.[A-Za-z0-9_]+)*\s*\(/`, `/\bshould(?:\.[A-Za-z0-9_]+)?\s*\(/`
         *   `python`: `/^\s*assert\b/`, `/\bself\.assert[A-Za-z0-9_]*\s*\(/`, `/\bpytest\.(?:raises|warns|approx)\s*\(/`
@@ -343,7 +343,7 @@ All four templates live directly inside flat `shared/templates/` (zero subdirect
         *   `test_cmd` (`string`, optional, default `""`)
         *   `pr_body` (`string`, optional, default `""`)
         *   `config_path` (`string`, optional, default `""`)
-        *   `plugin_ref` (`string`, optional, default `"main"` — callers should pin a commit SHA)
+        *   `plugin_ref` (`string`, required — full 40-char SHA-1 or 64-char SHA-256 commit SHA; no mutable branch default)
     *   Checks out caller repo into `repo/` (`ref: ${{ inputs.head_sha }}`, `fetch-depth: 0`, `persist-credentials: false`), fetches `base_sha` explicitly if absent (`git fetch --no-tags origin "$BASE_SHA"`), and checks out `Kinasr/skills` at `inputs.plugin_ref` into sibling `kinasr-skills/` (`persist-credentials: false`) so the caller repo stays clean.
     *   Includes `actions/setup-node@v4` (`node-version: 20`) and a clearly commented project-toolchain/dependency installation hook point (because `on: workflow_call` runs in an isolated job where callers cannot prepend setup steps before calling the workflow).
     *   Passes **every** input via `env:` (never interpolating `${{ inputs.* }}` directly into `run:`). Writes `PR_BODY` to `$RUNNER_TEMP/pr-body.txt` and passes `--pr-body-file` (avoiding CLI argument-length and shell-quoting hazards). When `config_path` is provided, extracts the config from `base_sha` (`git show --end-of-options "$BASE_SHA:$CONFIG_PATH" > "$RUNNER_TEMP/test-guards-config.json"`) so untrusted PR-head config is never executed in CI. Conditionally appends `--test-cmd` and `--config` only when non-empty.

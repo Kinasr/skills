@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,13 +29,14 @@ const SHIM_SENTINEL = '# kinasr-gate-hook-shim';
 const STAMP_FILENAME = 'kinasr-gate-stamp.json';
 const MAX_STDIN_BYTES = 1024 * 1024;
 const MAX_OUTPUT_TAIL_BYTES = 256 * 1024;
+const CLOSE_GRACE_AFTER_TIMEOUT_MS = 1000;
 const WIN_CMD_NOT_FOUND_REGEX = /is not recognized as an internal or external command/i;
 const PRE_PUSH_SHIM_URL = new URL('../templates/pre-push-gate.sh', import.meta.url);
 
 const USAGE = `Usage:
-  node shared/scripts/gate-hook.mjs run [--cmd <cmd>] [--config <path>] [--cwd <dir>] [--json] [--help|-h]
-  node shared/scripts/gate-hook.mjs claude-stop [--cmd <cmd>] [--config <path>] [--cwd <dir>] [--no-cache] [--help|-h]
-  node shared/scripts/gate-hook.mjs pre-push [<remote-name> [<remote-url>]] [--cmd <cmd>] [--config <path>] [--cwd <dir>] [--help|-h]
+  node shared/scripts/gate-hook.mjs run [--cmd <cmd>] [--config <path>] [--cwd <dir>] [--timeout-ms <ms>] [--json] [--help|-h]
+  node shared/scripts/gate-hook.mjs claude-stop [--cmd <cmd>] [--config <path>] [--cwd <dir>] [--timeout-ms <ms>] [--no-cache] [--help|-h]
+  node shared/scripts/gate-hook.mjs pre-push [<remote-name> [<remote-url>]] [--cmd <cmd>] [--config <path>] [--cwd <dir>] [--timeout-ms <ms>] [--help|-h]
   node shared/scripts/gate-hook.mjs install-hook [--cmd <cmd>] [--print] [--force] [--cwd <dir>] [--help|-h]
 
 Subcommands:
@@ -45,14 +46,15 @@ Subcommands:
   install-hook  Install the cooperative pre-push shim from shared/templates/pre-push-gate.sh
 
 Options:
-  --cmd <cmd>      Gate command override (must be non-empty)
-  --config <path>  Optional JSON config file path (reads gateCmd)
-  --cwd <dir>      Working directory (default: process.cwd())
-  --json           Emit schema: 1 JSON output to stdout (run only)
-  --no-cache       Disable pass-stamp caching (claude-stop only)
-  --print          Print the pre-push shim to stdout (install-hook only)
-  --force          Replace existing/symlinked/non-local hooksPath hook (install-hook only)
-  --help, -h       Show this help text
+  --cmd <cmd>        Gate command override (must be non-empty)
+  --config <path>    Optional JSON config file path (reads gateCmd)
+  --cwd <dir>        Working directory (default: process.cwd())
+  --timeout-ms <ms>  Optional gate timeout in milliseconds (positive integer)
+  --json             Emit schema: 1 JSON output to stdout (run only)
+  --no-cache         Disable pass-stamp caching (claude-stop only)
+  --print            Print the pre-push shim to stdout (install-hook only)
+  --force            Replace existing/symlinked/non-local hooksPath hook (install-hook only)
+  --help, -h         Show this help text
 `;
 
 export function loadPrePushShim() {
@@ -188,7 +190,48 @@ function buildOutputFromTail(state) {
   return merged.subarray(start).toString('utf8');
 }
 
-function runGateCommand(gateCmd, { cwd, env = process.env }) {
+function parseTimeoutMs(raw) {
+  if (raw === undefined) return null;
+  if (typeof raw !== 'string' || !/^[1-9]\d*$/.test(raw.trim())) {
+    throw new GuardError('INVALID_TIMEOUT', `Flag --timeout-ms must be a positive integer: ${raw}`);
+  }
+  const value = Number(raw.trim());
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new GuardError('INVALID_TIMEOUT', `Flag --timeout-ms is out of range: ${raw}`);
+  }
+  return value;
+}
+
+function killProcessTreeSync(child) {
+  if (!child || !child.pid) return;
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // Ignore already-exited child.
+      }
+    }
+    return;
+  }
+
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch {
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // Ignore already-exited child.
+    }
+  }
+}
+
+function runGateCommand(gateCmd, { cwd, env = process.env, timeoutMs = null }) {
   const startedAt = Date.now();
   return new Promise((resolve, reject) => {
     const outputState = {
@@ -199,12 +242,20 @@ function runGateCommand(gateCmd, { cwd, env = process.env }) {
     };
 
     let settled = false;
+    let timedOut = false;
+    let abortedSignal = null;
+    let exitCode = null;
+    let exitSignal = null;
+    let timeoutTimer = null;
+    let graceTimer = null;
     let child;
+
     try {
       child = spawn(gateCmd, [], {
         cwd,
         env,
         shell: true,
+        detached: process.platform !== 'win32',
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -216,44 +267,65 @@ function runGateCommand(gateCmd, { cwd, env = process.env }) {
       return;
     }
 
+    const cleanupTimersAndSignals = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (graceTimer) {
+        clearTimeout(graceTimer);
+        graceTimer = null;
+      }
+      process.off('SIGINT', onSignal);
+      process.off('SIGTERM', onSignal);
+    };
+
     const finishError = (err) => {
       if (settled) return;
       settled = true;
+      cleanupTimersAndSignals();
       reject(err);
     };
 
-    child.stdout?.on('data', (chunk) => appendTailChunks(outputState, chunk));
-    child.stderr?.on('data', (chunk) => appendTailChunks(outputState, chunk));
-
-    child.on('error', (err) => {
-      const code = err?.code === 'ENOENT' || err?.code === 'EINVAL'
-        ? 'RUNNER_NOT_FOUND'
-        : 'RUNNER_EXEC_ERROR';
-      finishError(
-        new GuardError(code, `Failed to execute gate command "${gateCmd}": ${err.message}`),
-      );
-    });
-
-    child.on('close', (exitCode, signal) => {
+    const finishOutcome = (finalCode, finalSignal) => {
       if (settled) return;
       settled = true;
+      cleanupTimersAndSignals();
       const durationMs = Math.max(0, Date.now() - startedAt);
       const output = buildOutputFromTail(outputState);
 
-      if (signal) {
+      if (timedOut) {
         reject(
           new GuardError(
-            'RUNNER_EXEC_ERROR',
-            `Gate command "${gateCmd}" terminated by signal ${signal}.`,
+            'GATE_TIMEOUT',
+            `Gate command "${gateCmd}" timed out after ${timeoutMs}ms.`,
           ),
         );
         return;
       }
-      if (exitCode === 126 || exitCode === 127 || exitCode === 9009) {
+      if (abortedSignal) {
+        reject(
+          new GuardError(
+            'RUNNER_EXEC_ERROR',
+            `Gate command "${gateCmd}" aborted by ${abortedSignal}.`,
+          ),
+        );
+        return;
+      }
+      if (finalSignal) {
+        reject(
+          new GuardError(
+            'RUNNER_EXEC_ERROR',
+            `Gate command "${gateCmd}" terminated by signal ${finalSignal}.`,
+          ),
+        );
+        return;
+      }
+      if (finalCode === 126 || finalCode === 127 || finalCode === 9009) {
         reject(
           new GuardError(
             'RUNNER_NOT_FOUND',
-            `Gate runner unavailable (exit ${exitCode}): ${gateCmd}`,
+            `Gate runner unavailable (exit ${finalCode}): ${gateCmd}`,
           ),
         );
         return;
@@ -267,7 +339,7 @@ function runGateCommand(gateCmd, { cwd, env = process.env }) {
         );
         return;
       }
-      if (exitCode === null || exitCode === undefined) {
+      if (finalCode === null || finalCode === undefined) {
         reject(
           new GuardError(
             'RUNNER_EXEC_ERROR',
@@ -278,10 +350,83 @@ function runGateCommand(gateCmd, { cwd, env = process.env }) {
       }
 
       resolve({
-        exitCode,
+        exitCode: finalCode,
         durationMs,
         logTail: truncateLogTail(output),
       });
+    };
+
+    const onSignal = (sig) => {
+      abortedSignal = sig;
+      killProcessTreeSync(child);
+      try {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      } catch {
+        // Ignore stream destroy errors.
+      }
+      finishOutcome(exitCode, exitSignal);
+    };
+
+    process.once('SIGINT', onSignal);
+    process.once('SIGTERM', onSignal);
+
+    if (timeoutMs !== null) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        killProcessTreeSync(child);
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => {
+            try {
+              child.stdout?.destroy();
+              child.stderr?.destroy();
+            } catch {
+              // Ignore stream destroy errors.
+            }
+            finishOutcome(exitCode, exitSignal);
+          }, CLOSE_GRACE_AFTER_TIMEOUT_MS);
+        }
+      }, timeoutMs);
+    }
+
+    child.stdout?.on('data', (chunk) => appendTailChunks(outputState, chunk));
+    child.stderr?.on('data', (chunk) => appendTailChunks(outputState, chunk));
+
+    child.on('error', (err) => {
+      const code = err?.code === 'ENOENT' || err?.code === 'EINVAL'
+        ? 'RUNNER_NOT_FOUND'
+        : 'RUNNER_EXEC_ERROR';
+      finishError(
+        new GuardError(code, `Failed to execute gate command "${gateCmd}": ${err.message}`),
+      );
+    });
+
+    child.on('exit', (code, signal) => {
+      exitCode = code;
+      exitSignal = signal;
+      if (!timedOut && timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (!graceTimer) {
+        graceTimer = setTimeout(() => {
+          killProcessTreeSync(child);
+          try {
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+          } catch {
+            // Ignore stream destroy errors.
+          }
+          finishOutcome(exitCode, exitSignal);
+        }, CLOSE_GRACE_AFTER_TIMEOUT_MS);
+      }
+    });
+
+    child.on('close', (code, signal) => {
+      if (!settled) {
+        killProcessTreeSync(child);
+      }
+      finishOutcome(code ?? exitCode, signal ?? exitSignal);
     });
   });
 }
@@ -431,7 +576,7 @@ export function parsePrePushStdin(rawStdin) {
 async function handleRun(argv, { stdout = process.stdout, stderr = process.stderr, env = process.env } = {}) {
   const { flags } = parseArgs(argv, {
     booleanFlags: ['json', 'help'],
-    valueFlags: ['cmd', 'config', 'cwd'],
+    valueFlags: ['cmd', 'config', 'cwd', 'timeout-ms'],
     aliases: { '-h': '--help' },
     allowPositionals: false,
   });
@@ -442,6 +587,7 @@ async function handleRun(argv, { stdout = process.stdout, stderr = process.stder
   }
 
   validateCmdFlag(flags.cmd);
+  const timeoutMs = parseTimeoutMs(flags['timeout-ms']);
   const absCwd = assertExistingDirectory(flags.cwd ?? process.cwd());
   const config = flags.config !== undefined ? loadConfig(flags.config, process.cwd()) : null;
 
@@ -460,7 +606,7 @@ async function handleRun(argv, { stdout = process.stdout, stderr = process.stder
     config,
   });
 
-  const result = await runGateCommand(gateCmd, { cwd: execCwd, env });
+  const result = await runGateCommand(gateCmd, { cwd: execCwd, env, timeoutMs });
   const passed = result.exitCode === 0;
   const summary = passed
     ? `Gate passed: ${gateCmd} (${result.durationMs}ms)`
@@ -504,7 +650,7 @@ async function handleClaudeStop(
 ) {
   const { flags } = parseArgs(argv, {
     booleanFlags: ['no-cache', 'help'],
-    valueFlags: ['cmd', 'config', 'cwd'],
+    valueFlags: ['cmd', 'config', 'cwd', 'timeout-ms'],
     aliases: { '-h': '--help' },
     allowPositionals: false,
   });
@@ -515,6 +661,7 @@ async function handleClaudeStop(
   }
 
   validateCmdFlag(flags.cmd);
+  const timeoutMs = parseTimeoutMs(flags['timeout-ms']);
   const absCwd = assertExistingDirectory(flags.cwd ?? process.cwd());
   const config = flags.config !== undefined ? loadConfig(flags.config, process.cwd()) : null;
 
@@ -563,7 +710,7 @@ async function handleClaudeStop(
     }
   }
 
-  const result = await runGateCommand(gateCmd, { cwd: execCwd, env });
+  const result = await runGateCommand(gateCmd, { cwd: execCwd, env, timeoutMs });
 
   if (result.exitCode === 0) {
     if (stampEligible) {
@@ -601,7 +748,7 @@ async function handlePrePush(
 ) {
   const { flags } = parseArgs(argv, {
     booleanFlags: ['help'],
-    valueFlags: ['cmd', 'config', 'cwd'],
+    valueFlags: ['cmd', 'config', 'cwd', 'timeout-ms'],
     aliases: { '-h': '--help' },
     allowPositionals: { min: 0, max: 2 },
   });
@@ -612,6 +759,7 @@ async function handlePrePush(
   }
 
   validateCmdFlag(flags.cmd);
+  const timeoutMs = parseTimeoutMs(flags['timeout-ms']);
   const absCwd = assertExistingDirectory(flags.cwd ?? process.cwd());
   const repoCtx = resolveRepoContext(absCwd);
   const config = flags.config !== undefined ? loadConfig(flags.config, process.cwd()) : null;
@@ -635,7 +783,7 @@ async function handlePrePush(
     );
   }
 
-  const result = await runGateCommand(gateCmd, { cwd: repoCtx.repoRoot, env });
+  const result = await runGateCommand(gateCmd, { cwd: repoCtx.repoRoot, env, timeoutMs });
   if (result.exitCode === 0) {
     return EXIT_CODES.OK;
   }

@@ -22,7 +22,7 @@ const NONZERO_SHA256 = 'b'.repeat(64);
 const tempDirs = [];
 
 function makeTempDir(prefix = 'gate-hook-test-') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
   tempDirs.push(dir);
   return dir;
 }
@@ -255,6 +255,18 @@ describe('gate-hook run', () => {
       assert.equal(res.status, 4);
     }
   });
+
+  test('enforces --timeout-ms and returns GATE_TIMEOUT (exit 4)', async () => {
+    const repo = initGitRepo();
+    const slowCmd = writeHelperScript(makeTempDir(), 'slow.mjs', 'setTimeout(() => {}, 10000);\n');
+    const res = await runCli(['run', '--cwd', repo, '--cmd', slowCmd, '--timeout-ms', '200', '--json']);
+    assert.equal(res.status, 4);
+    assert.equal(JSON.parse(res.stdout).error.code, 'GATE_TIMEOUT');
+
+    const bad = await runCli(['run', '--cwd', repo, '--cmd', slowCmd, '--timeout-ms', '0', '--json']);
+    assert.equal(bad.status, 4);
+    assert.equal(JSON.parse(bad.stdout).error.code, 'INVALID_TIMEOUT');
+  });
 });
 
 describe('gate-hook claude-stop', () => {
@@ -281,13 +293,19 @@ describe('gate-hook claude-stop', () => {
 
     const emptyRes = await runCli(['claude-stop', '--cwd', repo, '--cmd', cmd], { stdin: '' });
     assert.equal(emptyRes.status, 0);
-    assert.equal(fs.realpathSync(fs.readFileSync(path.join(markerDir, 'cwd.txt'), 'utf8')), fs.realpathSync(repo));
+    assert.equal(
+      fs.realpathSync.native(fs.readFileSync(path.join(markerDir, 'cwd.txt'), 'utf8')),
+      fs.realpathSync.native(repo),
+    );
 
     const bogusCwdRes = await runCli(['claude-stop', '--cwd', repo, '--cmd', cmd, '--no-cache'], {
       stdin: JSON.stringify({ cwd: path.join(markerDir, 'does-not-exist') }),
     });
     assert.equal(bogusCwdRes.status, 0);
-    assert.equal(fs.realpathSync(fs.readFileSync(path.join(markerDir, 'cwd.txt'), 'utf8')), fs.realpathSync(repo));
+    assert.equal(
+      fs.realpathSync.native(fs.readFileSync(path.join(markerDir, 'cwd.txt'), 'utf8')),
+      fs.realpathSync.native(repo),
+    );
   });
 
   test('rejects invalid JSON, non-object JSON, and >1 MiB stdin with exit 4', async () => {

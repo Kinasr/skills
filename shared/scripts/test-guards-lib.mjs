@@ -65,6 +65,7 @@ export const DEFAULT_TEST_PATTERNS = Object.freeze([
   /_test\.go$/,
   // rust
   /(?:^|\/)tests\/.*\.rs$/,
+  /(?:^|\/)tests\.rs$/,
   /_test\.rs$/,
 ]);
 
@@ -1353,7 +1354,11 @@ function lineNumberAt(text, index) {
 export function findRustTestRanges(rawSource) {
   if (!rawSource) return [];
   const stripped = stripCommentsAndStrings(rawSource, 'rust');
-  const attrRegex = /#\[\s*cfg\s*\(\s*test\s*\)\s*\]/g;
+  if (/#!\[\s*cfg\s*\(\s*(?:test|all\s*\(\s*test\b[^)]*\))\s*\)\s*\]/.test(stripped)) {
+    const lineCount = stripped.split('\n').length;
+    return [[1, lineCount]];
+  }
+  const attrRegex = /#\[\s*cfg\s*\(\s*(?:test|all\s*\(\s*test\b[^)]*\))\s*\)\s*\]/g;
   const ranges = [];
   let searchFrom = 0;
 
@@ -1366,15 +1371,24 @@ export function findRustTestRanges(rawSource) {
     let i = match.index + match[0].length;
     let foundOpen = false;
     let aborted = false;
+    let parenDepth = 0;
+    let bracketDepth = 0;
 
     while (i < stripped.length) {
       const ch = stripped[i];
-      if (ch === ';') {
+      if (ch === '(') {
+        parenDepth += 1;
+      } else if (ch === ')' && parenDepth > 0) {
+        parenDepth -= 1;
+      } else if (ch === '[') {
+        bracketDepth += 1;
+      } else if (ch === ']' && bracketDepth > 0) {
+        bracketDepth -= 1;
+      } else if (ch === ';' && parenDepth === 0 && bracketDepth === 0) {
         aborted = true;
         searchFrom = i + 1;
         break;
-      }
-      if (ch === '{') {
+      } else if (ch === '{' && parenDepth === 0 && bracketDepth === 0) {
         foundOpen = true;
         break;
       }

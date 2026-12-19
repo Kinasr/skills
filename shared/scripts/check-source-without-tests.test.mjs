@@ -603,6 +603,25 @@ test('escapes workflow commands and control chars in stderrWrite and formatHuman
   assert.equal(stderrBuf.includes('\\n::error::rs.rs'), true, stderrBuf);
 });
 
+test('treats Rust src/**/tests.rs edits as test changes (no false WARN)', (t) => {
+  const repo = initRepo(t);
+  writeFiles(repo, {
+    'src/foo/mod.rs': 'pub fn val() -> u8 { 1 }\n#[cfg(test)]\nmod tests;\n',
+    'src/foo/tests.rs': '#[test]\nfn ok() { assert_eq!(1, 1); }\n',
+  });
+  const base = commitAll(repo, 'init rust');
+  writeFiles(repo, {
+    'src/foo/mod.rs': 'pub fn val() -> u8 { 2 }\n#[cfg(test)]\nmod tests;\n',
+    'src/foo/tests.rs': '#[test]\nfn ok() { assert_eq!(2, 2); }\n',
+  });
+  commitAll(repo, 'update mod and tests.rs');
+
+  const res = runCheckSourceWithoutTests({ base, head: 'HEAD', cwd: repo, stderrWrite: () => {} });
+  assert.equal(res.exitCode, EXIT_CODES.OK);
+  assert.equal(res.payload.status, 'PASS');
+  assert.deepEqual(res.payload.changedTestFiles, ['src/foo/tests.rs']);
+});
+
 test('Slice 2 files contain zero forbidden planner terms', () => {
   for (const filePath of [SCRIPT_PATH, TEST_PATH]) {
     const lower = fs.readFileSync(filePath, 'utf8').toLowerCase();

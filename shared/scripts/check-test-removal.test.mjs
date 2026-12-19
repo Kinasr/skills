@@ -1036,6 +1036,40 @@ test('stderrWrite escapes workflow commands on binary/symlink paths and netDelta
   assert.ok(symBase);
 });
 
+test('check-test-removal catches Rust out-of-line tests.rs, #![cfg(test)], #[cfg(all(test, ...))], [u8; 4], and punctuated placeholders', (t) => {
+  // Trailing punctuation on placeholder reasons must still be rejected.
+  for (const text of ['Test-Removal: N/A.', 'Test-Removal: TBD!', 'Test-Removal: none,']) {
+    assert.deepEqual(extractJustificationsFromText(text, 'pr-body'), [], text);
+  }
+
+  // Classifier recognizes src/**/tests.rs as test
+  assert.equal(classifyFile('src/foo/tests.rs'), 'test');
+
+  // findRustTestRanges recognizes #![cfg(test)], #[cfg(all(test, ...))], and [u8; 4] return types
+  const crateTest = '#![cfg(test)]\n#[test]\nfn ok() { assert_eq!(1, 1); }\n';
+  assert.deepEqual(findRustTestRanges(crateTest), [[1, 4]]);
+  const allCfg = '#[cfg(all(test, feature = "x"))]\nfn f() -> [u8; 4] {\n  assert_eq!(1, 1);\n  [0; 4]\n}\n';
+  assert.deepEqual(findRustTestRanges(allCfg), [[1, 5]]);
+
+  const repo = initRepo(t);
+  writeFiles(repo, {
+    'src/foo/tests.rs': '#[test]\nfn a() {\n  assert_eq!(1, 1);\n  assert_eq!(2, 2);\n}\n',
+    'src/bar/tests.rs': '#[test]\nfn b() {\n  assert_eq!(3, 3);\n}\n',
+  });
+  const base = commitAll(repo, 'add rust tests.rs');
+
+  writeFiles(repo, {
+    'src/foo/tests.rs': '#[test]\nfn a() {\n  assert_eq!(1, 1);\n}\n',
+  });
+  fs.unlinkSync(path.join(repo, 'src/bar/tests.rs'));
+  commitAll(repo, 'remove assertions and delete tests.rs');
+
+  const res = runCheckTestRemoval({ base, head: 'HEAD', cwd: repo, stderrWrite: () => {} });
+  assert.equal(res.exitCode, EXIT_CODES.FAIL);
+  const codes = res.payload.findings.map((f) => `${f.code}:${f.path}`).sort();
+  assert.deepEqual(codes, ['DELETED_TEST_FILE:src/bar/tests.rs', 'NET_ASSERTIONS_REMOVED:src/foo/tests.rs']);
+});
+
 test('Slice 1 files contain zero forbidden planner terms', () => {
   for (const filePath of [LIB_PATH, SCRIPT_PATH, TEST_PATH]) {
     const lower = fs.readFileSync(filePath, 'utf8').toLowerCase();

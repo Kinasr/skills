@@ -128,7 +128,8 @@ export function extractJustificationsFromText(rawText, source) {
     const match = JUSTIFICATION_LINE_REGEX.exec(line);
     if (!match) continue;
     const trimmed = match[1].trim();
-    if (!trimmed || PLACEHOLDER_REASONS.has(trimmed.toLowerCase())) continue;
+    const normalizedReason = trimmed.replace(/[.!,;:]+$/, '').trim().toLowerCase();
+    if (!normalizedReason || PLACEHOLDER_REASONS.has(normalizedReason)) continue;
     results.push({
       source,
       reason: trimmed.slice(0, MAX_REASON_LENGTH),
