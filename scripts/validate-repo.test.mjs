@@ -586,4 +586,28 @@ describe('path boundary, PLANNER_TERMS, --warn-skill-lines, and CLI assertions',
     assert.notEqual(runCli(['--root', root, '--warn-skill-lines']).status, 0);
     assert.notEqual(runCli(['--unknown-flag']).status, 0);
   });
+
+  it('requires skills/land and enforces shared pointer rules for land and land-loop.md', () => {
+    const missingLand = makeTempDir('missing-land-');
+    createValidManifests(missingLand);
+    createSkill(path.join(missingLand, 'skills'), 'go-ahead');
+    assert.throws(() => validateRepo(missingLand), /Missing required skill directory: skills\/land/);
+
+    const validLandRepo = createFullValidRepo(makeTempDir('valid-land-'));
+    writeFile(path.join(validLandRepo, 'shared', 'references', 'land-loop.md'), 'Run `shared/scripts/check-auto-merge.mjs` and read `shared/templates/CODING_STANDARDS.md`.\n');
+    writeFile(path.join(validLandRepo, 'shared', 'scripts', 'check-auto-merge.mjs'), 'export const ok = true;\n');
+    writeFile(path.join(validLandRepo, 'shared', 'templates', 'CODING_STANDARDS.md'), '# Standards\n');
+    createSkill(path.join(validLandRepo, 'skills'), 'land', {
+      body: 'Read `../../shared/references/land-loop.md`.',
+    });
+
+    const repoRes = validateRepo(validLandRepo);
+    assert.deepEqual(repoRes.validatedSkills, ['go-ahead', 'land']);
+    assert.equal(validateSkillDir(path.join(validLandRepo, 'skills', 'land')).skillName, 'land');
+
+    const badLandLoop = createFullValidRepo(makeTempDir('bad-land-loop-'));
+    writeFile(path.join(badLandLoop, 'shared', 'references', 'land-loop.md'), 'Bad pointer `../../shared/scripts/check-auto-merge.mjs`.\n');
+    writeFile(path.join(badLandLoop, 'shared', 'scripts', 'check-auto-merge.mjs'), 'export const ok = true;\n');
+    assert.throws(() => validateRepo(badLandLoop), /only allowed in SKILL\.md/);
+  });
 });
