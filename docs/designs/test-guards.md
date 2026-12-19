@@ -6,357 +6,472 @@
 
 ---
 
+## Overview
+
+Test Guards delivers four separate, zero-dependency Node.js 20+ CLI scripts under `shared/scripts/` (backed by one shared helper library `shared/scripts/test-guards-lib.mjs`), four copyable templates under `shared/templates/`, validator support for `shared/templates/`, and local/CI documentation in [`README.md`](../../README.md).
+
+It replaces the removed prose `tdd` discipline (not present in the current tree; recorded as superseded in `README.md` by this change) with deterministic, fast checks requiring only built-in `node:*` modules (plus Git 2.31+ for git-backed checks and `rev-parse`/`config` options such as `--end-of-options` and `--show-scope`). All scripts run across Linux, macOS, and Windows, emit distinct exit codes and bounded `schema: 1` JSON output (`--json`), and remain planner-agnostic (containing zero planner-specific terms enforced by [`scripts/validate-repo.mjs`](../../scripts/validate-repo.mjs)) and tracker-optional so developers, GitHub Actions CI, and `/land` ([#55](https://github.com/Kinasr/skills/issues/55)) can invoke them directly.
+
+---
+
 ## Objective
 
-Replace the removed prose `tdd` skill with separate, zero-dependency Node.js 20+ deterministic check scripts under `shared/scripts/` (backed by one shared helper library `shared/scripts/test-guards-lib.mjs`), copyable hook, CI, and review-time standards templates under `shared/templates/`, validator support for `shared/templates/`, and local/CI/`/land` documentation in `README.md`.
+Replace prose TDD rules with separate, zero-dependency Node.js 20+ per-check scripts under `shared/scripts/` (`check-test-removal.mjs`, `check-source-without-tests.mjs`, `check-bug-repro.mjs`, `gate-hook.mjs`, and shared helper `test-guards-lib.mjs`), copyable hook, CI, and review-time `CODING_STANDARDS.md` templates under `shared/templates/`, validator support for `shared/templates/` in [`scripts/validate-repo.mjs`](../../scripts/validate-repo.mjs), and usage docs in [`README.md`](../../README.md).
 
-Each check runs fast with built-in `node:*` modules only (requiring Git 2.31+ for git-backed checks), works on Linux, macOS, and Windows, emits deterministic exit codes and bounded `schema: 1` JSON output (`--json`), and stays planner-agnostic and tracker-optional so developers, GitHub Actions CI, and `/land` (#55) can invoke every check directly without coupling to any specific planner or issue tracker.
+---
 
-### The Problem
+## Acceptance Criteria
 
-1. **Prose TDD instructions do not prevent silent test regressions:** Models governed only by prose instructions routinely delete or weaken assertions to make failing tests pass, ship source changes with no corresponding test changes, claim work is complete without running the gate command, or submit bug fixes with regression tests that already pass on the unfixed base commit.
-2. **No shared deterministic guardrail scripts exist:** `shared/scripts/security-guard.mjs` (#53) covers secrets, key files, Sensitive Set paths, symlink/submodule modes, and Git config/hook integrity, leaving test-suite integrity and gate enforcement uncovered for local hooks, CI, and `/land` (#55).
-3. **No shared copyable template location exists:** `scripts/validate-repo.mjs` currently recognizes only `shared/references/*.md` and `shared/scripts/*.mjs` under `shared/`. Downstream skills and `README.md` need a validated `shared/templates/` directory for `CODING_STANDARDS.md`, hook configs, and reusable CI workflow templates.
+*   **AC1:** Separate per-check zero-dependency Node.js 20+ scripts live under `shared/scripts/` (gate hook runner/installer, bug repro-first check, test-removal justification check, and source-without-tests warning check, plus shared helper `test-guards-lib.mjs`), each with `node --test` unit tests and documented local and CI usage.
+*   **AC2:** The test-removal justification check fails (`exit 1`) when a test file is deleted or a changed test file has a net-removed assertion (across built-in JS/TS, Python, Go, and Rust defaults or configured overrides) without a valid `Test-Removal: <reason>` line in the PR body or a commit trailer, and passes (`exit 0`) when a non-empty reason is supplied.
+*   **AC3:** The repro-first check for `bug` PRs overlays the PR's added/changed test files onto `base_sha` in an isolated worktree and runs the configured/detected test command: it fails (`exit 1`) if those tests already pass on `base_sha`, fail on `HEAD`, or if no test files changed, and passes (`exit 0`) when they fail on `base_sha` and pass on `HEAD`.
+*   **AC4:** The source-without-tests check warns (non-blocking `exit 0`, `status: "WARN"`) when source files are added or modified without any test file being added or modified across built-in JS/TS, Python, Go, and Rust defaults or configured overrides.
+*   **AC5:** Copyable templates live under `shared/templates/` for: (a) a Claude Code `Stop` hook config (running the configurable gate command, default `npm run gate`, with `stop_hook_active` loop guard), (b) a cooperative Git `pre-push` hook shim, and (c) a reusable GitHub Actions workflow running the PR checks.
+*   **AC6:** `shared/templates/CODING_STANDARDS.md` covers the 5 review-time rules (highest seam, one test per invariant, deleting/updating obsolete tests only with a `Test-Removal:` reason, no tautological assertions, and no mock drift) and is linked from [`README.md`](../../README.md).
+*   **AC7:** [`scripts/validate-repo.mjs`](../../scripts/validate-repo.mjs) (and [`scripts/validate-repo.test.mjs`](../../scripts/validate-repo.test.mjs)) validates `shared/templates/` pointers alongside `shared/references/` and `shared/scripts/`, enforces zero symlinks and zero planner-only terms across `shared/**`, and [`.github/workflows/validate.yml`](../../.github/workflows/validate.yml) runs all new unit tests explicitly in CI across Linux, macOS, and Windows.
 
-### Goals & Non-Goals
+---
 
-*   **Goals:**
-    *   Deliver separate per-check ES module scripts under `shared/scripts/`: `check-test-removal.mjs`, `check-source-without-tests.mjs`, `check-bug-repro.mjs`, and `gate-hook.mjs`, sharing hardened Git, diff, config, and multi-language classification utilities in `shared/scripts/test-guards-lib.mjs`.
-    *   Provide built-in defaults for **JS/TS**, **Python**, **Go**, and **Rust** test-file classification and assertion counting, with configurable JSON/CLI overrides for custom repositories.
-    *   Ship copyable templates under `shared/templates/`: `claude-stop-hook.json`, `pre-push-gate.sh`, `test-guards.yml`, and `CODING_STANDARDS.md`.
-    *   Extend `scripts/validate-repo.mjs` to validate `shared/templates/` pointers (`.md`, `.json`, `.sh`, `.yml`, `.yaml`), keep zero symlinks and zero planner-only terms across `shared/**`, update `.github/workflows/validate.yml` with explicit Windows-safe test paths, and link `shared/templates/CODING_STANDARDS.md` and `docs/designs/test-guards.md` from `README.md`.
-*   **Non-Goals:**
-    *   Full AST parsing per language (no tree-sitter, TypeScript compiler, or Python/Go/Rust binaries required — line/token-aware regex scanning handles common idioms fast with zero dependencies, and config overrides cover repository-specific helpers).
-    *   Requiring any external npm dependency, tracker CLI (`gh`/`glab`), or specific test runner.
-    *   Replacing `security-guard.mjs` (#53) or creating a standalone `test-guards` skill (this ticket delivers the shared scripts and templates consumed directly and by `/land` #55).
-    *   Hard-failing PRs on source-without-tests (that check warns with exit `0` by design).
+## The Problem
 
-### Component Architecture
+1.  **Prose TDD instructions do not prevent silent test regressions:** Coding agents governed only by prose instructions can delete or comment out assertions to turn failing tests green, edit source files with no test changes, claim completion without running the gate command, or submit bug fixes with regression tests that already pass on the unfixed base commit.
+2.  **No shared deterministic test-guard scripts exist:** [`shared/scripts/security-guard.mjs`](../../shared/scripts/security-guard.mjs) ([#53](https://github.com/Kinasr/skills/issues/53)) covers secrets, key files, Sensitive Set paths (`.env*`, `AGENTS.md`, `CLAUDE.md`, `.agents/`, `.claude/`, `.githooks/`, `.github/workflows/`, `.github/actions/`, `.gitattributes`, `.gitmodules`), symlink/submodule modes (`120000`/`160000`), and Git config/hook integrity drift (changes to local/worktree Git config, `info/exclude`, `info/attributes`, or hooks). Test-suite integrity and gate enforcement remain uncovered for local hooks, CI, and `/land` ([#55](https://github.com/Kinasr/skills/issues/55)).
+3.  **No validated shared template directory exists:** [`scripts/validate-repo.mjs`](../../scripts/validate-repo.mjs) recognizes only `shared/references/*.md` and `shared/scripts/*.mjs`. Downstream workflows and [`README.md`](../../README.md) need a validated flat `shared/templates/` directory for `CODING_STANDARDS.md`, hook configs, and reusable CI workflows.
+
+---
+
+## Goals & Non-Goals
+
+### Goals
+
+*   Deliver four separate per-check ES module scripts (`check-test-removal.mjs`, `check-source-without-tests.mjs`, `check-bug-repro.mjs`, `gate-hook.mjs`) backed by `test-guards-lib.mjs` under `shared/scripts/`.
+*   Provide built-in multi-language defaults for **JS/TS**, **Python**, **Go**, and **Rust**, with explicit `--config <path>` JSON overrides.
+*   Keep [`shared/scripts/security-guard.mjs`](../../shared/scripts/security-guard.mjs) completely untouched to preserve its single-file packaging contract; mirror only the minimal Git hardening subset inside `test-guards-lib.mjs`.
+*   Ship four copyable templates under `shared/templates/`: `CODING_STANDARDS.md`, `claude-stop-hook.json`, `pre-push-gate.sh`, and `test-guards.yml` (`gate-hook.mjs` loads `shared/templates/pre-push-gate.sh` directly as the single source of truth).
+*   Extend [`scripts/validate-repo.mjs`](../../scripts/validate-repo.mjs), [`.github/workflows/validate.yml`](../../.github/workflows/validate.yml), and [`README.md`](../../README.md).
+
+### Non-Goals
+
+*   Full AST parsing per language (zero external dependencies; a compact character-state comment/string scanner plus regex assertion matching handles common idioms fast).
+*   Requiring any npm dependency, tracker CLI (`gh`/`glab`), or specific test runner.
+*   Creating a standalone `test-guards` skill or modifying [`shared/scripts/security-guard.mjs`](../../shared/scripts/security-guard.mjs).
+*   Hard-failing PRs on `check-source-without-tests.mjs` (that check always exits `0` on `WARN`).
+
+---
+
+## Critical User Journeys (CUJs)
+
+### CUJ 1: Catching Unjustified Assertion Removal in CI or `/land`
+
+*   **Given:** A PR deletes a test file, renames a test file to a non-test path, comments out assertions with `/* ... */`, or removes assertions without adding replacements.
+*   **When:** CI (or `/land`) invokes `node shared/scripts/check-test-removal.mjs --base <base> --head <head> --pr-body-file <file> --json`.
+*   **Then:** Without a valid `Test-Removal: <reason>` line outside fenced code blocks, HTML comments, and indented code blocks (in PR body or a commit in `<base>..<head>`), it exits `1` (`status: "FAIL"`) listing each violation. With a non-empty reason, it exits `0` (`status: "PASS"`, `justified: true`) while still reporting the findings and `justifications[]` for human reviewers.
+
+### CUJ 2: Verifying Repro-First Discipline on a `bug` PR
+
+*   **Given:** A PR for a `bug` ticket fixes a defect and adds or edits a test file covering the bug.
+*   **When:** CI (or `/land`) invokes `node shared/scripts/check-bug-repro.mjs --base <base> --head <head> --ticket-type bug --json`.
+*   **Then:** It runs the test command on `HEAD` (must pass) and on an isolated detached `os.tmpdir()` worktree at `merge-base` with only the PR's added/modified test files (plus any `--extra-path` regular files) overlaid (must fail with a non-runner/non-timeout error). It exits `0` only if both hold, `1` if tests already pass on `base`, fail on `HEAD`, or no test files changed, and `4` on invalid config, missing runner, `ENOENT`, `pytest` exit `5` (no tests collected), or timeout.
+
+### CUJ 3: Non-Blocking Source-Without-Tests Signal
+
+*   **Given:** A PR modifies source files (`A`/`M`/`T`) without adding or modifying any test file (and no inline Rust `#[cfg(test)]` edits).
+*   **When:** CI or a developer invokes `node shared/scripts/check-source-without-tests.mjs --base <base> --head <head> --json`.
+*   **Then:** It exits `0` with `status: "WARN"` listing the changed source files so CI can emit a `::warning::` annotation without blocking merges.
+
+### CUJ 4: Local Gate Enforcement via Claude Code `Stop` & Git `pre-push` Hooks
+
+*   **Given:** A developer installs `shared/templates/claude-stop-hook.json` in `.claude/settings.json` (or `~/.claude/settings.json`) and/or runs `node <plugin-root>/shared/scripts/gate-hook.mjs install-hook`.
+*   **When:** Claude attempts to stop after editing code or the developer runs `git push` (non-delete ref updates).
+*   **Then:** The gate command (default `npm run gate`) runs unless skipped by `stop_hook_active: true` (preventing infinite loops), an unchanged clean-tree pass stamp (`claude-stop` only unless `--no-cache`), or empty/delete-only `pre-push` stdin. Failures block stopping via Claude's JSON `{ "decision": "block", "reason": "..." }` response or abort `git push` with exit `1` (cooperatively bypassable via `git push --no-verify`).
+
+---
+
+## Technical Plan
+
+### 1. Component Architecture
 
 ```text
-  Local Dev / Claude Code      CI (GitHub Actions)       /land (#55)
-     │                            │                         │
-     │ Stop / pre-push hook       │ reusable workflow       │ --json CLI calls
-     ▼                            ▼                         ▼
-  ┌─────────────────────┐  ┌──────────────────────┐  ┌─────────────────────────┐
-  │ gate-hook.mjs       │  │ check-test-removal   │  │ check-source-without-   │
-  │ run / claude-stop / │  │ .mjs                 │  │ tests.mjs               │
-  │ pre-push /          │  │ (exit 0 / 1 / 4)     │  │ (exit 0 PASS|WARN / 4)  │
-  │ install-hook        │  └──────────┬───────────┘  └────────────┬────────────┘
-  └─────────────────────┘             │                           │
-  ┌─────────────────────┐             └─────────────┬─────────────┘
-  │ check-bug-repro.mjs │                           ▼
-  │ (exit 0 / 1 / 4)    ├────────────────► test-guards-lib.mjs
-  └─────────────────────┘                  (hardened git, diff parser,
-                                            config loader, multi-lang
-                                            classifiers & assertion regexes)
+  Local Dev / Claude Code        CI (GitHub Actions)       /land (#55)
+     │                              │                         │
+     │ Stop / pre-push hook         │ reusable workflow       │ --json CLI calls
+     ▼                              ▼                         ▼
+  ┌──────────────────────┐  ┌──────────────────────┐  ┌─────────────────────────┐
+  │ gate-hook.mjs        │  │ check-test-removal   │  │ check-source-without-   │
+  │ run / claude-stop /  │  │ .mjs                 │  │ tests.mjs               │
+  │ pre-push /           │  │ (exit 0 / 1 / 4)     │  │ (exit 0 PASS|WARN / 4)  │
+  │ install-hook         │  └──────────┬───────────┘  └────────────┬────────────┘
+  └──────────┬───────────┘             │                           │
+             │              ┌──────────┴───────────┐               │
+             └─────────────►│ check-bug-repro.mjs  │               │
+                            │ (exit 0 / 1 / 4)     │               │
+                            └──────────┬───────────┘               │
+                                       ▼                           ▼
+                                 test-guards-lib.mjs
+                                 (hardened git, merge-base, config loader,
+                                  character-state comment/string scanner,
+                                  multi-lang classifiers, JSON envelope)
 
-  shared/templates/
-   ├── CODING_STANDARDS.md     (review-time standards linked from README.md)
-   ├── claude-stop-hook.json   (Claude Code Stop hook config snippet)
-   ├── pre-push-gate.sh        (POSIX pre-push shim reference matching gate-hook.mjs)
-   └── test-guards.yml         (reusable GitHub Actions workflow template)
+  shared/templates/ (flat directory; no subdirectories)
+   ├── CODING_STANDARDS.md      (5 review-time standards; linked from README.md)
+   ├── claude-stop-hook.json    (Claude Code Stop hook config snippet)
+   ├── pre-push-gate.sh         (single source of truth loaded by gate-hook.mjs)
+   └── test-guards.yml          (reusable GitHub Actions workflow template)
 ```
 
-### Shared Helper Library (`shared/scripts/test-guards-lib.mjs`)
+### 2. Exit-Code Contract & Boundary with `security-guard.mjs`
 
-Imports only built-in `node:*` modules (`node:child_process`, `node:fs`, `node:os`, `node:path`). Exports:
+| Exit Code | Constant | Meaning |
+| --- | --- | --- |
+| `0` | `EXIT_CODES.OK` | Check passed, warned non-blockingly (`WARN`), skipped cleanly (`SKIPPED`), or `claude-stop` issued a JSON `decision: "block"` response |
+| `1` | `EXIT_CODES.FAIL` | Blocking check failure (`DELETED_TEST_FILE`, `NET_ASSERTIONS_REMOVED`, `NO_TEST_FILES_CHANGED`, `HEAD_TESTS_FAILED`, `BASE_TESTS_PASSED`, or non-zero gate failure in `run` / `pre-push`) |
+| `4` | `EXIT_CODES.ERROR` | Operational/input error (bad flags, invalid `--config`, missing/non-commit ref, Git `< 2.31`, bare repo, `ENOENT`/timeout/missing runner, `pytest` exit `5`, symlink/gitlink overlay, existing `pre-push` hook without `--force`, invalid JSON stdin) |
 
-1. **Exit Codes & Schema:**
-   * `EXIT_CODES = { OK: 0, FAIL: 1, ERROR: 4 }` (mirrors `security-guard.mjs` convention; `2` stays reserved for Git integrity drift).
-   * `SCHEMA_VERSION = 1`.
-   * `MAX_FINDINGS = 50` (deterministic truncation with `truncated: boolean` and `totalFindings: number`).
-2. **Hardened Git Execution:**
-   * Reuses the hardened prefix flags from `security-guard.mjs`: `--no-optional-locks`, `--no-replace-objects`, `-c core.quotepath=false`, `-c color.ui=never`, `-c core.fsmonitor=false`, `-c diff.noprefix=false`, `-c diff.mnemonicPrefix=false`, `-c diff.relative=false`, `-c diff.ignoreSubmodules=none`, `-c log.showSignature=false`.
-   * Uses `spawnSync` with `maxBuffer: 64 * 1024 * 1024` (64 MiB), `encoding: 'utf8'`, `windowsHide: true`, and explicit argument arrays (never shell string interpolation for file paths, refs, or config values).
-   * Helper functions: `resolveRepoRoot(cwd)`, `resolveBaseHead(cwd, { base, head })` (defaults `head` to `'HEAD'`, `base` to explicit `--base` else fails with exit `4` if missing — never guesses silently when comparing refs), `listChangedFiles(cwd, base, head)` using `git diff --name-status --no-renames -z <base> <head>`, `getFileDiff(cwd, base, head, filePath)` using `git diff --unified=0 --no-ext-diff --no-textconv --no-renames <base> <head> -- <filePath>`, `getFileAtRef(cwd, ref, filePath)` using `git show <ref>:<filePath>`, and `getCommitTrailers(cwd, base, head)` using `git log --format=%B%x1e <base>..<head>`.
-   * Path normalization: POSIX `/` separators, strips leading `./`, rejects empty paths, NUL bytes, absolute paths, and `..` traversal segments.
-3. **Config Loading (`--config <path>`):**
-   * Optional JSON config file (default: none — built-in defaults apply out of the box). Rejects unreadable/malformed JSON or invalid regex/pattern entries with exit `4`.
-   * Supported keys (all optional, validated strictly):
-     * `testPatterns`: array of regex strings matching repo-relative POSIX paths (overrides or extends built-in test-file matchers depending on `extendDefaults: boolean`, default `true`).
-     * `sourcePatterns`: array of regex strings matching repo-relative POSIX paths.
-     * `ignorePatterns`: array of regex strings excluded from both source and test classification (e.g., docs, markdown, lockfiles, generated files, snapshots).
-     * `assertionPatterns`: `{ js?: string[], python?: string[], go?: string[], rust?: string[], custom?: string[] }` (array of regex strings counted per line; `custom` applies to any test file regardless of extension).
-     * `gateCmd`: string (used by `gate-hook.mjs`, default `npm run gate`).
-     * `testCmd`: string (used by `check-bug-repro.mjs`).
-     * `reproTimeoutMs`: positive integer (default `300000`, 5 minutes).
-   * All custom regex strings are checked for compilation errors and rejected with exit `4` if invalid; `RegExp` flags are locked to non-stateful (`'m'` or none — never `'g'`/`'y'` when used with `.test()`).
-4. **Built-in Multi-Language Defaults (JS/TS, Python, Go, Rust):**
-   * **Ignored non-source paths** (never trigger `source-without-tests`): `*.md`, `*.txt`, `*.rst`, `*.json`, `*.yaml`, `*.yml`, `*.toml`, `*.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `Cargo.lock`, `go.sum`, `poetry.lock`, `LICENSE*`, `.gitignore`, `.gitattributes`, `.editorconfig`, `.github/**`, `.agents/**`, `.claude/**`, `docs/**`, `*.snap`, `*.svg`, `*.png`, `*.jpg`, `*.jpeg`, `*.gif`, `*.ico`, `*.pdf`, `*.woff*`, `*.ttf`.
-   * **Built-in Test File Patterns:**
-     * **JS/TS:** `(^|/)(__tests__|tests?)/.*\.(mjs|cjs|js|jsx|mts|cts|ts|tsx)$`, `\.(test|spec)\.(mjs|cjs|js|jsx|mts|cts|ts|tsx)$`.
-     * **Python:** `(^|/)test_[^/]*\.py$`, `_test\.py$`, `(^|/)tests?/.*\.py$` (excluding `(^|/)conftest\.py$` and `(^|/)__init__\.py$` so shared fixture/package helper edits do not trigger false deleted-test failures or count as tests).
-     * **Go:** `_test\.go$`.
-     * **Rust:** `(^|/)tests/.*\.rs$`, `_test\.rs$`. *(Note: Rust unit tests inside `src/*.rs` with `#[cfg(test)]` are handled specifically: in `check-test-removal.mjs`, any `.rs` file whose diff removes `#[test]` / `#[tokio::test]` / assertion macros is inspected; in `check-source-without-tests.mjs`, a modified `.rs` file containing `#[cfg(test)]` in its added diff lines counts as also changing tests so idiomatic Rust inline tests do not falsely warn.)*
-   * **Built-in Source File Patterns:**
-     * **JS/TS:** `\.(mjs|cjs|js|jsx|mts|cts|ts|tsx)$` (not matching test patterns or ignored paths).
-     * **Python:** `\.py$` (not matching test patterns or ignored paths).
-     * **Go:** `\.go$` (not matching `_test.go`).
-     * **Rust:** `\.rs$` (not matching test patterns).
-   * **Built-in Assertion Patterns (comment-stripped line scan per language):**
-     * Strip single-line comments (`//` for JS/TS/Go/Rust, `#` for Python) and skip blank lines and pure `import`/`use`/`from` lines before counting so commented-out assertions or imports do not distort net counts.
-     * **JS/TS:** `\bexpect\s*\(`, `\bassert(?:\.[A-Za-z0-9_]+)?\s*\(`, `\bshould(?:\.[A-Za-z0-9_]+)?\s*\(`.
-     * **Python:** `^\s*assert\b`, `\bself\.assert[A-Za-z0-9_]*\s*\(`, `\bpytest\.raises\s*\(`, `\bpytest\.warns\s*\(`, `\bpytest\.approx\s*\(`.
-     * **Go:** `\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(`, `\bassert\.[A-Za-z0-9_]+\s*\(`, `\brequire\.[A-Za-z0-9_]+\s*\(`.
-     * **Rust:** `\bassert!\s*\(`, `\bassert_eq!\s*\(`, `\bassert_ne!\s*\(`, `\bdebug_assert(?:_eq|_ne)?!\s*\(`, `#\[should_panic\b`.
-     * **Count semantics:** For each hunk line (`+` added / `-` removed, excluding `+++`/`---` file headers), sum occurrences of matching assertion tokens across that language's regex set (matching non-overlapping hits per line with a per-call global clone, so two `expect(...)` calls on one line count as `2`, and refactoring `expect(a).toBe(1)` to `expect(a).toEqual(1)` yields `removed=1, added=1, net=0`).
-5. **Argument Parsing & Output Formatting:**
-   * Strict manual `argv` parser (supports `--flag value` and `--flag=value`; rejects unknown flags or missing values with exit `4`).
-   * Deterministic `--json` envelope:
-     ```json
-     {
-       "schema": 1,
-       "check": "<check-name>",
-       "status": "PASS | WARN | FAIL | SKIPPED | ERROR",
-       "summary": "<one-line human summary>",
-       "base": "<ref|null>",
-       "head": "<ref|null>",
-       "findings": [],
-       "totalFindings": 0,
-       "truncated": false
-     }
-     ```
-   * Human-readable text output by default (one concise header line + bulleted findings); `--json` writes only valid JSON to `stdout` and errors/notices to `stderr`.
-   * `--help` exits `0` with usage summary.
+*   **Exit `2` remains reserved** for Git integrity drift / `REVIEWER_WRITE` in [`shared/scripts/security-guard.mjs`](../../shared/scripts/security-guard.mjs).
+*   **Single-file boundary:** `shared/scripts/security-guard.mjs` is intentionally left untouched (preserving its zero-relative-import single-file invariant). `test-guards-lib.mjs` mirrors only the minimal unexported helpers needed (`GIT_GLOBAL_PREFIX` including `-c core.bigFileThreshold=512m`, `GIT_DIFF_SUFFIX` including `--src-prefix=a/` and `--dst-prefix=b/`, `checkGitVersion` >= 2.31, bare-repo check, `normalizeRepoPath`, `getConfiguredHooksPath`, `isVersionedCachePath`, and `isMainModule` using `node:url`).
+*   **Distinct `schema: 1` envelope rationale:** `security-guard.mjs` emits `{ schema, status, guardExitCode, mode, overridesApplied, totalFindings, truncated, findings }` for snapshot-backed security scans. Test Guards defines a check-oriented `schema: 1` envelope so `/land` (#55) can parse all four stateless test checks uniformly (exact schema in §4).
 
-### Per-Check CLI Contracts
+### 3. Shared Helper Library (`shared/scripts/test-guards-lib.mjs`)
 
-#### 1. `shared/scripts/check-test-removal.mjs` (`AC1`, `AC2`)
+Imports only built-in `node:*` modules: `node:child_process`, `node:crypto`, `node:fs`, `node:os`, `node:path`, `node:url`. Exports:
 
-Detects deleted test files and changed test files with net-removed assertions, requiring a non-empty `Test-Removal: <reason>` justification in either the PR body or a commit trailer in `<base>..<head>`.
+1.  **Constants:** `EXIT_CODES` (`{ OK: 0, FAIL: 1, ERROR: 4 }`), `SCHEMA_VERSION` (`1`), `MAX_FINDINGS` (`50`), `MAX_LOG_TAIL_LINES` (`40`), `MAX_LOG_TAIL_BYTES` (`12288`), `MAX_TEXT_BLOB_BYTES` (`2 * 1024 * 1024`), `ZERO_OID_REGEX` (`/^0{40}(?:0{24})?$/`), `HEX_OID_REGEX` (`/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i`).
+2.  **Hardened Git Helpers:**
+    *   `GIT_GLOBAL_PREFIX`: `['--no-optional-locks', '--no-replace-objects', '-c', 'core.quotepath=false', '-c', 'color.ui=never', '-c', 'core.fsmonitor=false', '-c', 'core.bigFileThreshold=512m', '-c', 'diff.noprefix=false', '-c', 'diff.mnemonicPrefix=false', '-c', 'diff.relative=false', '-c', 'diff.ignoreSubmodules=none', '-c', 'log.showSignature=false']`.
+    *   `GIT_DIFF_SUFFIX`: `['--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/']`.
+    *   Every `spawnSync('git', ...)` call uses `windowsHide: true`, explicit arg arrays (no shell), `maxBuffer: 64 * 1024 * 1024` (catching `ENOBUFS` and throwing a descriptive exit-`4` error), and `--end-of-options` before user-supplied refs/ranges.
+    *   `checkGitVersion(cwd)`: enforces Git `>= 2.31` (exit `4` otherwise).
+    *   `resolveRepoContext(cwd)`: verifies Git `>= 2.31`, rejects bare repos (`git rev-parse --is-bare-repository === 'true'`), resolves `repoRoot` (`--show-toplevel`), `gitDir` (`--git-dir`), `gitCommonDir` (`--git-common-dir`), and `configuredHooksPath` via `git config --type=path --show-scope --get --null core.hooksPath` (mirroring `security-guard.mjs`: returns `{ path, scope }` or `null`).
+    *   `resolveBaseHead(cwd, { base, head = 'HEAD', exactBase = false })`: verifies both refs with `git rev-parse --verify --end-of-options <ref>^{commit}` (rejecting missing or flag-like invalid refs with exit `4`). Unless `exactBase` is `true`, computes `effectiveBase` via `git merge-base --end-of-options <baseSha> <headSha>` so upstream advances on `main` never create reverse diffs or spurious `DELETED_TEST_FILE` hits. Returns `{ baseRef, headRef, baseSha, headSha, effectiveBase }`.
+    *   `listChangedFiles(cwd, baseSha, headSha, { detectRenames = false } = {})`: runs `git diff --name-status [--no-renames | -M90%] -z <GIT_DIFF_SUFFIX> --end-of-options <baseSha> <headSha>`. Parses NUL-delimited tokens cleanly; for `R<score>` entries (when `detectRenames: true`), consumes two path tokens (`oldPath`, `newPath`) returning `{ status: 'R', similarity, oldPath, path: newPath }`; for `D`/`A`/`M`/`T`, returns `{ status, path, oldPath: null }`.
+    *   `getFileModesAtRef(cwd, ref, paths)`: inspects blob modes via `git ls-tree -z --end-of-options <ref> -- <paths...>` so `120000` (symlink) and `160000` (gitlink/submodule) are detected accurately.
+    *   `getFileBufferAtRef(cwd, ref, filePath)`: runs `git show --end-of-options <ref>:<filePath>` with `encoding: null` returning a raw `Buffer` (preserving binary fixtures untouched).
+    *   `getCommitMessages(cwd, baseSha, headSha)`: runs `git log -z --format=%H%x1f%B --end-of-options <baseSha>..<headSha>`, returning `[{ sha, shortSha: sha.slice(0, 7), message }]`.
+    *   `normalizeRepoPath(rawPath)`: normalizes `\` to `/`, strips leading `./`, rejects empty strings, NUL bytes, drive letters/absolute paths, and `..` segments.
+    *   `isMainModule(metaUrl, argv1)`, `isVersionedCachePath(scriptPath)`, `truncateLogTail(rawText)` (strips ANSI escape codes, keeps last `40` lines AND last `12288` UTF-8 bytes, prepending `[...truncated]\n` if truncated).
+3.  **Strict Config Loader (`loadConfig(configPath)`):**
+    *   No default auto-discovered config filename; config is loaded only when `--config <path>` is passed (resolved relative to `process.cwd()`).
+    *   Validation rules (any violation exits `4`):
+        *   Root must be a plain JSON object; unknown keys rejected.
+        *   `extendDefaults`: optional `boolean` (default `true`). Governs **all** pattern keys (`testPatterns`, `sourcePatterns`, `ignorePatterns`, and `assertionPatterns.{js,python,go,rust}`). When `false`, only explicitly supplied arrays are active (missing keys default to empty `[]`).
+        *   `testPatterns`, `sourcePatterns`, `ignorePatterns`: optional arrays of non-empty valid regex strings compiled with no `g`/`y` flags.
+        *   `assertionPatterns`: optional plain object allowing only keys `js`, `python`, `go`, `rust`, `custom` (each an array of non-empty valid regex strings; `custom` applies to every test file regardless of language).
+        *   `gateCmd`, `testCmd`: optional non-empty strings.
+        *   `reproTimeoutMs`: optional positive integer (`>= 1`).
+    *   **Classification precedence (`classifyFile(repoPath, config)`):** `ignorePatterns` > `testPatterns` > `sourcePatterns` > `other` (exception: a custom `testPatterns` entry explicitly matches even if its extension would otherwise match a built-in non-code ignore rule only when `ignorePatterns` doesn't match it; document clearly that `ignorePatterns` always wins, so repos using YAML/JSON test files override `ignorePatterns` when `extendDefaults: false` or match non-ignored paths).
+4.  **Built-in Multi-Language Defaults (Exact Regexes):**
+    *   **Built-in `ignorePatterns` (case-insensitive on basenames where noted, anchored to repo-relative POSIX paths):**
+        *   `/\.(?:md|txt|rst|json|ya?ml|toml|lock|snap|svg|png|jpe?g|gif|ico|pdf|woff2?|ttf)$/i`
+        *   `/(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|poetry\.lock|\.gitignore|\.gitattributes|\.editorconfig)$/i`
+        *   `/(?:^|\/)LICENSE(?:\.[A-Za-z0-9_-]+)?$/i`
+        *   `/^(?:\.github|\.agents|\.claude|docs)\//`
+        *   `/(?:^|\/)(?:conftest\.py|__init__\.py)$/` (Python fixture/package helpers excluded from both test and source classification)
+    *   **Built-in `testPatterns`:**
+        *   `js`: `/(?:^|\/)(?:__tests__|tests?)\/.*\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx)$/i`, `/\.(?:test|spec)\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx)$/i`
+        *   `python`: `/(?:^|\/)test_[^/]*\.py$/`, `/_test\.py$/`, `/(?:^|\/)tests?\/.*\.py$/`
+        *   `go`: `/_test\.go$/`
+        *   `rust`: `/(?:^|\/)tests\/.*\.rs$/`, `/_test\.rs$/`
+        *   *(Note: helper/fixture files under `tests/` in JS/TS/Go/Rust can be excluded via `ignorePatterns` in `--config` if desired.)*
+    *   **Built-in `sourcePatterns`:**
+        *   `js`: `/\.(?:mjs|cjs|js|jsx|mts|cts|ts|tsx)$/i`
+        *   `python`: `/\.py$/`
+        *   `go`: `/\.go$/`
+        *   `rust`: `/\.rs$/`
+    *   **Language Detection (`detectLanguage(repoPath)`):** returns `'js' | 'python' | 'go' | 'rust' | 'other'`. For `'other'` test files (matched via custom `testPatterns`), only `assertionPatterns.custom` runs.
+    *   **Character-State Code Stripper (`stripCommentsAndStrings(source, language)`):**
+        *   Zero-dependency single-pass scanner replacing comment interiors and string literal interiors with spaces while preserving newlines (so line numbers remain exact for `#[cfg(test)]` spans and Python `^\s*assert\b`!).
+        *   Handles: JS/TS/Go/Rust `//` line comments, `/* ... */` block comments, `"..."` / `'...'` with `\` escapes, JS template literals `` `...` `` (keeping `${...}` code active), Go raw strings `` `...` ``; Python `#` line comments, `"""..."""` / `'''...'''` triple-quoted strings, and `"..."` / `'...'` strings. (Residual JS regex-literal vs. division edge cases are noted in `## Risks & Limits`.)
+        *   Also provides `isImportOnlyLine(line, language)` (JS: `/^\s*(?:import|export\s+\*?\s*from)\b/`, Python: `/^\s*(?:import|from)\s+/`, Go: `/^\s*import\b/`, Rust: `/^\s*use\s+/`).
+        *   Also provides `findRustTestRanges(rawSource)` returning line ranges (`[startLine, endLine]`, 1-based inclusive) covered by `#[cfg(test)]` modules (brace-depth tracked on comment/string-stripped code) so inline Rust tests inside `src/*.rs` are handled accurately without flagging production `assert!` / `debug_assert!`!
+    *   **Built-in `assertionPatterns` (applied per non-import line on stripped code, counting all non-overlapping matches via per-call `g` clone):**
+        *   `js`: `/\bexpect\s*\(/`, `/\bassert(?:\.[A-Za-z0-9_]+)?\s*\(/`, `/\bshould(?:\.[A-Za-z0-9_]+)?\s*\(/`
+        *   `python`: `/^\s*assert\b/`, `/\bself\.assert[A-Za-z0-9_]*\s*\(/`, `/\bpytest\.(?:raises|warns|approx)\s*\(/`
+        *   `go`: `/\bt\.(?:Error|Errorf|Fatal|Fatalf|Fail|FailNow)\s*\(/`, `/\b(?:assert|require)\.[A-Za-z0-9_]+\s*\(/`
+        *   `rust`: `/\bassert!\s*\(/`, `/\bassert_eq!\s*\(/`, `/\bassert_ne!\s*\(/`, `/\bdebug_assert(?:_eq|_ne)?!\s*\(/`, `/#\[should_panic\b/`, `/#\[(?:[A-Za-z0-9_]+::)*test\b/`
+        *   *(For non-test `.rs` files such as `src/*.rs`, assertion counting restricts strictly to lines inside `findRustTestRanges()`.)*
 
-*   **CLI Flags:**
-    * `--base <ref>` (required unless `--help`)
-    * `--head <ref>` (default `HEAD`)
-    * `--cwd <dir>` (default `process.cwd()`)
-    * `--config <path>` (optional JSON config)
-    * `--pr-body <text>` (optional PR body text; avoid shell-quoting issues in CI by preferring `--pr-body-file` or `PR_BODY` env var)
-    * `--pr-body-file <path>` (optional file containing PR body)
-    * `--json` (emit JSON envelope)
-    * `--help`
+### 4. Exact `--json` Output Contract (`schema: 1`)
+
+When `--json` is passed, **every** exit code — including exit `4` (`ERROR`) — writes exactly one valid JSON object to `stdout` (no duplicate prose error on `stderr`; warnings/notices may go to `stderr`):
+
+```json
+{
+  "schema": 1,
+  "check": "check-test-removal | check-source-without-tests | check-bug-repro | gate-hook",
+  "status": "PASS | WARN | FAIL | SKIPPED | ERROR",
+  "summary": "<one-line human summary>",
+  "base": "<resolved effectiveBase sha | null>",
+  "head": "<resolved headSha | null>",
+  "findings": [],
+  "totalFindings": 0,
+  "truncated": false,
+  "error": null
+}
+```
+
+*   On exit `4` (`ERROR`): `status: "ERROR"`, `error: { code: "<ERROR_CODE>", message: "<concise message>" }`, `findings: []`, `totalFindings: 0`, `truncated: false`.
+*   **Per-check `findings[]` item shape, sort order, and extra top-level fields:**
+
+| Script (`check`) | `findings[]` Fields (Sorted Deterministically Before Cap 50) | Extra Top-Level Fields |
+| --- | --- | --- |
+| `check-test-removal` | `{ code: "DELETED_TEST_FILE" \| "NET_ASSERTIONS_REMOVED", path, oldPath, language, baseAssertions, headAssertions, netDelta, message }` sorted by `(code, path)` | `justified: boolean`, `justifications: [{ source: "pr-body" \| "commit:<7-hex>", reason }]`, `unscopedWaiver: boolean` (true when a single unscoped justification covers `> 1` finding) |
+| `check-source-without-tests` | `{ code: "SOURCE_WITHOUT_TESTS", path, status, language, message }` sorted by `path` | `changedSourceFiles: string[]`, `changedTestFiles: string[]` |
+| `check-bug-repro` | `{ code: "NO_TEST_FILES_CHANGED" \| "HEAD_TESTS_FAILED" \| "BASE_TESTS_PASSED", path: string \| null, message }` sorted by `(code, path ?? "")` | `testFiles: string[]`, `extraPaths: string[]`, `command: string`, `headExitCode: number \| null`, `baseExitCode: number \| null`, `headLogTail: string`, `baseLogTail: string` |
+| `gate-hook` (`run --json`) | `{ code: "GATE_FAILED", path: null, message }` | `command: string`, `exitCode: number \| null`, `durationMs: number`, `logTail: string` (`base: null`, `head: null`) |
+
+### 5. Per-Check CLI Contracts
+
+All scripts implement strict manual `argv` parsing (`--flag value` and `--flag=value`; unknown flags, missing values, and unexpected positional arguments exit `4`) and `--help` / `-h` (exits `0`).
+
+#### 5.1 `shared/scripts/check-test-removal.mjs` (`AC1`, `AC2`)
+
+*   **CLI Flags:** `--base <ref>` (required), `--head <ref>` (default `HEAD`), `--exact-base`, `--cwd <dir>` (default `process.cwd()`), `--config <path>`, `--pr-body-file <path>` (optional; falls back to `process.env.PR_BODY` only when omitted — no inline `--pr-body` flag), `--json`, `--help`/`-h`.
 *   **Justification Extraction (`Test-Removal: <reason>`):**
-    * Scans: (1) `--pr-body` / `--pr-body-file` / `process.env.PR_BODY` (only when `--pr-body` and `--pr-body-file` are omitted), and (2) every commit message in `git log --format=%B%x1e <base>..<head>`.
-    * Matches lines (case-insensitive key `Test-Removal`, optional leading whitespace stripped, `\r\n` normalized) of the form `^Test-Removal:\s*(.+)$` outside fenced code blocks (`` ``` `` / `~~~`).
-    * Rejects empty or placeholder-only reasons (`""`, `"-"`, `"n/a"`, `"none"`, `"tbd"`, `"todo"`, `"<reason>"`).
-    * Records the source (`pr-body` or `commit:<short-sha>`) and trimmed reason (capped at 200 chars in JSON output) in `justifications[]`.
+    *   Scans PR body text (from `--pr-body-file` or `PR_BODY`) and every commit message in `getCommitMessages(effectiveBase, headSha)`.
+    *   Before matching, strips CommonMark fenced code blocks (`` ``` `` or `~~~`, closed by matching fence char of `>=` opening length), HTML comments (`<!-- ... -->`), and lines indented by `>= 4` spaces or a tab (so template placeholders and quoted examples never match).
+    *   Matches `^[ \t]{0,3}Test-Removal:[ \t]*(.+)$` (case-insensitive key, `\r\n` normalized).
+    *   Rejects trimmed reasons whose lowercased exact value is empty or in `{"-", "n/a", "none", "tbd", "todo", "<reason>"}`.
+    *   Caps stored `reason` with `reason.slice(0, 200)`.
 *   **Detection Rules:**
-    * Runs `git diff --name-status -M90% -z <base> <head>` to detect pure file moves (`R90..R100`) separately from genuine deletions (`D`) so clean `git mv` refactors do not trigger false positives while assertion losses during renames are still caught.
-    * Computes per-file `{ status, path, language, removedAssertions, addedAssertions, netDelta }`:
-      * Status `D` on a test file: flagged as `DELETED_TEST_FILE` (with `removedAssertions` counted from `base`).
-      * Status `M` or `R90..R100` on a test file (or `.rs` file with removed Rust assertion macros / `#[test]`): flagged as `NET_ASSERTIONS_REMOVED` when `removedAssertions > addedAssertions`.
-    * Never compensates deleted assertions in one file with added assertions in an unrelated newly added file (`A`), so deleting tests for module A while adding tests for module B still requires justification.
-*   **Exit Codes:**
-    * `0` (`PASS`): No deleted test files and no net-removed assertions, OR at least one violation exists and at least one valid `Test-Removal: <reason>` justification was provided (JSON includes `justified: true` and `justifications[]`).
-    * `1` (`FAIL`): One or more `DELETED_TEST_FILE` or `NET_ASSERTIONS_REMOVED` findings exist and no valid `Test-Removal: <reason>` justification was found.
-    * `4` (`ERROR`): Invalid arguments, missing `--base`, unreadable config/PR body file, or Git failure.
+    *   Calls `listChangedFiles(repoRoot, effectiveBase, headSha, { detectRenames: true })` (`-M90%`). Renames `< 90%` similarity emit `D` + `A` and trigger `DELETED_TEST_FILE`.
+    *   Status `D`: if `classifyFile(path)` is `test` (or `.rs` blob at `effectiveBase` contains `findRustTestRanges().length > 0`), emit `DELETED_TEST_FILE` with `baseAssertions` counted from `effectiveBase` blob (`headAssertions: 0`, `netDelta: -baseAssertions`).
+    *   Status `R`:
+        *   If `oldPath` is `test` and `path` is NOT `test`: emit `DELETED_TEST_FILE` (`oldPath`, `path`, `baseAssertions` from `effectiveBase:oldPath`).
+        *   If both are `test` (or `oldPath` is `.rs` with `#[cfg(test)]`): compare `baseAssertions` (`effectiveBase:oldPath`) vs. `headAssertions` (`headSha:path`) and emit `NET_ASSERTIONS_REMOVED` when `headAssertions < baseAssertions`.
+    *   Status `M` (or `T` changing regular file): if `classifyFile(path)` is `test`, or `.rs` with `#[cfg(test)]` in `effectiveBase`, compare full stripped blobs (`effectiveBase:path` vs `headSha:path`) and emit `NET_ASSERTIONS_REMOVED` when `headAssertions < baseAssertions`. Blobs exceeding `MAX_TEXT_BLOB_BYTES` (2 MiB) or containing NUL bytes skip content scanning with a `stderr` notice.
+    *   Never compensates deleted assertions in one file with added assertions in an unrelated newly added (`A`) file.
+    *   When `justified: true`, `findings[]` stays populated (and `unscopedWaiver: true` is set if `findings.length > 1`).
+*   **Exit Codes:** `0` (`PASS`: zero violations, or violations present with `>= 1` valid `Test-Removal: <reason>`), `1` (`FAIL`: violations with zero valid justifications), `4` (`ERROR`).
 
-#### 2. `shared/scripts/check-source-without-tests.mjs` (`AC1`, `AC4`)
+#### 5.2 `shared/scripts/check-source-without-tests.mjs` (`AC1`, `AC4`)
 
-Warns (non-blocking, exit `0`) when source files are added or modified in `<base>..<head>` without any test file being added or modified in the same diff.
-
-*   **CLI Flags:**
-    * `--base <ref>` (required unless `--help`)
-    * `--head <ref>` (default `HEAD`)
-    * `--cwd <dir>` (default `process.cwd()`)
-    * `--config <path>` (optional JSON config)
-    * `--json`
-    * `--help`
+*   **CLI Flags:** `--base <ref>` (required), `--head <ref>` (default `HEAD`), `--exact-base`, `--cwd <dir>` (default `process.cwd()`), `--config <path>`, `--json`, `--help`/`-h`.
 *   **Logic:**
-    * Lists changed files via `git diff --name-status --no-renames -z <base> <head>`.
-    * Ignores pure deletions (`D`) when counting "tests changed" (deleting a test does not satisfy adding/updating tests for changed source) and ignores deleted-only source files (deleting dead source code should not warn about missing new tests; only `A`, `M`, `C`, `T` count as `changedSourceFiles` and `changedTestFiles`).
-    * Also treats a modified `.rs` file whose added diff lines contain `#[cfg(test)]` or `#[test]` / `#[tokio::test]` as contributing to `changedTestFiles`.
-    * If `changedSourceFiles.length > 0 && changedTestFiles.length === 0`: emit `status: "WARN"`, list up to `MAX_FINDINGS` source files, and exit **`0`** (non-blocking).
-    * Otherwise: emit `status: "PASS"` and exit **`0`**.
-*   **Exit Codes:**
-    * `0` (`PASS` or `WARN`).
-    * `4` (`ERROR`): Invalid arguments, missing `--base`, unreadable config, or Git failure.
+    *   Calls `listChangedFiles(repoRoot, effectiveBase, headSha, { detectRenames: false })` (`--no-renames`).
+    *   Considers only `A`, `M`, `T` entries (ignores pure deletions `D`; `C` is not emitted under `--no-renames`).
+    *   Classifies each path via `classifyFile(path, config)` (`ignorePatterns > testPatterns > sourcePatterns`).
+    *   For `A`/`M` `.rs` files classified as `source`: checks whether the file contains `findRustTestRanges()` in `headSha` (for `A`) or whether any changed hunk line in `effectiveBase..headSha` falls inside a `findRustTestRanges()` span in `effectiveBase` or `headSha` (for `M`). If so, adds the file to `changedTestFiles` as well (covering edits to existing inline `#[cfg(test)]` blocks).
+    *   If `changedSourceFiles.length > 0 && changedTestFiles.length === 0`: returns `status: "WARN"` and exits **`0`**. Otherwise returns `status: "PASS"` and exits **`0`**.
+*   **Exit Codes:** `0` (`PASS` or `WARN`), `4` (`ERROR`).
 
-#### 3. `shared/scripts/check-bug-repro.mjs` (`AC1`, `AC3`)
+#### 5.3 `shared/scripts/check-bug-repro.mjs` (`AC1`, `AC3`)
 
-Verifies repro-first discipline for `bug` PRs: added or modified test files in `<base>..<head>` must **pass on `HEAD`** and **fail on `base_sha`** when overlaid onto a disposable detached `git worktree` at `base_sha`.
-
-*   **CLI Flags:**
-    * `--base <ref>` (required unless `--help`)
-    * `--head <ref>` (default `HEAD`)
-    * `--cwd <dir>` (default `process.cwd()`)
-    * `--ticket-type <type>` (optional; e.g. `bug`, `feature`, `chore`. When provided and `type.toLowerCase() !== 'bug'`, skips cleanly with `status: "SKIPPED"` and exit `0`. When omitted, runs unconditionally so callers/CI can invoke it directly on bug PRs.)
-    * `--test-cmd <cmd>` (optional test command string executed via shell with `TEST_FILES` env var and optional `{files}` placeholder replacement; if omitted, resolves from config `testCmd` else auto-detects per repository markers.)
-    * `--extra-path <path>` (repeatable; repo-relative fixture/helper path from `HEAD` also copied onto the `base_sha` worktree, rejecting absolute paths and `..` traversal.)
-    * `--timeout-ms <ms>` (positive integer, default `300000`)
-    * `--config <path>` (optional JSON config)
-    * `--json`
-    * `--help`
-*   **Auto-Detected Test Commands (when `--test-cmd` and config `testCmd` are omitted):**
-    1. JS/TS (`package.json` present): if `scripts.test` exists and is not the npm placeholder `echo "Error: no test specified"`, use `node --test {files}` when tests use `node:test` (detected via `node:test` import in changed test files), else `npm test`.
-    2. Python (`pyproject.toml`, `pytest.ini`, or `setup.cfg` present): `pytest {files}`.
-    3. Go (`go.mod` present): `go test <unique-package-dirs>` (e.g., `./pkg/foo`).
-    4. Rust (`Cargo.toml` present): `cargo test`.
-    5. None matched: exit `4` with a clear message asking for `--test-cmd`.
-    * **Argument Safety:** Auto-detected runners (`node --test`, `pytest`, `go test`, `cargo test`) invoke binaries directly via `spawnSync(bin, args, { shell: false })` with zero shell involvement. Explicit user `--test-cmd` strings run via the platform shell (`shell: true`) with `TEST_FILES` (newline-separated) and `TEST_FILES_JSON` (JSON array) env vars; when `{files}` appears in `--test-cmd`, each path is platform-quoted (`'...'` with `'` escaped on POSIX, `"..."` with `"` escaped on Windows) and paths containing shell metacharacters (`` ` ``, `$`, `;`, `|`, `&`, `<`, `>`, newline) are rejected with exit `4` directing callers to read `TEST_FILES`.
+*   **CLI Flags:** `--base <ref>` (required unless skipped before ref resolution? Validate `--ticket-type` after arg parsing: if non-empty and lowercased `!== 'bug'`, exit `0` `SKIPPED` immediately without requiring git refs; if omitted or `""`, run check!), `--head <ref>` (default `HEAD`), `--exact-base`, `--cwd <dir>` (default `process.cwd()`), `--ticket-type <type>`, `--test-cmd <cmd>` (reject empty `""` with exit `4`), `--extra-path <path>` (repeatable; single regular tracked file at `headSha` only, no globs/dirs/`..`), `--timeout-ms <ms>` (precedence: `--timeout-ms` > `config.reproTimeoutMs` > `300000`), `--config <path>`, `--json`, `--help`/`-h`.
+*   **Test Command Resolution & Execution Safety:**
+    *   Custom command (`--test-cmd` or `config.testCmd`): runs via platform shell (`shell: true`) with env vars `TEST_FILES` (newline-separated POSIX paths) and `TEST_FILES_JSON` (JSON array). No `{files}` string interpolation is performed (eliminating cross-OS shell escaping/injection hazards; callers read `TEST_FILES` or `TEST_FILES_JSON`).
+    *   Auto-detected commands (when no custom command is given; markers checked in `repoRoot`):
+        1.  If changed test files are JS/TS (`*.mjs`, `*.cjs`, `*.js`) and **any** imports/requires `node:test` (works even when `package.json` is absent, as in `Kinasr/skills` itself!): run `process.execPath` with `['--test', ...jsTestFiles]` (`shell: false`).
+        2.  Else if `package.json` exists with non-placeholder `scripts.test` (not `echo "Error: no test specified"`): on POSIX run `npm test` (`shell: false`); on Windows run `process.execPath` with `[process.env.npm_execpath, 'test']` when `npm_execpath` is set, else `npm.cmd test` (`shell: true`). *(Whole-suite caveat documented in `## Risks & Limits`.)*
+        3.  Else if `pyproject.toml`, `pytest.ini`, or `setup.cfg` exists and Python test files changed: run `pytest` with `[...pyTestFiles]` (`shell: false`).
+        4.  Else if `go.mod` exists and Go test files changed: compute unique package dirs (`.` for repo root, else `./<dir>`) and run `go` with `['test', ...pkgDirs]` (`shell: false`).
+        5.  Else if `Cargo.toml` exists: run `cargo test` (`shell: false`). *(Whole-suite caveat documented in `## Risks & Limits`.)*
+        6.  None matched: exit `4` (`ERROR`: ask for `--test-cmd`).
+*   **Missing-Runner / Environment Error Classification (Applies Symmetrically to Step A & Step B):**
+    *   Treated as `ERROR` (exit **`4`**, never `FAIL` or valid repro `PASS`): `result.error?.code === 'ENOENT'` or `'EINVAL'`, timeout (`result.error?.code === 'ETIMEDOUT'` or `result.signal`), POSIX exit `126`/`127`, Windows exit `9009` or output matching `is not recognized as an internal or external command`, or `pytest` exit `5` (no tests collected).
 *   **Repro Execution Sequence:**
-    1. Require `--base` and `--head` to resolve via `git rev-parse --verify <ref>^{commit}`.
-    2. Find added/modified test files (`A`, `M`, `C`, `T`) via `git diff --name-status --no-renames -z <base> <head>`.
-    3. If zero added/modified test files exist: emit `status: "FAIL"` with finding `NO_TEST_FILES_CHANGED` and exit `1` (a bug PR with no new or updated test cannot prove repro-first).
-    4. **Step A — Verify tests PASS on `HEAD`:**
-       * When `--cwd` has a clean working tree and matches `<head_sha>`, run tests directly in `--cwd` so pre-installed dependencies (`node_modules`, `.venv`, Cargo cache) are reused without copying or symlinking. Otherwise create a disposable detached `git worktree` at `<head_sha>` in `fs.mkdtempSync(path.join(os.tmpdir(), 'kinasr-repro-head-'))` (cleaned up in `finally`) and pass `NODE_PATH` pointing to `<cwd>/node_modules` if present.
-       * Run the test command on `HEAD`. If exit code !== `0` (or timed out): emit `status: "FAIL"` with finding `HEAD_TESTS_FAILED` (including bounded 40-line `logTail`) and exit `1`.
-    5. **Step B — Verify tests FAIL on `base_sha` with ONLY PR test files (+ `--extra-path`) overlaid:**
-       * Create a disposable detached `git worktree` at `<base_sha>` in `fs.mkdtempSync(path.join(os.tmpdir(), 'kinasr-repro-base-'))`.
-       * Inside `try { ... } finally { removeWorktree(repoRoot, baseWorktree); }`:
-         * For each added/modified test file (and each `--extra-path`), read exact blob bytes from `<head_sha>` via `git show` (binary Buffer) and write to the corresponding path inside `<baseWorktree>` (creating parent directories as needed; rejecting traversal and symlinks). Pass `NODE_PATH` pointing to `<cwd>/node_modules` when `<cwd>/node_modules` exists and `<baseWorktree>/node_modules` does not.
-         * Run the exact same test command inside `<baseWorktree>`.
-         * **Pass condition:** test command exits **non-zero** (including assertion failures and syntax/import/compile errors caused by calling the missing fix). Runner-not-found (`result.error?.code === 'ENOENT'`, exit `127`/`126`) and timeouts (`result.signal` / `ETIMEDOUT`) return `ERROR` (exit `4`) so a missing binary never masquerades as a valid repro failure.
-         * **Fail condition:** test command exits `0` on `base_sha`: emit `status: "FAIL"` with finding `BASE_TESTS_PASSED` and exit `1`.
-         * **Success:** exit `0`, `status: "PASS"`, summary noting tests passed on `HEAD` and failed on `base_sha` (with bounded `logTail` from both runs).
-    6. **Windows-safe Worktree Cleanup (`finally`):**
-       * Run `git worktree remove --force <dir>`.
-       * Always follow with `fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })` and `git worktree prune` if removal left a stale directory/admin entry (handles Windows transient file locks cleanly).
-*   **Exit Codes:**
-    * `0` (`PASS` or `SKIPPED` when `--ticket-type` is non-`bug`).
-    * `1` (`FAIL`: `NO_TEST_FILES_CHANGED`, `HEAD_TESTS_FAILED`, or `BASE_TESTS_PASSED`).
-    * `4` (`ERROR`: invalid flags, missing `--base`, unknown test runner / auto-detect failure, `ENOENT`/timeout, invalid `--extra-path`, or Git failure).
+    1.  List changed files (`A`, `M`, `T`) via `listChangedFiles(repoRoot, effectiveBase, headSha, { detectRenames: false })` and filter `classifyFile(path) === 'test'`. If empty -> `FAIL` (`NO_TEST_FILES_CHANGED`, exit `1`).
+    2.  Validate blob modes of all `testFiles` and `--extra-path` entries at `headSha` via `getFileModesAtRef`: reject missing entries, `120000` (symlink), `160000` (gitlink), or directories with exit `4`.
+    3.  **Step A (`HEAD` must PASS):** When `cwd` matches `headSha` and `git status --porcelain=v1 -z` is empty, execute directly inside `repoRoot` to reuse local deps. Otherwise create a detached `git worktree` under `fs.realpathSync(os.tmpdir())` (`kinasr-repro-head-`), attach temp dep links (below), run test command, and clean up unconditionally. Exit non-zero (excluding env errors above -> exit `4`) emits `FAIL` (`HEAD_TESTS_FAILED`, exit `1`, with `headLogTail`).
+    4.  **Step B (`effectiveBase` with ONLY PR test files + `--extra-path` overlaid must FAIL):** Create a detached `git worktree` under `fs.realpathSync(os.tmpdir())` (`kinasr-repro-base-`). Inside `try { ... } finally { cleanupWorktree(...) }`:
+        *   Before writing each overlay file, walk and `lstatSync` every parent directory inside `<baseWorktree>` rejecting any symlink directory (exit `4`). Write exact bytes from `getFileBufferAtRef(repoRoot, headSha, filePath)`.
+        *   **Cross-OS Dependency Forwarding (handles ESM & CommonJS):**
+            *   JS/TS: when `<repoRoot>/node_modules` exists and `<worktree>/node_modules` does not, create a temporary directory link (`fs.symlinkSync(src, dst, process.platform === 'win32' ? 'junction' : 'dir')`) strictly inside the `os.tmpdir()` worktree (outside the repo and git index; never mode `120000`), and **unlink it first** inside `finally` before `git worktree remove` (on `EPERM`, warn on `stderr` and fall back to prepending `<repoRoot>/node_modules/.bin` to `PATH` and setting `NODE_PATH` preserving existing value).
+            *   Python: prepend `<repoRoot>/.venv/bin` (POSIX) or `<repoRoot>/.venv/Scripts` (Windows) to `PATH` when present.
+            *   Rust: set `CARGO_TARGET_DIR` to `<repoRoot>/target` when unset and `<repoRoot>/target` exists.
+        *   Run the exact same test command inside `<baseWorktree>`.
+        *   If exit `0` -> `FAIL` (`BASE_TESTS_PASSED`, exit `1`, with both `headLogTail` and `baseLogTail`).
+        *   If non-zero (and not an env/runner/timeout error) -> `PASS` (exit `0`).
+    5.  **Cleanup (`finally` + `SIGINT`/`SIGTERM` handlers):** Unlink any temp `node_modules` link first, run `git worktree remove --force <dir>`, follow with `fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })`, and run `git worktree prune` if needed.
+*   **Exit Codes:** `0` (`PASS` or `SKIPPED`), `1` (`FAIL`), `4` (`ERROR`).
 
-#### 4. `shared/scripts/gate-hook.mjs` (`AC1`, `AC5`)
+#### 5.4 `shared/scripts/gate-hook.mjs` (`AC1`, `AC5`)
 
-Single zero-dependency CLI covering gate execution, Claude Code `Stop` hook integration, cooperative Git `pre-push` gate hook, and hook installation.
+Single zero-dependency CLI covering gate execution, Claude Code `Stop`, Git `pre-push`, and hook installation. Resolves `gateCmd` in precedence order: `--cmd` > non-empty `process.env.KINASR_GATE_CMD` > `git config --local kinasr.gateCmd` > `config.gateCmd` > default `'npm run gate'`. Runs `gateCmd` via platform shell (`shell: true`) inside `repoRoot` (or `cwd` if outside a git repo and `--cmd` was passed explicitly), capturing `stdout` + `stderr` for bounded `truncateLogTail`. Missing runner (`ENOENT`, `126`/`127`, Windows `9009` / `is not recognized`) returns exit `4` (`ERROR`), not exit `1` (`FAIL`).
 
-*   **Subcommands:**
-    * `run [--cmd <cmd>] [--config <path>] [--cwd <dir>] [--json]`: executes the configured gate command (`--cmd` > `KINASR_GATE_CMD` > `git config --local kinasr.gateCmd` > config `gateCmd` > default `npm run gate`). Exits `0` if gate passes, `1` if gate fails (with bounded 40-line `logTail`), `4` on invalid flags or missing runner/repo error.
-    * `claude-stop [--cmd <cmd>] [--config <path>] [--cwd <dir>]`: reads Claude Code hook JSON payload from `stdin`.
-      * **Loop guard:** If payload JSON has `stop_hook_active === true`, immediately exits `0` (allows stop without looping infinitely!).
-      * Otherwise runs the resolved gate command with `stdio: ['ignore', 'pipe', 'pipe']`. On pass (exit `0`), exits `0` silently. On failure (exit non-`0`), writes JSON to `stdout`: `{ "decision": "block", "reason": "<concise failure summary + bounded logTail>" }` and exits `0` (matching Claude Code `Stop` hook JSON blocking protocol, while `--exit-code-block` optionally exits `2` for stderr-mode hooks).
-      * When `stdin` is empty, treats `stop_hook_active` as `false` and runs the gate; when `stdin` is non-empty invalid JSON, emits a clear error to `stderr` and exits `4`.
-    * `pre-push [--cmd <cmd>] [--config <path>] [--cwd <dir>]`: reads Git `pre-push` ref lines from `stdin`.
-      * If `stdin` contains only branch deletions (all-zero local OIDs) or is empty, exits `0` immediately without running the gate.
-      * Otherwise runs the resolved gate command (bypassed cooperatively by humans via `git push --no-verify`). Exits `0` on pass, `1` on gate failure, `4` on config/exec error.
-    * `install-hook [--cmd <cmd>] [--print] [--force] [--cwd <dir>]`: installs the cooperative POSIX `pre-push` gate shim (matching `shared/templates/pre-push-gate.sh`, carrying sentinel `# kinasr-gate-hook-shim`) into the repository's active hooks directory (`git rev-parse --git-path hooks`, refusing global `core.hooksPath` outside the repo unless `--force` — matching `security-guard.mjs` M5 hardening).
-      * Sets `git config --local kinasr.gateHookPath <resolved-script-path>`, and sets `git config --local kinasr.gateCmd <cmd>` only when `--cmd` is passed.
-      * Warns (on `stderr`, still exiting `0`) when installed from a versioned plugin cache path or when an existing non-sentinel `pre-push` hook blocks installation without `--force`.
-      * `--print` writes the shim to `stdout` without modifying any repo (works outside git repos too).
-      * If a `security-guard` `pre-push` hook (`# kinasr-security-guard-shim`) already exists, refuses to overwrite silently without `--force` and prints guidance on chaining both hooks.
+| Subcommand | Allowed Flags & Positionals | Behavior | Exit Codes |
+| --- | --- | --- | --- |
+| `run` | `[--cmd <cmd>] [--config <path>] [--cwd <dir>] [--json] [--help\|-h]` | Runs resolved `gateCmd` directly | `0` (`PASS`), `1` (`FAIL`), `4` (`ERROR`) |
+| `claude-stop` | `[--cmd <cmd>] [--config <path>] [--cwd <dir>] [--no-cache] [--help\|-h]` | Reads `stdin` (capped at `1 MiB`; empty allowed; non-object or invalid JSON -> exit `4`). Ignores `payload.cwd` (uses `--cwd` or `process.cwd()`). If `stop_hook_active === true`, exits `0` immediately. Unless `--no-cache`, checks pass stamp `<git-dir>/kinasr-gate-stamp.json` (skips only when working tree is clean via `git status --porcelain=v1 -z`, `HEAD` matches, and `gateCmd` + Node version match; writes atomically on pass, clears on failure). On gate failure, prints `{ "decision": "block", "reason": "<summary + bounded ANSI-stripped logTail>" }` to `stdout` and exits `0`. On setup/config/missing-runner `ERROR`, prints error to `stderr` (no JSON `block`) and exits `4`. | `0` (pass, `stop_hook_active`, cached pass, or JSON `block`), `4` (`ERROR`) |
+| `pre-push` | `[<remote-name> [<remote-url>]] [--cmd <cmd>] [--config <path>] [--cwd <dir>] [--help\|-h]` | Accepts `0..2` optional positionals (`> 2` exits `4`, matching Git's `<remote-name> <remote-url>`). Parses `stdin` (capped at `1 MiB`) as 4-field whitespace lines with `HEX_OID_REGEX` (40/64 hex; malformed line -> exit `4`). Empty `stdin` or all-deletion lines (`ZERO_OID_REGEX`) exit `0` without running gate. Warns on `stderr` if working tree is dirty (since gate runs on the working tree, unlike `security-guard.mjs` commit-only scans). On gate failure, prints bounded failure tail to `stderr` and exits `1`. | `0` (pass or empty/delete-only), `1` (`FAIL`), `4` (`ERROR`) |
+| `install-hook` | `[--cmd <cmd>] [--print] [--force] [--cwd <dir>] [--help\|-h]` | Loads `shared/templates/pre-push-gate.sh` via `new URL('../templates/pre-push-gate.sh', import.meta.url)` and normalizes `\r\n` -> `\n` (single source of truth; no embedded duplicate string). `--print` outputs shim to `stdout` (works outside git repos). Otherwise checks `configuredHooksPath` (rejects `""` and non-`local`/`worktree` scopes unless `--force`), resolves `hooksDir = configured ? path.resolve(repoRoot, configured.path) : path.join(gitCommonDir, 'hooks')`, inspects existing `<hooksDir>/pre-push` with `lstatSync` (rejects non-regular files; rejects symlinked or unrecognized hooks — including `# kinasr-security-guard-shim` — with exit **`4`** unless `--force`; unlinks symlinks first under `--force`). Writes shim (`0o755`), sets `git config --local kinasr.gateHookPath <resolvedScriptPath>`, and sets `git config --local kinasr.gateCmd <cmd>` only when `--cmd` is supplied. Emits a `stderr` warning (still exiting `0`) when installed from a versioned plugin cache path (since upgrades delete/move cached directories). | `0` (installed or printed), `4` (`ERROR` / refused overwrite / bad `core.hooksPath`) |
 
-### Copyable Templates (`shared/templates/`)
+*   `KINASR_GATE_HOOK`: optional environment variable checked first by `shared/templates/pre-push-gate.sh` before `git config --local kinasr.gateHookPath` (mirroring `KINASR_SECURITY_GUARD` in `security-guard.mjs`).
+*   **Coexistence with `security-guard.mjs` `pre-push`:** Both hooks consume `stdin` to EOF. A wrapper hook running both **must buffer `stdin` once** (preserving empty input without injecting a blank newline) and pipe it into each script; README documents the exact POSIX wrapper.
 
-1. **`shared/templates/CODING_STANDARDS.md` (`AC6`):**
-   * Concise review-time standards document linked from `README.md` covering all 5 required rules:
-     1. **Test at the highest seam:** Prefer verifying behavior through the public boundary (CLI, HTTP route, exported API, user flow) rather than mocking internal private helpers.
-     2. **One test per invariant:** Each behavioral contract gets one clear, named test; avoid duplicating assertions across overlapping unit tests for the same invariant.
-     3. **Delete or update obsolete tests only with `Test-Removal:`:** Any deleted test file or net-removed assertion requires a `Test-Removal: <reason>` line in the PR body or a commit trailer explaining why the contract changed or was redundant.
-     4. **No tautological assertions:** Expected values must come from an independent source (specification, literal worked example, fixture, or invariant) — never by recomputing the production formula inside the test.
-     5. **No mock drift:** Mocks, stubs, and fakes must mirror real responses, official docs, generated types, or contract tests — never invented shapes detached from the real dependency.
-   * Must contain zero planner-only terms and zero `FORBIDDEN_PATH_REGEX` triggers (`validate-repo.mjs` scans all `shared/**/*.md`).
+---
 
-2. **`shared/templates/claude-stop-hook.json` (`AC5`):**
-   * Valid JSON snippet matching Claude Code `settings.json` `hooks.Stop` schema:
-     ```json
-     {
-       "hooks": {
-         "Stop": [
-           {
-             "hooks": [
-               {
-                 "type": "command",
-                 "command": "node \"<plugin-root>/shared/scripts/gate-hook.mjs\" claude-stop",
-                 "timeout": 300
-               }
-             ]
-           }
-         ]
-       }
-     }
-     ```
-   * Note: zero secret values, clean placeholder `<plugin-root>`.
+## Copyable Templates (`shared/templates/`)
 
-3. **`shared/templates/pre-push-gate.sh` (`AC5`):**
-   * Minimal POSIX `sh` shim matching the shim embedded in `gate-hook.mjs` (`# kinasr-gate-hook-shim` sentinel, `set -eu`, checks `node` on `PATH`, resolves `$KINASR_GATE_HOOK` then `git config --local kinasr.gateHookPath`, converts path with `cygpath -w` on Windows Git Bash, fails closed otherwise, `exec node "$GATE_HOOK_PATH" pre-push "$@"`).
-   * Note: tested directly in `gate-hook.test.mjs` to ensure `PRE_PUSH_GATE_SHIM` inside `gate-hook.mjs` equals `shared/templates/pre-push-gate.sh` byte-for-byte (preventing drift!).
+All four templates live directly inside flat `shared/templates/` (zero subdirectories, zero symlinks, zero planner-only terms):
 
-4. **`shared/templates/test-guards.yml` (`AC5`):**
-   * Reusable GitHub Actions workflow (`on: workflow_call` with inputs `base_sha`, `head_sha`, `ticket_type`, `test_cmd`, `pr_body`, `config_path`, `plugin_ref`) running:
-     * `check-test-removal.mjs` (passing PR body safely via `env: PR_BODY` + `--base`/`--head` — never interpolating `${{ github.event.pull_request.body }}` directly into a shell command string to prevent script injection!).
-     * `check-source-without-tests.mjs` (non-blocking warning step).
-     * `check-bug-repro.mjs` (gated on `ticket_type == 'bug'`).
-   * Uses `permissions: contents: read` and `actions/checkout@v4` (`fetch-depth: 0`) + `actions/setup-node@v4` (Node 20).
+1.  **`shared/templates/CODING_STANDARDS.md` (`AC6`):**
+    *   Documents 5 review-time rules (enforced during code review rather than by automated scripts; Rule 3 pairs with `check-test-removal.mjs`):
+        1.  **Test at the highest seam:** Verify behavior through the public boundary (CLI, HTTP route, exported API, user flow) rather than mocking private helpers.
+        2.  **One test per invariant:** One clear, named test per behavioral contract; avoid redundant assertions across overlapping unit tests.
+        3.  **Delete or update obsolete tests only with `Test-Removal:`:** Supply a `Test-Removal: <reason>` line in the PR body or commit trailer explaining why the contract changed or became redundant.
+        4.  **No tautological assertions:** Expected values come from an independent source (spec, literal example, fixture, or invariant) — never by recomputing the production formula inside the test.
+        5.  **No mock drift:** Mocks, stubs, and fakes mirror real responses, official docs, generated types, or contract tests.
+    *   Contains zero `FORBIDDEN_PATH_REGEX` triggers (`validate-repo.mjs` validates `shared/**/*.md`).
+2.  **`shared/templates/claude-stop-hook.json` (`AC5`):**
+    *   Valid JSON snippet for `.claude/settings.json` (project) or `~/.claude/settings.json` (user), replacing `<plugin-root>` with the absolute installed plugin path (Claude Code runs the command with the session's working directory unless overridden):
+        ```json
+        {
+          "hooks": {
+            "Stop": [
+              {
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "node \"<plugin-root>/shared/scripts/gate-hook.mjs\" claude-stop",
+                    "timeout": 300
+                  }
+                ]
+              }
+            ]
+          }
+        }
+        ```
+3.  **`shared/templates/pre-push-gate.sh` (`AC5`):**
+    *   Minimal POSIX `sh` shim (`# kinasr-gate-hook-shim` sentinel, `set -eu`), loaded directly by `gate-hook.mjs install-hook` and `--print`. Checks `node` on `PATH`, resolves `$KINASR_GATE_HOOK` then `git config --local kinasr.gateHookPath`, converts paths via `cygpath -w` on Windows Git Bash, fails closed with exit `1` and remediation instructions if `node` is missing or the script path is unset/unreadable, and runs `exec node "$GATE_HOOK_PATH" pre-push "$@"`.
+4.  **`shared/templates/test-guards.yml` (`AC5`):**
+    *   Reusable GitHub Actions workflow (`on: workflow_call`, `permissions: contents: read`) with full input schema:
+        *   `base_sha` (`string`, required)
+        *   `head_sha` (`string`, required)
+        *   `ticket_type` (`string`, optional, default `""`)
+        *   `test_cmd` (`string`, optional, default `""`)
+        *   `pr_body` (`string`, optional, default `""`)
+        *   `config_path` (`string`, optional, default `""`)
+        *   `plugin_ref` (`string`, optional, default `"main"` — callers should pin a commit SHA)
+    *   Checks out caller repo into `repo/` (`fetch-depth: 0`, `persist-credentials: false`) and `Kinasr/skills` at `inputs.plugin_ref` into sibling `kinasr-skills/` (`persist-credentials: false`) so the caller repo stays clean.
+    *   Passes **every** input via `env:` (never interpolating `${{ inputs.* }}` directly into `run:`). Writes `PR_BODY` to `$RUNNER_TEMP/pr-body.txt` and passes `--pr-body-file` (avoiding Windows' 32 KiB env-var limit). Conditionally appends `--test-cmd` and `--config` only when non-empty.
+    *   Runs `check-test-removal.mjs` (failing job on exit `1`/`4`), `check-source-without-tests.mjs --json` (emitting a GitHub `::warning::` annotation when `status === "WARN"` while letting exit `4` fail CI), and `check-bug-repro.mjs` when `ticket_type` is `bug`.
+    *   Documents the trust-boundary note: in CI, load `--config` and `--test-cmd` from the trusted workflow/base ref, never an untrusted PR-head config file, and install project toolchains/deps before running `check-bug-repro.mjs`.
 
-### Validator, CI & Documentation Integration (`AC6`, `AC7`)
+---
 
-1. **`scripts/validate-repo.mjs`:**
-   * Extend `SHARED_CANDIDATE_REGEX` to `/shared[\/\\](references|scripts|templates)(?:[\/\\]|$)/gim`.
-   * Add `CONCRETE_TEMPLATE_TAIL = /^([A-Za-z0-9._-]+\.(?:md|json|sh|yml|yaml))(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9._/\\-])/;` so `shared/templates/<file>` pointers resolve via `assertContainedRegularFile` just like `shared/references/` and `shared/scripts/`.
-   * Existing `shared/**` traversal in `validateRepo` already runs `assertNoSymlinks`, `assertNonEmptyRegularFile`, `assertNoPlannerTerms`, and `validateMarkdownPaths(..., { isSharedFile: true })` on every file under `shared/`.
-2. **`scripts/validate-repo.test.mjs`:**
-   * Add tests verifying valid `shared/templates/` pointers (`.md`, `.json`, `.sh`, `.yml`, `.yaml`), missing template rejection, traversal rejection, invalid extension rejection, and `PLANNER_TERMS` rejection in `shared/templates/`.
-3. **`.github/workflows/validate.yml`:**
-   * Update the `Run unit tests` step to list every test file explicitly (no shell glob expansion, safe on `windows-latest`):
-     `node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs`
-4. **`README.md`:**
-   * Add a `## Test Guards` section documenting:
-     * All four scripts and `shared/scripts/test-guards-lib.mjs` with local CLI examples, exit codes, JSON contract, and `/land` usage.
-     * `shared/templates/CODING_STANDARDS.md` link (`[CODING_STANDARDS.md](shared/templates/CODING_STANDARDS.md)`), design spec link (`[design spec](docs/designs/test-guards.md)`), and links to `claude-stop-hook.json`, `pre-push-gate.sh`, and `test-guards.yml`.
-     * Local hook installation, coexistence note with `security-guard`'s `pre-push` hook, and rollback instructions (`delete <hooks-dir>/pre-push` and `git config --local --unset kinasr.gateHookPath`).
-     * Updated Local Validation command listing all test files explicitly.
+## Validator, CI & Documentation Integration
 
-### Risks & Trade-Offs
+1.  **[`scripts/validate-repo.mjs`](../../scripts/validate-repo.mjs):**
+    *   Extend `SHARED_CANDIDATE_REGEX` (line 22) to `/shared[\/\\](references|scripts|templates)(?:[\/\\]|$)/gim`.
+    *   Add `CONCRETE_TEMPLATE_TAIL = /^([A-Za-z0-9._-]+\.(?:md|json|sh|yml|yaml))(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9._/\\-])/;` (enforcing flat layout under `shared/templates/` — no subdirectories).
+    *   Update `tailRegex` dispatch (line 350): `const tailRegex = subdir === 'scripts' ? CONCRETE_SCRIPT_TAIL : subdir === 'templates' ? CONCRETE_TEMPLATE_TAIL : CONCRETE_FILE_TAIL;`.
+    *   Accurate existing validator coverage: `assertNoSymlinks` runs once at `absRoot`; `assertNonEmptyRegularFile` and `assertNoPlannerTerms` run on every file under `shared/**`; `validateMarkdownPaths(..., { isSharedFile: true })` runs on `shared/**/*.md` only (references inside non-Markdown template files such as `claude-stop-hook.json` and `test-guards.yml` are verified in unit tests). Bare `templates/` stays outside `FORBIDDEN_PATH_REGEX`.
+2.  **[`scripts/validate-repo.test.mjs`](../../scripts/validate-repo.test.mjs):**
+    *   Add tests for valid `shared/templates/` pointers (`.md`, `.json`, `.sh`, `.yml`, `.yaml`), missing template failure, traversal/subdirectory rejection, invalid extension rejection, and `PLANNER_TERMS` rejection inside `shared/templates/`.
+3.  **[`.github/workflows/validate.yml`](../../.github/workflows/validate.yml):**
+    *   List all 6 test files explicitly (no shell globs, safe on `windows-latest`):
+        `node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs`
+4.  **[`README.md`](../../README.md):**
+    *   Update the three existing places enumerating `shared/` subdirectories (lines 9, 83, 100) to include `shared/templates/`.
+    *   Add a `Test Guards` row in the `Skills` table (next to `Security Guard`) and record `tdd` in `Superseded Skills` as replaced by Test Guards.
+    *   Add a `## Test Guards` section documenting all four scripts + `test-guards-lib.mjs`, exit codes, JSON envelope, local/CI/`/land` usage, links to `shared/templates/CODING_STANDARDS.md`, `shared/templates/claude-stop-hook.json`, `shared/templates/pre-push-gate.sh`, `shared/templates/test-guards.yml`, and `docs/designs/test-guards.md`.
+    *   Include the buffered-`stdin` wrapper snippet for chaining `security-guard.mjs` + `gate-hook.mjs` on `pre-push`, note that `gate-hook.mjs pre-push` runs on the working tree (unlike `security-guard.mjs`), and include rollback (`rm <hooks-dir>/pre-push`, `git config --local --unset kinasr.gateHookPath`, and `git config --local --unset kinasr.gateCmd` if set; remove only the gate-hook call if chained).
+    *   Update the `Local Validation` command to match `.github/workflows/validate.yml`.
 
-*   **Regex assertion counting vs. full AST parsing:** Regex counting with comment stripping can miss assertions inside multi-line template helpers or miscount unusual string literals containing `expect(`. *Mitigation:* Zero npm dependencies and instant execution across 4 languages outweigh AST parser weight; repos with custom assertion helpers configure `assertionPatterns.custom`, and human/PR review handles edge cases via `Test-Removal:`.
-*   **Repro-first worktree dependency resolution:** A fresh `base_sha` detached worktree does not include gitignored directories like `node_modules` or `.venv`. *Mitigation:* Run `HEAD` tests directly in `--cwd` when `--cwd` is clean and matches `head_sha`, pass `NODE_PATH` pointing to `<cwd>/node_modules` for the `base_sha` worktree when present, and let callers pass custom `--test-cmd` (e.g., activating `.venv` or setting env vars).
-*   **Shell injection in GitHub Actions / `--test-cmd`:** Interpolating PR bodies or filenames directly into shell strings is unsafe. *Mitigation:* `check-test-removal.mjs` accepts `--pr-body-file` and `PR_BODY` env var (used in `shared/templates/test-guards.yml`); `check-bug-repro.mjs` runs auto-detected runners with `shell: false` and explicit argument arrays, and passes `TEST_FILES` / `TEST_FILES_JSON` env vars to custom `--test-cmd`.
-*   **Existing `pre-push` hook collision (`security-guard.mjs` vs. `gate-hook.mjs`):** Both write `<hooks-dir>/pre-push`. *Mitigation:* Both use distinct sentinels (`# kinasr-security-guard-shim` and `# kinasr-gate-hook-shim`) and refuse to overwrite an unrecognized hook without `--force`, with README instructions showing a two-line wrapper hook when developers want both on `pre-push`.
-*   **`PLANNER_TERMS` scan over `shared/**`:** `scripts/validate-repo.mjs` fails on any substring hit in ANY file under `shared/**` (including comments and tests). *Mitigation:* Zero planner-specific terms in any file under `shared/scripts/` or `shared/templates/`.
-*   **Windows CI compatibility:** Shell globs, POSIX symlinks, CRLF line endings, and git worktree file locks behave differently on Windows. *Mitigation:* Explicit test file list in `.github/workflows/validate.yml`, `process.execPath` in tests, `\r\n` -> `\n` normalization, `/` path normalization, and `rmSync` with `maxRetries` after `git worktree remove --force`.
+---
+
+## Risks & Limits
+
+| Risk / Limit | Mitigation |
+| --- | --- |
+| Regex assertion counting vs. full AST (JS regex-literal vs. division ambiguity, custom DSL helpers) | Character-state scanner handles line comments, block comments, strings, template literals, and Python triple quotes; repos with custom helpers add `assertionPatterns.custom`; `Test-Removal:` provides the audited human escape hatch. |
+| Auto-detected `npm test` / `cargo test` run the entire suite, so unrelated failures on `base_sha` could falsely satisfy `check-bug-repro.mjs` | Scoped runners (`node --test`, `pytest`, `go test`) target only changed test files/packages; callers on `npm test` / `cargo test` repos can pass a scoped `--test-cmd` reading `TEST_FILES`. |
+| Temporary `node_modules` junction/symlink inside `os.tmpdir()` worktree may hit `EPERM` on restricted Windows accounts or lockfile skew between `base_sha` and `HEAD` | Strictly outside the repo/index and unlinked before `git worktree remove` in `finally`; falls back to `PATH`/`NODE_PATH` forwarding with a `stderr` notice on `EPERM`. |
+| `claude-stop` runs at the end of every Claude turn, adding latency/cost if configured unconditionally | Pass stamp `<git-dir>/kinasr-gate-stamp.json` skips clean trees whose `HEAD` + `gateCmd` + Node version already passed (opt out via `--no-cache`). |
+| Inline Rust `src/*.rs` bug repro overlays the whole file, potentially overlaying the fix | Documented limitation: `check-bug-repro.mjs` applies best to standalone integration tests under `tests/`. |
+| Untrusted PR-head `--config` or `--test-cmd` in CI enables arbitrary command execution | `shared/templates/test-guards.yml` documents loading `--config` / `--test-cmd` from the trusted workflow/base ref only. |
+| `PLANNER_TERMS` scan hits any substring under `shared/**` (including comments and tests) | Zero planner-only terms in all files under `shared/scripts/` and `shared/templates/`. |
+| Windows CI (`core.autocrlf=true`, `.cmd` wrappers, worktree file locks, PowerShell globs) | Explicit test list in CI, `process.execPath` for `node --test`, `npm_execpath`/`npm.cmd` handling, `\r\n` -> `\n` normalization when loading `pre-push-gate.sh`, and `rmSync` retry loop after `git worktree remove --force`. |
+
+---
+
+## Alternatives Considered
+
+*   **One unified `test-guards.mjs` CLI with subcommands:** Rejected in Phase A in favor of separate per-check scripts under `shared/scripts/` (AC1), sharing common Git/diff/config logic in `test-guards-lib.mjs`.
+*   **Modifying `security-guard.mjs` to export shared helpers:** Rejected to preserve `security-guard.mjs`'s single-file, zero-relative-import packaging invariant.
+*   **Embedding a duplicate `PRE_PUSH_GATE_SHIM` constant inside `gate-hook.mjs`:** Rejected — because `gate-hook.mjs` already imports sibling `test-guards-lib.mjs` in the whole-plugin layout, loading `shared/templates/pre-push-gate.sh` directly keeps one source of truth with zero parity drift.
+*   **Supporting `{files}` shell interpolation in `check-bug-repro.mjs` or `--pr-body` inline in `check-test-removal.mjs`:** Rejected — `TEST_FILES`/`TEST_FILES_JSON` env vars and `--pr-body-file`/`PR_BODY` eliminate cross-OS shell escaping and injection bugs.
+*   **`NODE_PATH` alone for JS/TS worktree deps:** Rejected — Node.js 20 ignores `NODE_PATH` for ES module `import` resolution.
+
+---
+
+## Non-Functional Requirements
+
+*   **Dependencies & Runtime:** Zero external npm dependencies; Node.js 20+, Git 2.31+.
+*   **Cross-OS Portability:** Tested in CI across `ubuntu-latest`, `macos-latest`, and `windows-latest`.
+*   **Bounded Output:** Findings capped at `50` (`totalFindings`, `truncated`); `logTail` capped at `40` lines and `12 KiB` (ANSI-stripped); `reason` capped at `200` chars; `stdin` capped at `1 MiB`; text blob scan capped at `2 MiB`.
+*   **Security:** `--end-of-options` before refs/ranges, `shell: false` for git and auto-detected runners, `120000`/`160000` blob mode refusal and parent `lstatSync` checks on worktree overlay, `env:`-only input passing in `test-guards.yml`.
+*   **Rollout & Rollback:** Additive changes only; existing `security-guard.mjs` and `go-ahead` behavior unchanged. Rollback of local hook removes `pre-push` (or its chained call) and unsets `kinasr.gateHookPath` / `kinasr.gateCmd`.
+
+---
+
+## Open Questions
+
+None.
+
+---
+
+## Additional Resources
+
+*   [`shared/scripts/security-guard.mjs`](../../shared/scripts/security-guard.mjs) and [`docs/designs/security-guard.md`](security-guard.md) (#53)
+*   [`scripts/validate-repo.mjs`](../../scripts/validate-repo.mjs)
+*   [Issue #54](https://github.com/Kinasr/skills/issues/54) and [Issue #55 (`/land`)](https://github.com/Kinasr/skills/issues/55)
+
+---
+
+## Future Improvements
+
+*   Opt-in `--chain` flag in `gate-hook.mjs install-hook` and `security-guard.mjs install-hook` to manage dual `pre-push` dispatching automatically.
+*   Optional skip/ignore-directive net-delta check (`.skip`, `xit`, `t.Skip`, `#[ignore]`, `@pytest.mark.skip`) in `check-test-removal.mjs`.
+*   Per-file scoped justification format (`Test-Removal: <path>: <reason>`) to narrow multi-file PR-body waivers.
 
 ---
 
 ## Planned Touched Files
 
-- `docs/designs/test-guards.md`
-- `shared/scripts/test-guards-lib.mjs`
-- `shared/scripts/check-test-removal.mjs`
-- `shared/scripts/check-test-removal.test.mjs`
-- `shared/scripts/check-source-without-tests.mjs`
-- `shared/scripts/check-source-without-tests.test.mjs`
-- `shared/scripts/check-bug-repro.mjs`
-- `shared/scripts/check-bug-repro.test.mjs`
-- `shared/scripts/gate-hook.mjs`
-- `shared/scripts/gate-hook.test.mjs`
-- `shared/templates/claude-stop-hook.json`
-- `shared/templates/pre-push-gate.sh`
-- `shared/templates/test-guards.yml`
-- `shared/templates/CODING_STANDARDS.md`
-- `scripts/validate-repo.mjs`
-- `scripts/validate-repo.test.mjs`
-- `.github/workflows/validate.yml`
-- `README.md`
+*   `docs/designs/test-guards.md` (Create — committed pre-slice design spec)
+*   `shared/scripts/test-guards-lib.mjs` (Create)
+*   `shared/scripts/check-test-removal.mjs` (Create)
+*   `shared/scripts/check-test-removal.test.mjs` (Create)
+*   `shared/scripts/check-source-without-tests.mjs` (Create)
+*   `shared/scripts/check-source-without-tests.test.mjs` (Create)
+*   `shared/scripts/check-bug-repro.mjs` (Create)
+*   `shared/scripts/check-bug-repro.test.mjs` (Create)
+*   `shared/scripts/gate-hook.mjs` (Create)
+*   `shared/scripts/gate-hook.test.mjs` (Create)
+*   `shared/templates/CODING_STANDARDS.md` (Create)
+*   `shared/templates/claude-stop-hook.json` (Create)
+*   `shared/templates/pre-push-gate.sh` (Create)
+*   `shared/templates/test-guards.yml` (Create)
+*   `scripts/validate-repo.mjs` (Modify)
+*   `scripts/validate-repo.test.mjs` (Modify)
+*   `.github/workflows/validate.yml` (Modify)
+*   `README.md` (Modify)
 
 ---
 
 ## Verification Command
 
 ```sh
-node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/*.test.mjs
+node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs
 ```
 
 ---
 
 ## Ordered Slices
 
-1. **Slice 1 — Shared helper library & test-removal justification check (`AC1` partial, `AC2`):**
-   - **Target files:** `shared/scripts/test-guards-lib.mjs`, `shared/scripts/check-test-removal.mjs`, `shared/scripts/check-test-removal.test.mjs`
-   - **Goal:** Implement hardened Git/diff/config/multi-language classifier & comment-stripped assertion counter helpers in `test-guards-lib.mjs`, plus `check-test-removal.mjs` (deleted test files, rename-aware net-removed assertions, `Test-Removal: <reason>` extraction from PR body/file/`PR_BODY`/commit trailers outside code fences, `--json`, exit codes `0`/`1`/`4`) and comprehensive `node --test` unit tests across JS/TS, Python, Go, Rust, config overrides, renames, placeholder rejection, and error cases.
-
-2. **Slice 2 — Source-without-tests warning check (`AC1` partial, `AC4`):**
-   - **Target files:** `shared/scripts/check-source-without-tests.mjs`, `shared/scripts/check-source-without-tests.test.mjs`
-   - **Goal:** Implement non-blocking `check-source-without-tests.mjs` (exit `0` with `status: "WARN"|"PASS"` across JS/TS, Python, Go, Rust including inline Rust `#[cfg(test)]`, ignoring docs/config/lockfiles/pure deletions, `--config`, `--json`, exit `4` on usage/git errors) and `node --test` unit tests.
-
-3. **Slice 3 — Bug repro-first check (`AC1` partial, `AC3`):**
-   - **Target files:** `shared/scripts/check-bug-repro.mjs`, `shared/scripts/check-bug-repro.test.mjs`
-   - **Goal:** Implement `check-bug-repro.mjs` (`--ticket-type` gating, added/modified test detection, `HEAD` pass check, isolated detached `os.tmpdir()` `base_sha` worktree overlay of PR test files + `--extra-path`, `NODE_PATH` reuse, auto-detect test commands with `shell: false` plus custom `--test-cmd` with `TEST_FILES`/`TEST_FILES_JSON`, `ENOENT`/timeout -> exit `4`, Windows-safe unconditional worktree cleanup, `--json`, exit codes `0`/`1`/`4`) and `node --test` unit tests covering passing repro, already-passing-on-base fail, failing-on-HEAD fail, no-tests fail, non-bug skip, `--extra-path`, and worktree cleanup.
-
-4. **Slice 4 — Gate hook runner/installer & copyable templates (`AC1` complete, `AC5`, `AC6` partial):**
-   - **Target files:** `shared/scripts/gate-hook.mjs`, `shared/scripts/gate-hook.test.mjs`, `shared/templates/claude-stop-hook.json`, `shared/templates/pre-push-gate.sh`, `shared/templates/test-guards.yml`, `shared/templates/CODING_STANDARDS.md`
-   - **Goal:** Implement `gate-hook.mjs` (`run`, `claude-stop` with `stop_hook_active` loop guard and JSON block output, `pre-push` skipping empty/delete-only pushes, `install-hook` cooperative POSIX shim with `--print`/`--force`, `kinasr.gateCmd`/`KINASR_GATE_CMD` default `npm run gate`, global `core.hooksPath` safety, and `security-guard` sentinel collision check), author all four templates (keeping `pre-push-gate.sh` byte-identical to `PRE_PUSH_GATE_SHIM`), and add `node --test` unit tests verifying all subcommands, loop guard, shim parity, and template validity.
-
-5. **Slice 5 — Validator extension, CI workflow, and README documentation (`AC6` complete, `AC7`):**
-   - **Target files:** `scripts/validate-repo.mjs`, `scripts/validate-repo.test.mjs`, `.github/workflows/validate.yml`, `README.md`
-   - **Goal:** Extend `scripts/validate-repo.mjs` to validate `shared/templates/` pointers (`.md`, `.json`, `.sh`, `.yml`, `.yaml`) with traversal/extension/planner-term tests in `scripts/validate-repo.test.mjs`, update `.github/workflows/validate.yml` to execute all test files explicitly (Windows-safe), and update `README.md` with full Test Guards documentation, local/CI/`/land` usage, hook rollback/coexistence, and links to `shared/templates/CODING_STANDARDS.md` and `docs/designs/test-guards.md`.
+1.  **Slice 1 — Shared helper library & test-removal justification check (`AC1` partial, `AC2`):**
+    *   **Target files:** `shared/scripts/test-guards-lib.mjs`, `shared/scripts/check-test-removal.mjs`, `shared/scripts/check-test-removal.test.mjs`
+    *   **Goal:** Implement hardened Git (`--end-of-options`, `merge-base`, Git `>= 2.31`, bare-repo check, `getFileBufferAtRef`, `getCommitMessages`), config loader, multi-language classifiers, character-state comment/string stripper (including Rust `#[cfg(test)]` ranges), bounded JSON envelope in `test-guards-lib.mjs`, plus `check-test-removal.mjs` (deleted test files, `-M90%` rename handling including cross-category renames, full-blob assertion deltas, `Test-Removal: <reason>` extraction excluding code fences/HTML comments/indented lines from `--pr-body-file`/`PR_BODY`/commit trailers, `unscopedWaiver`, exit `0`/`1`/`4`) and `node --test` unit tests.
+2.  **Slice 2 — Source-without-tests warning check (`AC1` partial, `AC4`):**
+    *   **Target files:** `shared/scripts/check-source-without-tests.mjs`, `shared/scripts/check-source-without-tests.test.mjs`
+    *   **Goal:** Implement non-blocking `check-source-without-tests.mjs` (`--no-renames`, `A`/`M`/`T` only, inline Rust `#[cfg(test)]` edit detection, `WARN`/`PASS` exit `0`, `--config`, `--exact-base`, `--json`, exit `4` on errors) and `node --test` unit tests.
+3.  **Slice 3 — Bug repro-first check (`AC1` partial, `AC3`):**
+    *   **Target files:** `shared/scripts/check-bug-repro.mjs`, `shared/scripts/check-bug-repro.test.mjs`
+    *   **Goal:** Implement `check-bug-repro.mjs` (`--ticket-type` gating, `node:test` auto-detect without `package.json`, `process.execPath`, Windows `npm.cmd`/`npm_execpath`, `TEST_FILES`/`TEST_FILES_JSON` env vars, missing-runner/timeout/`pytest`-exit-`5` -> exit `4`, blob-mode & parent `lstatSync` checks, temp `node_modules` junction/dir link + `.venv`/`CARGO_TARGET_DIR` forwarding, `SIGINT`/`SIGTERM` + Windows-safe `rmSync` worktree cleanup, `--extra-path`, `--json`) and `node --test` unit tests.
+4.  **Slice 4 — Gate hook runner/installer & copyable templates (`AC1` complete, `AC5`, `AC6` partial):**
+    *   **Target files:** `shared/scripts/gate-hook.mjs`, `shared/scripts/gate-hook.test.mjs`, `shared/templates/CODING_STANDARDS.md`, `shared/templates/claude-stop-hook.json`, `shared/templates/pre-push-gate.sh`, `shared/templates/test-guards.yml`
+    *   **Goal:** Implement `gate-hook.mjs` (`run`, `claude-stop` with `stop_hook_active` guard and clean-tree pass stamp + `--no-cache`, `pre-push` accepting `0..2` positionals and 40/64-hex delete-only check, `install-hook` loading `shared/templates/pre-push-gate.sh` directly with exact `core.hooksPath` scope/symlink checks and exit `4` on existing hooks without `--force`), author all four templates, and add `node --test` unit tests.
+5.  **Slice 5 — Validator extension, CI workflow, and README documentation (`AC6` complete, `AC7`):**
+    *   **Target files:** `scripts/validate-repo.mjs`, `scripts/validate-repo.test.mjs`, `.github/workflows/validate.yml`, `README.md`
+    *   **Goal:** Extend `scripts/validate-repo.mjs` (`SHARED_CANDIDATE_REGEX`, `CONCRETE_TEMPLATE_TAIL`, line 350 dispatch) with unit tests in `scripts/validate-repo.test.mjs`, update `.github/workflows/validate.yml` with explicit Windows-safe test paths, and update `README.md` (enumerating `shared/templates/`, `Skills` row, `tdd` superseded note, `## Test Guards` docs, `CODING_STANDARDS.md` link, `stdin`-buffered hook chaining snippet, rollback, and local validation command).
