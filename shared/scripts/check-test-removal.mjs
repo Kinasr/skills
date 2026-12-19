@@ -21,6 +21,7 @@ import {
   parseArgs,
   resolveBaseHead,
   resolveRepoContext,
+  sanitizeSingleLine,
 } from './test-guards-lib.mjs';
 
 const CHECK_NAME = 'check-test-removal';
@@ -159,24 +160,25 @@ function readPrBody({ prBodyFile, env = process.env, cwd = process.cwd() }) {
 
 function readTextBlob(repoRoot, ref, filePath, mode, stderrWrite) {
   const shortRef = ref.slice(0, 7);
+  const safePath = sanitizeSingleLine(filePath);
   if (isSpecialMode(mode)) {
-    stderrWrite(`${CHECK_NAME}: skipping ${filePath} at ${shortRef} (git mode ${mode}).\n`);
+    stderrWrite(`${CHECK_NAME}: skipping ${safePath} at ${shortRef} (git mode ${mode}).\n`);
     return { skipped: true, reason: 'mode', text: null };
   }
   if (!mode) {
-    stderrWrite(`${CHECK_NAME}: skipping ${filePath} at ${shortRef} (missing blob mode).\n`);
+    stderrWrite(`${CHECK_NAME}: skipping ${safePath} at ${shortRef} (missing blob mode).\n`);
     return { skipped: true, reason: 'missing', text: null };
   }
   const buf = getFileBufferAtRef(repoRoot, ref, filePath);
   if (buf.length > MAX_TEXT_BLOB_BYTES) {
     stderrWrite(
-      `${CHECK_NAME}: skipping content scan for ${filePath} at ${shortRef} (exceeds ${MAX_TEXT_BLOB_BYTES} bytes).\n`,
+      `${CHECK_NAME}: skipping content scan for ${safePath} at ${shortRef} (exceeds ${MAX_TEXT_BLOB_BYTES} bytes).\n`,
     );
     return { skipped: true, reason: 'size', text: null };
   }
   if (buf.includes(0)) {
     stderrWrite(
-      `${CHECK_NAME}: skipping content scan for ${filePath} at ${shortRef} (contains NUL bytes).\n`,
+      `${CHECK_NAME}: skipping content scan for ${safePath} at ${shortRef} (contains NUL bytes).\n`,
     );
     return { skipped: true, reason: 'binary', text: null };
   }
@@ -187,15 +189,6 @@ function describeSkippedBlob(reason) {
   if (reason === 'binary') return 'binary blob (NUL bytes)';
   if (reason === 'size') return `oversized blob (size exceeds ${MAX_TEXT_BLOB_BYTES} bytes)`;
   return `blob (${reason})`;
-}
-
-function sanitizeSingleLine(value) {
-  return String(value).replace(/[\x00-\x1f\x7f]/g, (ch) => {
-    if (ch === '\n') return '\\n';
-    if (ch === '\r') return '\\r';
-    if (ch === '\t') return '\\t';
-    return `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`;
-  });
 }
 
 export function formatHumanOutput(payload) {
@@ -267,7 +260,7 @@ export function runCheckTestRemoval({
       const mode = baseModes.get(entry.path);
       if (isSpecialMode(mode)) {
         stderrWrite(
-          `${CHECK_NAME}: skipping deleted ${entry.path} (git mode ${mode}).\n`,
+          `${CHECK_NAME}: skipping deleted ${sanitizeSingleLine(entry.path)} (git mode ${mode}).\n`,
         );
         continue;
       }
@@ -283,7 +276,7 @@ export function runCheckTestRemoval({
           language: lang,
           baseAssertions,
           headAssertions: 0,
-          netDelta: -baseAssertions,
+          netDelta: baseAssertions ? -baseAssertions : 0,
           message: `Test file deleted with ${baseAssertions} assertion(s)${scanNote}.`,
         });
       } else if (!blob.skipped) {
@@ -300,7 +293,7 @@ export function runCheckTestRemoval({
             language: 'rust',
             baseAssertions,
             headAssertions: 0,
-            netDelta: -baseAssertions,
+            netDelta: baseAssertions ? -baseAssertions : 0,
             message: `Rust file containing inline #[cfg(test)] block deleted with ${baseAssertions} test assertion(s).`,
           });
         }
@@ -319,7 +312,7 @@ export function runCheckTestRemoval({
       if (oldCls === 'test' && newCls !== 'test') {
         if (isSpecialMode(oldMode)) {
           stderrWrite(
-            `${CHECK_NAME}: skipping renamed ${entry.oldPath} -> ${entry.path} (git mode ${oldMode}).\n`,
+            `${CHECK_NAME}: skipping renamed ${sanitizeSingleLine(entry.oldPath)} -> ${sanitizeSingleLine(entry.path)} (git mode ${oldMode}).\n`,
           );
           continue;
         }
@@ -333,7 +326,7 @@ export function runCheckTestRemoval({
           language: oldLang,
           baseAssertions,
           headAssertions: 0,
-          netDelta: -baseAssertions,
+          netDelta: baseAssertions ? -baseAssertions : 0,
           message: `Test file renamed to non-test path with ${baseAssertions} assertion(s)${scanNote}.`,
         });
         continue;
@@ -358,7 +351,7 @@ export function runCheckTestRemoval({
         }
         if (isSpecialMode(oldMode) || isSpecialMode(newMode)) {
           stderrWrite(
-            `${CHECK_NAME}: skipping renamed ${entry.oldPath} -> ${entry.path} (symlink/gitlink mode).\n`,
+            `${CHECK_NAME}: skipping renamed ${sanitizeSingleLine(entry.oldPath)} -> ${sanitizeSingleLine(entry.path)} (symlink/gitlink mode).\n`,
           );
           continue;
         }
@@ -422,7 +415,7 @@ export function runCheckTestRemoval({
         }
         if (isSpecialMode(oldMode) || isSpecialMode(newMode)) {
           stderrWrite(
-            `${CHECK_NAME}: skipping renamed ${entry.oldPath} -> ${entry.path} (symlink/gitlink mode).\n`,
+            `${CHECK_NAME}: skipping renamed ${sanitizeSingleLine(entry.oldPath)} -> ${sanitizeSingleLine(entry.path)} (symlink/gitlink mode).\n`,
           );
           continue;
         }
@@ -493,7 +486,7 @@ export function runCheckTestRemoval({
             language: lang,
             baseAssertions,
             headAssertions: 0,
-            netDelta: -baseAssertions,
+            netDelta: baseAssertions ? -baseAssertions : 0,
             message: `Test file replaced by git mode ${headMode} with ${baseAssertions} assertion(s)${scanNote}.`,
           });
         } else if (!blob.skipped) {
@@ -510,7 +503,7 @@ export function runCheckTestRemoval({
               language: 'rust',
               baseAssertions,
               headAssertions: 0,
-              netDelta: -baseAssertions,
+              netDelta: baseAssertions ? -baseAssertions : 0,
               message: `Rust file containing inline #[cfg(test)] block replaced by git mode ${headMode} with ${baseAssertions} test assertion(s).`,
             });
           }
@@ -520,7 +513,7 @@ export function runCheckTestRemoval({
 
       if (isSpecialMode(baseMode) || isSpecialMode(headMode)) {
         stderrWrite(
-          `${CHECK_NAME}: skipping ${entry.path} (symlink/gitlink mode).\n`,
+          `${CHECK_NAME}: skipping ${sanitizeSingleLine(entry.path)} (symlink/gitlink mode).\n`,
         );
         continue;
       }

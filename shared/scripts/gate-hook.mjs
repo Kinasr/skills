@@ -17,6 +17,8 @@ import {
   parseArgs,
   resolveRepoContext,
   runGit,
+  sanitizeLogLines,
+  sanitizeSingleLine,
   stripTrailingLineEnd,
   truncateLogTail,
 } from './test-guards-lib.mjs';
@@ -488,7 +490,10 @@ async function handleRun(argv, { stdout = process.stdout, stderr = process.stder
     },
   });
 
-  const humanText = !passed && result.logTail ? `${summary}\n${result.logTail}\n` : `${summary}\n`;
+  const safeSummary = sanitizeSingleLine(summary);
+  const humanText = !passed && result.logTail
+    ? `${safeSummary}\n${sanitizeLogLines(result.logTail)}\n`
+    : `${safeSummary}\n`;
   emitResult(payload, { json: flags.json, humanText, stdout, stderr });
   return passed ? EXIT_CODES.OK : EXIT_CODES.FAIL;
 }
@@ -635,8 +640,10 @@ async function handlePrePush(
     return EXIT_CODES.OK;
   }
 
-  const header = `gate-hook: gate failed (exit ${result.exitCode}): ${gateCmd} (${result.durationMs}ms)`;
-  stderr.write(result.logTail ? `${header}\n${result.logTail}\n` : `${header}\n`);
+  const header = sanitizeSingleLine(
+    `gate-hook: gate failed (exit ${result.exitCode}): ${gateCmd} (${result.durationMs}ms)`,
+  );
+  stderr.write(result.logTail ? `${header}\n${sanitizeLogLines(result.logTail)}\n` : `${header}\n`);
   return EXIT_CODES.FAIL;
 }
 
@@ -673,7 +680,7 @@ export function runInstallHook({
       );
     }
     stderrWrite(
-      `Warning: installing pre-push hook into "${cfg.scope}" scope core.hooksPath (${cfg.path}) because --force was specified.\n`,
+      `Warning: installing pre-push hook into "${sanitizeSingleLine(cfg.scope)}" scope core.hooksPath (${sanitizeSingleLine(cfg.path)}) because --force was specified.\n`,
     );
   }
 
@@ -728,7 +735,7 @@ export function runInstallHook({
 
   if (isVersionedCachePath(resolvedSelf)) {
     stderrWrite(
-      `Warning: kinasr.gateHookPath points inside a versioned plugin cache (${resolvedSelf}). Pruning that cache breaks git push until install-hook is re-run.\n`,
+      `Warning: kinasr.gateHookPath points inside a versioned plugin cache (${sanitizeSingleLine(resolvedSelf)}). Pruning that cache breaks git push until install-hook is re-run.\n`,
     );
   }
 
@@ -759,7 +766,7 @@ function handleInstallHook(argv, { stdout = process.stdout, stderr = process.std
   if (res.printed) {
     stdout.write(res.shim);
   } else {
-    stdout.write(`Installed pre-push gate hook at ${res.hookPath}\n`);
+    stdout.write(`Installed pre-push gate hook at ${sanitizeSingleLine(res.hookPath)}\n`);
   }
   return EXIT_CODES.OK;
 }

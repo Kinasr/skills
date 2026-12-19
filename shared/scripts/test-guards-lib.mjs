@@ -239,6 +239,30 @@ export function truncateLogTail(
   return truncated ? `[...truncated]\n${kept}` : kept;
 }
 
+export function sanitizeSingleLine(value) {
+  return String(value).replace(/[\x00-\x1f\x7f]/g, (ch) => {
+    if (ch === '\n') return '\\n';
+    if (ch === '\r') return '\\r';
+    if (ch === '\t') return '\\t';
+    return `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`;
+  });
+}
+
+export function sanitizeLogLines(value) {
+  return String(value)
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((line) => {
+      const cleaned = line.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, (ch) => {
+        if (ch === '\t') return '\\t';
+        return `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`;
+      });
+      return `| ${cleaned}`;
+    })
+    .join('\n');
+}
+
 export function parseArgs(
   argv,
   {
@@ -377,13 +401,13 @@ export function emitResult(
     return;
   }
   if (payload.status === 'ERROR' && payload.error) {
-    stderr.write(`${payload.error.code}: ${payload.error.message}\n`);
+    stderr.write(`${sanitizeSingleLine(payload.error.code)}: ${sanitizeSingleLine(payload.error.message)}\n`);
     return;
   }
   if (humanText) {
     stdout.write(humanText.endsWith('\n') ? humanText : `${humanText}\n`);
   } else {
-    stdout.write(`${payload.summary}\n`);
+    stdout.write(`${sanitizeSingleLine(payload.summary)}\n`);
   }
 }
 

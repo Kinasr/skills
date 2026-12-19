@@ -9,6 +9,7 @@ import { PLANNER_TERMS } from '../../scripts/validate-repo.mjs';
 import { EXIT_CODES, GuardError } from './test-guards-lib.mjs';
 import {
   classifyRunnerError,
+  formatHumanOutput,
   importsNodeTest,
   resolveTestCommand,
   runCheckBugRepro,
@@ -965,6 +966,57 @@ test('resolveTestCommand prefixes leading-dash paths with ./ for node-test and p
   });
   assert.equal(pyCmd.runner, 'pytest');
   assert.deepEqual(pyCmd.args, ['./--override-ini=x_test.py']);
+});
+
+test('sanitizes GuardError stderr and log tails in formatHumanOutput against workflow commands', async (t) => {
+  const payload = {
+    status: 'FAIL',
+    summary: 'Repro failed\n::error::sum',
+    findings: [
+      {
+        code: 'HEAD_TESTS_FAILED',
+        path: 'tests/a\n::error::path.test.js',
+        message: 'bad\r\n::warning::msg',
+      },
+    ],
+    totalFindings: 1,
+    truncated: false,
+    headLogTail: 'ok\n::error::from-head\n  ::set-output name=x::1',
+    baseLogTail: 'ok\n::error::from-base',
+  };
+  const human = formatHumanOutput(payload);
+  assert.equal(human.includes('\n::error::'), false, human);
+  assert.equal(human.includes('\n  ::set-output'), false, human);
+  assert.equal(human.includes('\\n::error::sum'), true, human);
+  assert.equal(human.includes('tests/a\\n::error::path.test.js'), true, human);
+  assert.equal(human.includes('| ::error::from-head'), true, human);
+  assert.equal(human.includes('|   ::set-output name=x::1'), true, human);
+
+  if (process.platform === 'win32') return;
+
+  const repo = initRepo(t);
+  writeFiles(repo, { 'README.md': 'init\n' });
+  const base = commitAll(repo, 'init');
+  const symTestPath = 'tests/sym\n::error::injected.test.mjs';
+  fs.mkdirSync(path.join(repo, 'tests'), { recursive: true });
+  fs.symlinkSync('../README.md', path.join(repo, symTestPath));
+  commitAll(repo, 'add symlink test');
+
+  let stderrBuf = '';
+  const exitCode = await runCli(
+    ['--base', base, '--cwd', repo],
+    {
+      stdout: { write: () => {} },
+      stderr: {
+        write: (chunk) => {
+          stderrBuf += chunk;
+        },
+      },
+    },
+  );
+  assert.equal(exitCode, EXIT_CODES.ERROR);
+  assert.equal(stderrBuf.includes('\n::error::injected'), false, stderrBuf);
+  assert.equal(stderrBuf.includes('\\n::error::injected.test.mjs'), true, stderrBuf);
 });
 
 test('check-bug-repro.mjs and check-bug-repro.test.mjs contain zero PLANNER_TERMS', () => {

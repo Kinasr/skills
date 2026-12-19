@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { PLANNER_TERMS } from '../../scripts/validate-repo.mjs';
 import { EXIT_CODES, MAX_FINDINGS, MAX_TEXT_BLOB_BYTES } from './test-guards-lib.mjs';
 import {
+  formatHumanOutput,
   parseUnifiedZeroHunks,
   runCheckSourceWithoutTests,
   runCli,
@@ -553,6 +554,53 @@ test('CLI subprocess supports --help, --json WARN envelope, human output, and ex
   assert.equal(human.status, 0);
   assert.match(human.stdout, /^WARN: /);
   assert.match(human.stdout, /SOURCE_WITHOUT_TESTS/);
+});
+
+test('escapes workflow commands and control chars in stderrWrite and formatHumanOutput', (t) => {
+  const payload = {
+    status: 'WARN',
+    summary: 'line1\n::error::sum',
+    findings: [
+      {
+        code: 'SOURCE_WITHOUT_TESTS',
+        path: 'src/a\n::error::path.rs',
+        status: 'A',
+        language: 'rust',
+        message: 'msg\r\n::warning::msg',
+      },
+    ],
+    totalFindings: 1,
+    truncated: false,
+  };
+  const human = formatHumanOutput(payload);
+  assert.equal(human.includes('\n::error::'), false, human);
+  assert.equal(human.includes('\n::warning::'), false, human);
+  assert.equal(human.includes('\\n::error::sum'), true, human);
+  assert.equal(human.includes('src/a\\n::error::path.rs'), true, human);
+  assert.equal(human.includes('msg\\r\\n::warning::msg'), true, human);
+
+  if (process.platform === 'win32') return;
+
+  const repo = initRepo(t);
+  writeFiles(repo, { 'README.md': 'init\n' });
+  const base = commitAll(repo, 'init');
+  const binRustPath = 'src/bin\n::error::rs.rs';
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(repo, binRustPath), Buffer.from([0x2f, 0x2f, 0x00, 0x0a]));
+  commitAll(repo, 'add binary rust');
+
+  let stderrBuf = '';
+  const res = runCheckSourceWithoutTests({
+    base,
+    head: 'HEAD',
+    cwd: repo,
+    stderrWrite: (chunk) => {
+      stderrBuf += chunk;
+    },
+  });
+  assert.equal(res.exitCode, EXIT_CODES.OK);
+  assert.equal(stderrBuf.includes('\n::error::rs'), false, stderrBuf);
+  assert.equal(stderrBuf.includes('\\n::error::rs.rs'), true, stderrBuf);
 });
 
 test('Slice 2 files contain zero forbidden planner terms', () => {

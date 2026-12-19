@@ -22,6 +22,8 @@ import {
   resolveBaseHead,
   resolveRepoContext,
   runGit,
+  sanitizeLogLines,
+  sanitizeSingleLine,
   stripCommentsAndStrings,
   stripTrailingLineEnd,
   truncateLogTail,
@@ -782,7 +784,7 @@ function cleanupWorktree(repoRoot, record, stderrWrite) {
     } catch (err) {
       if (err.code !== 'ENOENT') {
         stderrWrite(
-          `${CHECK_NAME}: warning: failed to unlink temporary link "${linkPath}": ${err.message}\n`,
+          `${CHECK_NAME}: warning: failed to unlink temporary link "${sanitizeSingleLine(linkPath)}": ${sanitizeSingleLine(err.message)}\n`,
         );
       }
     }
@@ -806,7 +808,7 @@ function cleanupWorktree(repoRoot, record, stderrWrite) {
   } catch (err) {
     needsPrune = true;
     stderrWrite(
-      `${CHECK_NAME}: warning: failed to remove temporary worktree "${record.dir}": ${err.message}\n`,
+      `${CHECK_NAME}: warning: failed to remove temporary worktree "${sanitizeSingleLine(record.dir)}": ${sanitizeSingleLine(err.message)}\n`,
     );
   }
 
@@ -917,11 +919,11 @@ function sortFindings(findings) {
   });
 }
 
-function formatHumanOutput(payload) {
-  const lines = [`${payload.status}: ${payload.summary}`];
+export function formatHumanOutput(payload) {
+  const lines = [`${payload.status}: ${sanitizeSingleLine(payload.summary)}`];
   for (const finding of payload.findings) {
-    const target = finding.path ? ` ${finding.path}` : '';
-    lines.push(`  [${finding.code}]${target}: ${finding.message}`);
+    const target = finding.path ? ` ${sanitizeSingleLine(finding.path)}` : '';
+    lines.push(`  [${finding.code}]${target}: ${sanitizeSingleLine(finding.message)}`);
   }
   if (payload.truncated) {
     lines.push(`  ... (${payload.totalFindings - payload.findings.length} more findings omitted)`);
@@ -929,11 +931,11 @@ function formatHumanOutput(payload) {
   if (payload.status === 'FAIL') {
     if (payload.findings.some((f) => f.code === 'HEAD_TESTS_FAILED') && payload.headLogTail) {
       lines.push('--- HEAD log tail ---');
-      lines.push(payload.headLogTail);
+      lines.push(sanitizeLogLines(payload.headLogTail));
     }
     if (payload.findings.some((f) => f.code === 'BASE_TESTS_PASSED') && payload.baseLogTail) {
       lines.push('--- BASE log tail ---');
-      lines.push(payload.baseLogTail);
+      lines.push(sanitizeLogLines(payload.baseLogTail));
     }
   }
   return lines.join('\n');

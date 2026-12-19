@@ -19,6 +19,7 @@ import {
   resolveBaseHead,
   resolveRepoContext,
   runGit,
+  sanitizeSingleLine,
 } from './test-guards-lib.mjs';
 
 const CHECK_NAME = 'check-source-without-tests';
@@ -45,24 +46,25 @@ function isSpecialMode(mode) {
 
 function readTextBlob(repoRoot, ref, filePath, mode, stderrWrite) {
   const shortRef = ref.slice(0, 7);
+  const safePath = sanitizeSingleLine(filePath);
   if (isSpecialMode(mode)) {
-    stderrWrite(`${CHECK_NAME}: skipping ${filePath} at ${shortRef} (git mode ${mode}).\n`);
+    stderrWrite(`${CHECK_NAME}: skipping ${safePath} at ${shortRef} (git mode ${mode}).\n`);
     return { skipped: true, reason: 'mode', text: null };
   }
   if (!mode) {
-    stderrWrite(`${CHECK_NAME}: skipping ${filePath} at ${shortRef} (missing blob mode).\n`);
+    stderrWrite(`${CHECK_NAME}: skipping ${safePath} at ${shortRef} (missing blob mode).\n`);
     return { skipped: true, reason: 'missing', text: null };
   }
   const buf = getFileBufferAtRef(repoRoot, ref, filePath);
   if (buf.length > MAX_TEXT_BLOB_BYTES) {
     stderrWrite(
-      `${CHECK_NAME}: skipping content scan for ${filePath} at ${shortRef} (exceeds ${MAX_TEXT_BLOB_BYTES} bytes).\n`,
+      `${CHECK_NAME}: skipping content scan for ${safePath} at ${shortRef} (exceeds ${MAX_TEXT_BLOB_BYTES} bytes).\n`,
     );
     return { skipped: true, reason: 'size', text: null };
   }
   if (buf.includes(0)) {
     stderrWrite(
-      `${CHECK_NAME}: skipping content scan for ${filePath} at ${shortRef} (contains NUL bytes).\n`,
+      `${CHECK_NAME}: skipping content scan for ${safePath} at ${shortRef} (contains NUL bytes).\n`,
     );
     return { skipped: true, reason: 'binary', text: null };
   }
@@ -131,11 +133,11 @@ function didModifyRustTestRange(repoRoot, baseSha, headSha, filePath, baseRanges
   return false;
 }
 
-function formatHumanOutput(payload) {
-  const lines = [`${payload.status}: ${payload.summary}`];
+export function formatHumanOutput(payload) {
+  const lines = [`${payload.status}: ${sanitizeSingleLine(payload.summary)}`];
   for (const finding of payload.findings) {
     lines.push(
-      `  [${finding.code}] ${finding.path} (${finding.status}, ${finding.language}): ${finding.message}`,
+      `  [${finding.code}] ${sanitizeSingleLine(finding.path)} (${finding.status}, ${finding.language}): ${sanitizeSingleLine(finding.message)}`,
     );
   }
   if (payload.truncated) {
@@ -208,7 +210,7 @@ export function runCheckSourceWithoutTests({
       // entry.status === 'M'
       const baseMode = baseModes.get(entry.path);
       if (isSpecialMode(baseMode) || isSpecialMode(headMode)) {
-        stderrWrite(`${CHECK_NAME}: skipping ${entry.path} (symlink/gitlink mode).\n`);
+        stderrWrite(`${CHECK_NAME}: skipping ${sanitizeSingleLine(entry.path)} (symlink/gitlink mode).\n`);
         continue;
       }
       const baseBlob = readTextBlob(ctx.repoRoot, refs.effectiveBase, entry.path, baseMode, stderrWrite);

@@ -968,6 +968,74 @@ test('CLI subprocess supports --help, --json output, and missing --base error en
   assert.equal(passJson.status, 'PASS');
 });
 
+test('stderrWrite escapes workflow commands on binary/symlink paths and netDelta avoids -0', (t) => {
+  const repo = initRepo(t);
+  writeFiles(repo, { 'README.md': 'init\n' });
+  commitAll(repo, 'init');
+
+  // Empty test file deleted -> baseAssertions === 0, netDelta must be +0 (not -0)
+  writeFiles(repo, { 'tests/empty.test.js': '' });
+  const baseWithEmpty = commitAll(repo, 'add empty test');
+  fs.unlinkSync(path.join(repo, 'tests/empty.test.js'));
+  const headAfterDelete = commitAll(repo, 'delete empty test');
+
+  const delRes = runCheckTestRemoval({
+    base: baseWithEmpty,
+    head: headAfterDelete,
+    cwd: repo,
+    stderrWrite: () => {},
+  });
+  assert.equal(delRes.exitCode, EXIT_CODES.FAIL);
+  assert.equal(Object.is(delRes.payload.findings[0].netDelta, 0), true);
+
+  if (process.platform === 'win32') return;
+
+  // Binary test file with newline + GitHub workflow command in path
+  const badPath = 'tests/bad\n::error::injected.test.js';
+  const badAbs = path.join(repo, badPath);
+  fs.mkdirSync(path.dirname(badAbs), { recursive: true });
+  fs.writeFileSync(badAbs, Buffer.from([0x61, 0x00, 0x62]));
+  const binBase = commitAll(repo, 'add binary injected path');
+  fs.writeFileSync(badAbs, Buffer.from([0x61, 0x00, 0x63]));
+  commitAll(repo, 'modify binary injected path');
+
+  let stderrBuf = '';
+  runCheckTestRemoval({
+    base: binBase,
+    head: 'HEAD',
+    cwd: repo,
+    stderrWrite: (chunk) => {
+      stderrBuf += chunk;
+    },
+  });
+  assert.equal(stderrBuf.includes('\n::error::injected'), false, `raw workflow cmd in stderr: ${stderrBuf}`);
+  assert.equal(stderrBuf.includes('\\n::error::injected'), true, `expected escaped path in stderr: ${stderrBuf}`);
+
+  // Symlink test file with newline + workflow command in path
+  const symRepo = initRepo(t);
+  writeFiles(symRepo, { 'README.md': 'init\n' });
+  const symBase = commitAll(symRepo, 'init');
+  const symPath = 'tests/sym\n::error::sym.test.js';
+  fs.mkdirSync(path.join(symRepo, 'tests'), { recursive: true });
+  fs.symlinkSync('README.md', path.join(symRepo, symPath));
+  const symBase2 = commitAll(symRepo, 'add symlink');
+  fs.unlinkSync(path.join(symRepo, symPath));
+  commitAll(symRepo, 'delete symlink');
+
+  let symStderr = '';
+  runCheckTestRemoval({
+    base: symBase2,
+    head: 'HEAD',
+    cwd: symRepo,
+    stderrWrite: (chunk) => {
+      symStderr += chunk;
+    },
+  });
+  assert.equal(symStderr.includes('\n::error::sym'), false, `raw workflow cmd in stderr: ${symStderr}`);
+  assert.equal(symStderr.includes('\\n::error::sym'), true, `expected escaped path in stderr: ${symStderr}`);
+  assert.ok(symBase);
+});
+
 test('Slice 1 files contain zero forbidden planner terms', () => {
   for (const filePath of [LIB_PATH, SCRIPT_PATH, TEST_PATH]) {
     const lower = fs.readFileSync(filePath, 'utf8').toLowerCase();
