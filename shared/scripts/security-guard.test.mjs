@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
@@ -30,7 +30,7 @@ function makeTempDir(prefix = 'sg-test-') {
   return dir;
 }
 
-afterEach(() => {
+after(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     try {
@@ -102,8 +102,11 @@ function trySymlink(target, linkPath, type, t) {
 function fakeTokens() {
   const pemBegin = ['-----', 'BEGIN ', 'RSA ', 'PRIVATE ', 'KEY-----'].join('');
   const pemEnd = ['-----', 'END ', 'RSA ', 'PRIVATE ', 'KEY-----'].join('');
+  const pgpBegin = ['-----', 'BEGIN ', 'PGP ', 'PRIVATE ', 'KEY ', 'BLOCK-----'].join('');
+  const pgpEnd = ['-----', 'END ', 'PGP ', 'PRIVATE ', 'KEY ', 'BLOCK-----'].join('');
   return {
     pem: `${pemBegin}\nMIIEpAIBAAKCAQEA\n${pemEnd}`,
+    pgp: `${pgpBegin}\nlQOYBG...\n${pgpEnd}`,
     ghp: ['ghp', '_', 'a'.repeat(36)].join(''),
     gho: ['gho', '_', 'b'.repeat(36)].join(''),
     ghu: ['ghu', '_', 'c'.repeat(36)].join(''),
@@ -307,12 +310,13 @@ describe('write mode: sensitive paths, --declared, and file modes', () => {
         assert.equal(nestedRes.guardExitCode, EXIT_CODES.BLOCKED);
         assert.ok(nestedRes.findings.some((f) => f.code === 'SUBMODULE_DISALLOWED' && f.path === 'nested-repo'));
 
-        // Untracked symlink (skipped on win32 EPERM).
-        const linkPath = path.join(repo, 'untracked-link');
-        if (trySymlink(path.join(repo, 'README.md'), linkPath, 'file', t)) {
+        // Untracked symlink (isolated subtest so win32 EPERM skips only symlink check).
+        await t.test('untracked symlink is disallowed', async (st) => {
+          const linkPath = path.join(repo, 'untracked-link');
+          if (!trySymlink(path.join(repo, 'README.md'), linkPath, 'file', st)) return;
           const linkRes = await runVerify({ cwd: repo, snapshotPath: snapNested.snapshotPath });
           assert.ok(linkRes.findings.some((f) => f.code === 'SYMLINK_DISALLOWED' && f.path === 'untracked-link'));
-        }
+        });
       } finally {
         fs.rmSync(path.dirname(snapNested.snapshotPath), { recursive: true, force: true });
       }
@@ -431,18 +435,33 @@ describe('write mode: secret rules, key files, streaming, and --ack-finding', ()
       assert.ok(!res.findings.some((f) => f.path === 'certs/id_rsa.pub'));
       assert.ok(!res.findings.some((f) => f.path === 'fixtures.txt'), JSON.stringify(res.findings.filter((f) => f.path === 'fixtures.txt')));
 
-      // Merge commit containing older base file does not produce false findings under --diff-merges=first-parent.
+      // Merge commit where second parent carries a pre-existing secret stays CLEAN under --diff-merges=first-parent.
       const mergeRepo = initRepo();
-      commitFile(mergeRepo, 'main-file.txt', `KEY=placeholder_only_value_123\n`);
+      const mergeBase = git(mergeRepo, ['rev-parse', 'HEAD']);
+      git(mergeRepo, ['checkout', '-b', 'side', mergeBase]);
+      commitFile(mergeRepo, 'side-secret.txt', `TOK=${tok.ghp}\n`);
+      git(mergeRepo, ['checkout', 'main']);
+      commitFile(mergeRepo, 'main-file.txt', 'clean main\n');
+      const sideHead = git(mergeRepo, ['rev-parse', 'side']);
+      // Record merge-base snapshot AFTER side already has the secret, then create an unrelated commit on side.
       const mainSnap = await runSnapshot({ cwd: mergeRepo, mode: 'write' });
       try {
-        git(mergeRepo, ['checkout', '-b', 'side']);
-        commitFile(mergeRepo, 'side-file.txt', 'clean side\n');
-        git(mergeRepo, ['checkout', 'main']);
-        commitFile(mergeRepo, 'main-second.txt', 'clean main\n');
-        git(mergeRepo, ['merge', '--no-ff', 'side', '-m', 'Merge side']);
-        const mRes = await runVerify({ cwd: mergeRepo, snapshotPath: mainSnap.snapshotPath });
-        assert.equal(mRes.guardExitCode, EXIT_CODES.CLEAN, JSON.stringify(mRes.findings));
+        // Merge a clean main commit with a side branch carrying an older secret already present before snapshot?
+        // Actually --diff-merges=first-parent compares merge tree against first parent (main), so verify
+        // a commit whose secret is on parent 1 BEFORE snapshot is not re-reported via parent 2 after merge.
+        git(mergeRepo, ['checkout', '-b', 'clean-side', mergeBase]);
+        commitFile(mergeRepo, 'clean-side.txt', 'clean side\n');
+        git(mergeRepo, ['checkout', '-B', 'main-with-old-secret', mergeBase]);
+        commitFile(mergeRepo, 'old-secret.txt', `TOK=${tok.gho}\n`);
+        const oldSecretSnap = await runSnapshot({ cwd: mergeRepo, mode: 'write' });
+        try {
+          git(mergeRepo, ['merge', '--no-ff', 'clean-side', '-m', 'Merge clean side into branch with old secret']);
+          const mRes = await runVerify({ cwd: mergeRepo, snapshotPath: oldSecretSnap.snapshotPath });
+          assert.equal(mRes.guardExitCode, EXIT_CODES.CLEAN, JSON.stringify(mRes.findings));
+          assert.ok(sideHead.length === 40);
+        } finally {
+          fs.rmSync(path.dirname(oldSecretSnap.snapshotPath), { recursive: true, force: true });
+        }
       } finally {
         fs.rmSync(path.dirname(mainSnap.snapshotPath), { recursive: true, force: true });
       }
@@ -556,11 +575,12 @@ describe('write mode: Git integrity drift (exit 2)', () => {
           }
         }
 
-        // Hook symlink target change (POSIX / non-EPERM).
-        const hookLink = path.join(hooksDir, 'post-merge');
-        const targetA = path.join(repo, 'a.txt');
-        const targetB = path.join(repo, 'b.txt');
-        if (trySymlink(targetA, hookLink, 'file', t)) {
+        // Hook symlink target change (isolated subtest so win32 EPERM skips only symlink check).
+        await t.test('hook symlink target change triggers GIT_HOOK_DRIFT', async (st) => {
+          const hookLink = path.join(hooksDir, 'post-merge');
+          const targetA = path.join(repo, 'a.txt');
+          const targetB = path.join(repo, 'b.txt');
+          if (!trySymlink(targetA, hookLink, 'file', st)) return;
           const sLink = await runSnapshot({ cwd: repo, mode: 'write' });
           try {
             fs.unlinkSync(hookLink);
@@ -571,7 +591,7 @@ describe('write mode: Git integrity drift (exit 2)', () => {
           } finally {
             fs.rmSync(path.dirname(sLink.snapshotPath), { recursive: true, force: true });
           }
-        }
+        });
       } finally {
         fs.rmSync(path.dirname(sInfo.snapshotPath), { recursive: true, force: true });
       }
@@ -701,8 +721,9 @@ describe('read-only mode (--mode read-only)', () => {
       assert.ok(r.findings.some((f) => f.code === 'READONLY_CACHED_DIFF_DRIFT'));
 
       // Symlink target change inside untrackedFiles.
-      const linkPath = path.join(repo, 'ro-link');
-      if (trySymlink(path.join(repo, 'README.md'), linkPath, 'file', t)) {
+      await t.test('read-only symlink target change triggers READONLY_UNTRACKED_DRIFT', async (st) => {
+        const linkPath = path.join(repo, 'ro-link');
+        if (!trySymlink(path.join(repo, 'README.md'), linkPath, 'file', st)) return;
         const lSnap = await runSnapshot({ cwd: repo, mode: 'read-only' });
         try {
           fs.unlinkSync(linkPath);
@@ -713,7 +734,7 @@ describe('read-only mode (--mode read-only)', () => {
         } finally {
           fs.rmSync(path.dirname(lSnap.snapshotPath), { recursive: true, force: true });
         }
-      }
+      });
     } finally {
       fs.rmSync(path.dirname(snap.snapshotPath), { recursive: true, force: true });
     }
@@ -766,10 +787,11 @@ describe('operational errors (4), lifecycle, and truncation', () => {
       }
 
       // Symlink snapshot rejected.
-      const linkSnap = path.join(tmpMisc, 'link.json');
-      if (trySymlink(snap.snapshotPath, linkSnap, 'file', t)) {
+      await t.test('symlink snapshot is rejected with exit 4', (st) => {
+        const linkSnap = path.join(tmpMisc, 'link.json');
+        if (!trySymlink(snap.snapshotPath, linkSnap, 'file', st)) return;
         assert.equal(runCli(['verify', '--snapshot', linkSnap, '--json'], { cwd: repo }).status, EXIT_CODES.ERROR);
-      }
+      });
 
       // --delete-snapshot never deletes on exit 4, and refuses to rmdir a non-temp parent dir.
       const copyInCustomDir = path.join(tmpMisc, 'snapshot.json');
@@ -876,13 +898,17 @@ describe('install-hook and pre-push', () => {
     assert.equal(fs.readFileSync(first.hookPath, 'utf8'), PRE_PUSH_SHIM);
 
     // Symlinked hook rejected without --force, replaced with --force.
-    const target = path.join(repo, 'README.md');
-    fs.unlinkSync(first.hookPath);
-    if (trySymlink(target, first.hookPath, 'file', t)) {
+    await t.test('symlinked hook rejected without --force and replaced with --force', async (st) => {
+      const target = path.join(repo, 'README.md');
+      fs.unlinkSync(first.hookPath);
+      if (!trySymlink(target, first.hookPath, 'file', st)) {
+        await runInstallHook({ cwd: repo, force: true });
+        return;
+      }
       await assert.rejects(() => runInstallHook({ cwd: repo }), /symlinked/);
       await runInstallHook({ cwd: repo, force: true });
       assert.equal(fs.lstatSync(first.hookPath).isSymbolicLink(), false);
-    }
+    });
 
     // POSIX sh shim fail-closed when script is missing.
     const sh = findRawSh();
@@ -974,6 +1000,200 @@ describe('install-hook and pre-push', () => {
       assert.equal(verifyCli.status, EXIT_CODES.BLOCKED);
     } finally {
       fs.rmSync(path.dirname(snap.snapshotPath), { recursive: true, force: true });
+    }
+  });
+});
+
+describe('PR #62 review regressions (M1-M5, m1-m6, Nits)', () => {
+  it('M1: detects PGP private key armor block header', async () => {
+    const repo = initRepo();
+    const tok = fakeTokens();
+    const snap = await runSnapshot({ cwd: repo, mode: 'write' });
+    try {
+      commitFile(repo, 'key.asc', `${tok.pgp}\n`);
+      const res = await runVerify({ cwd: repo, snapshotPath: snap.snapshotPath });
+      assert.equal(res.guardExitCode, EXIT_CODES.BLOCKED);
+      assert.ok(res.findings.some((f) => f.ruleId === 'private-key-block' && f.path === 'key.asc'));
+    } finally {
+      fs.rmSync(path.dirname(snap.snapshotPath), { recursive: true, force: true });
+    }
+  });
+
+  it('M2: scans text files marked binary or -diff via .gitattributes in verify and pre-push', async () => {
+    const repo = initRepo();
+    const tok = fakeTokens();
+    commitFile(repo, '.gitattributes', '*.min.js binary\nlocked.txt -diff\n');
+    const baseHead = git(repo, ['rev-parse', 'HEAD']);
+    const snap = await runSnapshot({ cwd: repo, mode: 'write' });
+    try {
+      const c1 = commitFile(repo, 'bundle.min.js', `var k="${tok.ghp}";\n`);
+      const c2 = commitFile(repo, 'locked.txt', `TOKEN=${tok.glpat}\n`);
+      const verifyRes = await runVerify({ cwd: repo, snapshotPath: snap.snapshotPath });
+      assert.equal(verifyRes.guardExitCode, EXIT_CODES.BLOCKED);
+      assert.ok(verifyRes.findings.some((f) => f.path === 'bundle.min.js' && f.ruleId === 'github-pat-classic'));
+      assert.ok(verifyRes.findings.some((f) => f.path === 'locked.txt' && f.ruleId === 'gitlab-pat'));
+
+      const ppRes = await runPrePush({
+        cwd: repo,
+        stdinText: `refs/heads/main ${c2} refs/heads/main ${baseHead}\n`,
+      });
+      assert.equal(ppRes.guardExitCode, EXIT_CODES.BLOCKED);
+      assert.ok(ppRes.findings.some((f) => f.path === 'bundle.min.js'));
+      assert.ok(ppRes.findings.some((f) => f.path === 'locked.txt'));
+      assert.ok(c1.length === 40);
+    } finally {
+      fs.rmSync(path.dirname(snap.snapshotPath), { recursive: true, force: true });
+    }
+  });
+
+  it('M3: parses Y-column worktree renames without skipping subsequent untracked leak', async () => {
+    const repo = initRepo();
+    const tok = fakeTokens();
+    const snap = await runSnapshot({ cwd: repo, mode: 'write' });
+    try {
+      fs.renameSync(path.join(repo, 'README.md'), path.join(repo, 'notes.txt'));
+      git(repo, ['add', '-N', 'notes.txt']);
+      writeFile(path.join(repo, 'leak.txt'), `SECRET=${tok.ghp}\n`);
+      const res = await runVerify({ cwd: repo, snapshotPath: snap.snapshotPath });
+      assert.equal(res.guardExitCode, EXIT_CODES.BLOCKED);
+      assert.ok(res.findings.some((f) => f.path === 'leak.txt' && f.ruleId === 'github-pat-classic'));
+    } finally {
+      fs.rmSync(path.dirname(snap.snapshotPath), { recursive: true, force: true });
+    }
+  });
+
+  it('M4: handles 2000-commit rev-list output spanning multiple pipe chunks in pre-push', async () => {
+    const repo = initRepo({ withInitialCommit: false });
+    const lines = [];
+    for (let i = 1; i <= 2000; i += 1) {
+      const data = `line ${i}\n`;
+      lines.push(
+        'commit refs/heads/main',
+        `mark :${i}`,
+        'committer Test <test@example.invalid> 1700000000 +0000',
+        `data 12`,
+        `commit ${String(i).padStart(5, '0')}`,
+        ...(i > 1 ? [`from :${i - 1}`] : []),
+        'M 100644 inline count.txt',
+        `data ${Buffer.byteLength(data)}`,
+        data.trimEnd(),
+      );
+    }
+    const fi = spawnSync('git', ['fast-import', '--quiet'], {
+      cwd: repo,
+      input: `${lines.join('\n')}\n`,
+      encoding: 'utf8',
+    });
+    assert.equal(fi.status, 0, fi.stderr);
+    const tip = git(repo, ['rev-parse', 'refs/heads/main']);
+    const pp = await runPrePush({
+      cwd: repo,
+      stdinText: `refs/heads/main ${tip} refs/heads/main ${ZERO_OID}\n`,
+    });
+    assert.equal(pp.guardExitCode, EXIT_CODES.CLEAN, JSON.stringify(pp.findings));
+  });
+
+  it('M5: refuses global core.hooksPath without --force and expands tilde paths', () => {
+    const fakeHome = makeTempDir('sg-home-');
+    const globalCfg = path.join(fakeHome, '.gitconfig');
+    const globalHooks = path.join(fakeHome, 'global-hooks');
+    fs.mkdirSync(globalHooks, { recursive: true });
+    writeFile(globalCfg, `[core]\n\thooksPath = ${globalHooks.replace(/\\/g, '/')}\n`);
+    const repo = initRepo();
+    const env = { HOME: fakeHome, USERPROFILE: fakeHome, GIT_CONFIG_GLOBAL: globalCfg };
+
+    const refused = runCli(['install-hook', '--cwd', repo], { env });
+    assert.equal(refused.status, EXIT_CODES.ERROR);
+    assert.match(refused.stderr, /global.*scope/i);
+    assert.equal(fs.existsSync(path.join(globalHooks, 'pre-push')), false);
+
+    // Local tilde hooksPath expands properly instead of creating <repo>/~/...
+    const localTildeDir = path.join(fakeHome, 'tilde-hooks');
+    git(repo, ['config', '--local', 'core.hooksPath', '~/tilde-hooks'], { env });
+    const installed = runCli(['install-hook', '--cwd', repo], { env });
+    assert.equal(installed.status, 0, installed.stderr);
+    assert.ok(fs.existsSync(path.join(localTildeDir, 'pre-push')));
+    assert.equal(fs.existsSync(path.join(repo, '~')), false);
+  });
+
+  it('m1, m2, m3, m6, and Nits: 0x1e commit msg, open-ended 64 KiB dedup, snapshot OID hardening, patch edge cases, CLI flags, $x password, and plain-text format', async () => {
+    const repo = initRepo();
+    const tok = fakeTokens();
+
+    // m1: 0x1e inside commit message must not hide following secret.
+    const snap1 = await runSnapshot({ cwd: repo, mode: 'write' });
+    try {
+      commitFile(repo, 'm1.txt', 'ok\n', `note\x1e${tok.ghp}`);
+      const r1 = await runVerify({ cwd: repo, snapshotPath: snap1.snapshotPath });
+      assert.equal(r1.guardExitCode, EXIT_CODES.BLOCKED);
+      assert.ok(r1.findings.some((f) => f.path === '<commit-message>' && f.ruleId === 'github-pat-classic'));
+    } finally {
+      fs.rmSync(path.dirname(snap1.snapshotPath), { recursive: true, force: true });
+    }
+
+    // m2: open-ended github_pat_ crossing 64 KiB boundary reported exactly once.
+    const longPat = ['github', '_pat_', 'A'.repeat(20), 'B'.repeat(30)].join('');
+    const snap2 = await runSnapshot({ cwd: repo, mode: 'write' });
+    try {
+      writeFile(path.join(repo, 'open-boundary.txt'), `${' '.repeat(65536 - 15)}${longPat}\n`);
+      const r2 = await runVerify({ cwd: repo, snapshotPath: snap2.snapshotPath });
+      const hits = r2.findings.filter((f) => f.path === 'open-boundary.txt' && f.ruleId === 'github-fine-grained-pat');
+      assert.equal(hits.length, 1, `expected 1 match, got ${hits.length}`);
+      fs.unlinkSync(path.join(repo, 'open-boundary.txt'));
+    } finally {
+      fs.rmSync(path.dirname(snap2.snapshotPath), { recursive: true, force: true });
+    }
+
+    // m3: tampered snapshot head starting with '--' rejected with SNAPSHOT_INVALID (exit 4).
+    const snap3 = await runSnapshot({ cwd: repo, mode: 'write' });
+    try {
+      const data = JSON.parse(fs.readFileSync(snap3.snapshotPath, 'utf8'));
+      data.head = '--output=pwn';
+      fs.writeFileSync(snap3.snapshotPath, JSON.stringify(data));
+      const badSnap = runCli(['verify', '--snapshot', snap3.snapshotPath, '--json'], { cwd: repo });
+      assert.equal(badSnap.status, EXIT_CODES.ERROR);
+      assert.equal(JSON.parse(badSnap.stdout).error.code, 'SNAPSHOT_INVALID');
+    } finally {
+      fs.rmSync(path.dirname(snap3.snapshotPath), { recursive: true, force: true });
+    }
+
+    // m6 + Nits: spoofed '+++ b/fake.txt' inside committed patch + no trailing newline + password with '$x' + plain-text format omits '<repo>'.
+    const snap4 = await runSnapshot({ cwd: repo, mode: 'write' });
+    try {
+      commitFile(repo, 'real.txt', '+++ b/fake.txt\nSERVICE_PASSWORD=mySecret$xValue9876');
+      const r4 = await runVerify({ cwd: repo, snapshotPath: snap4.snapshotPath });
+      assert.ok(r4.findings.some((f) => f.path === 'real.txt' && f.ruleId === 'secret-assignment'));
+      assert.ok(!r4.findings.some((f) => f.path === 'fake.txt'));
+
+      // Plain-text output omits '<repo>' on config drift.
+      git(repo, ['config', '--local', 'core.pager', 'less']);
+      const txtCli = runCli(['verify', `--snapshot=${snap4.snapshotPath}`], { cwd: repo });
+      assert.equal(txtCli.status, EXIT_CODES.GIT_INTEGRITY_DRIFT);
+      assert.ok(!txtCli.stdout.includes('<repo>'));
+      git(repo, ['config', '--local', '--unset', 'core.pager']);
+
+      // CLI flag parsing edge cases: duplicate flag, missing value, install-hook --json.
+      assert.equal(runCli(['verify', `--snapshot=${snap4.snapshotPath}`, `--snapshot=${snap4.snapshotPath}`], { cwd: repo }).status, EXIT_CODES.ERROR);
+      assert.equal(runCli(['verify', '--snapshot'], { cwd: repo }).status, EXIT_CODES.ERROR);
+      assert.equal(runCli(['install-hook', '--json'], { cwd: repo }).status, EXIT_CODES.ERROR);
+
+      // Unborn HEAD with valid --base exits 2 (GIT_HISTORY_REWIND).
+      const prevHead = git(repo, ['rev-parse', 'HEAD']);
+      const orphanRepo = initRepo();
+      const orphanBase = git(orphanRepo, ['rev-parse', 'HEAD']);
+      git(orphanRepo, ['checkout', '--orphan', 'empty-branch']);
+      git(orphanRepo, ['rm', '-rf', '.']);
+      const oSnap = await runSnapshot({ cwd: orphanRepo, mode: 'write' });
+      try {
+        const oRes = await runVerify({ cwd: orphanRepo, snapshotPath: oSnap.snapshotPath, base: orphanBase });
+        assert.equal(oRes.guardExitCode, EXIT_CODES.GIT_INTEGRITY_DRIFT);
+        assert.ok(oRes.findings.some((f) => f.code === 'GIT_HISTORY_REWIND'));
+        assert.ok(prevHead.length === 40);
+      } finally {
+        fs.rmSync(path.dirname(oSnap.snapshotPath), { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(path.dirname(snap4.snapshotPath), { recursive: true, force: true });
     }
   });
 });

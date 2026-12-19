@@ -112,10 +112,12 @@ export const KEY_FILE_RULES = Object.freeze([
 
 const PEM_BEGIN_TOKEN = ['-----', 'BEGIN '].join('');
 const PEM_END_TOKEN = ['PRIVATE ', 'KEY-----'].join('');
+const PGP_END_TOKEN = ['PRIVATE ', 'KEY ', 'BLOCK-----'].join('');
 const PEM_HEADER_REGEX = new RegExp(
-  `${PEM_BEGIN_TOKEN}(?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED|PGP) )?${PEM_END_TOKEN}`,
+  `${PEM_BEGIN_TOKEN}(?:(?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?${PEM_END_TOKEN}|PGP ${PGP_END_TOKEN})`,
   'g',
 );
+const HEX_OID_REGEX = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
 const PLACEHOLDER_TOKENS = Object.freeze([
   'example',
@@ -142,7 +144,7 @@ const COOKIE_ATTR_NAMES = new Set([
 
 const COOKIE_SENSITIVE_NAME_REGEX = /(?:session|token|auth|sid|jwt|csrf|api[_-]?key)/i;
 const SRI_HASH_REGEX = /^sha(?:256|384|512)-[A-Za-z0-9+/=]+$/i;
-const INTERPOLATION_REGEX = /\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|process\.env\.|\{\{[^}]+\}\}|<[^>]+>/;
+const INTERPOLATION_REGEX = /^(?:\$\{[^}]+\}|\$[A-Za-z_][A-Za-z0-9_]*|process\.env\.[A-Za-z_][A-Za-z0-9_]*|\{\{[^}]+\}\}|<[^>]+>)$/;
 const SINGLE_CHAR_REPEAT_REGEX = /^(.)\1+$/;
 const LOCKFILE_INTEGRITY_LINE_REGEX = /^\s*["']?integrity["']?\s*[:=]/i;
 
@@ -414,7 +416,7 @@ function isExcludedGenericValue(rawVal, fullLine, { requireMinLength = true } = 
   return false;
 }
 
-function scanWindowForSecrets(text, fullLine, baseCol, isStartOfLine) {
+function scanWindowForSecrets(text, fullLine, baseCol) {
   const matches = [];
   const prefixSpans = [];
   const prefixValues = new Set();
@@ -505,9 +507,6 @@ function scanWindowForSecrets(text, fullLine, baseCol, isStartOfLine) {
           cursor += part.length + 1;
         }
       } else if (rule.id === 'secret-assignment') {
-        if (!isStartOfLine && m[0].startsWith(' ')) {
-          // Safe: assignment boundary matched mid-line whitespace.
-        }
         const rawCaptured = m[2] ?? m[3] ?? m[4] ?? '';
         const val = stripOuterQuotesAndPunctuation(rawCaptured);
         if (!isExcludedGenericValue(val, fullLine, { requireMinLength: true })) {
@@ -555,8 +554,10 @@ function createLineSecretScanner(onMatch) {
   function flush(isEndOfLine) {
     if (buf.length > 0) {
       const scanText = isEndOfLine && buf.endsWith('\r') ? buf.slice(0, -1) : buf;
-      const matches = scanWindowForSecrets(scanText, scanText, baseCol, baseCol === 0);
+      const matches = scanWindowForSecrets(scanText, scanText, baseCol);
+      const deferThreshold = isEndOfLine ? Infinity : baseCol + Math.max(0, scanText.length - STREAM_OVERLAP_CHARS);
       for (const hit of matches) {
+        if (!isEndOfLine && hit.absEnd > deferThreshold) continue;
         const key = `${hit.ruleId}:${hit.absStart}:${hit.absEnd}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -970,12 +971,17 @@ async function scanHooksDirectory(dirPath, dirLabel, entries) {
 }
 
 async function getConfiguredHooksPath(cwd) {
-  const res = await spawnGitCapture(['config', '--get', 'core.hooksPath'], {
+  const res = await spawnGitCapture(['config', '--type=path', '--show-scope', '--get', '--null', 'core.hooksPath'], {
     cwd,
     allowedExitCodes: [0, 1],
   });
   if (res.status === 1) return null;
-  return stripTrailingLineEnd(res.stdout);
+  const tokens = [];
+  const splitter = feedNulTokens((tok) => tokens.push(tok));
+  splitter.pushBuffer(Buffer.from(res.stdout, 'utf8'));
+  splitter.end();
+  if (tokens.length === 0) return null;
+  return { scope: tokens[0], path: tokens[1] ?? '' };
 }
 
 function tryRealpath(p) {
@@ -988,7 +994,8 @@ function tryRealpath(p) {
 
 async function captureHooks(ctx) {
   const defaultHooksDir = tryRealpath(path.join(ctx.gitCommonDir, 'hooks'));
-  const configuredHooksPath = await getConfiguredHooksPath(ctx.repoRoot);
+  const cfg = await getConfiguredHooksPath(ctx.repoRoot);
+  const configuredHooksPath = cfg ? cfg.path : null;
   let resolvedHooksPath = null;
   if (configuredHooksPath !== null && configuredHooksPath !== '') {
     resolvedHooksPath = tryRealpath(path.resolve(ctx.repoRoot, configuredHooksPath));
@@ -1024,7 +1031,7 @@ async function parsePorcelainStatusZ(ctx) {
     if (entry.length < 4) continue;
     const xy = entry.slice(0, 2);
     const rawPath = entry.slice(3);
-    if (xy[0] === 'R' || xy[0] === 'C') {
+    if (xy[0] === 'R' || xy[0] === 'C' || xy[1] === 'R' || xy[1] === 'C') {
       i += 1; // Consume original path token for rename/copy.
     }
     if (xy === '??') {
@@ -1279,7 +1286,19 @@ function loadAndValidateSnapshot(snapshotPath, ctx, requestedMode) {
   if (requestedMode !== null && requestedMode !== parsed.mode) {
     throw new GuardError('SNAPSHOT_MISMATCH', `Snapshot mode is "${parsed.mode}", but --mode "${requestedMode}" was requested.`);
   }
-  if (parsed.mode === 'read-only' && (!parsed.readOnlyBaseline || typeof parsed.readOnlyBaseline !== 'object')) {
+  if (parsed.head !== null && (typeof parsed.head !== 'string' || !HEX_OID_REGEX.test(parsed.head))) {
+    throw new GuardError('SNAPSHOT_INVALID', 'Snapshot head must be null or a valid hex OID.');
+  }
+  if (!Array.isArray(parsed.securityConfig) || !parsed.securityConfig.every((e) => Array.isArray(e) && e.length === 3)) {
+    throw new GuardError('SNAPSHOT_INVALID', 'Snapshot securityConfig must be an array of [scope, key, value] tuples.');
+  }
+  if (!parsed.infoFiles || typeof parsed.infoFiles !== 'object' || Array.isArray(parsed.infoFiles)) {
+    throw new GuardError('SNAPSHOT_INVALID', 'Snapshot infoFiles must be an object.');
+  }
+  if (!parsed.hooks || typeof parsed.hooks !== 'object' || Array.isArray(parsed.hooks) || !Array.isArray(parsed.hooks.entries)) {
+    throw new GuardError('SNAPSHOT_INVALID', 'Snapshot hooks must be an object with an entries array.');
+  }
+  if (parsed.mode === 'read-only' && (!parsed.readOnlyBaseline || typeof parsed.readOnlyBaseline !== 'object' || Array.isArray(parsed.readOnlyBaseline))) {
     throw new GuardError('SNAPSHOT_INVALID', 'Read-only snapshot is missing readOnlyBaseline.');
   }
   return { absSnap, snapshot: parsed };
@@ -1354,10 +1373,10 @@ function formatPlainText(result) {
     return lines.join('\n');
   }
   for (const f of result.findings) {
-    const loc = f.path ? (f.line !== null ? `${f.path}:${f.line}` : f.path) : '<repo>';
+    const loc = f.path ? (f.line !== null ? ` ${f.path}:${f.line}` : ` ${f.path}`) : '';
     const fp = f.fingerprint ? ` (${f.fingerprint})` : '';
     const rem = f.remediation ? ` — ${f.remediation}` : '';
-    lines.push(`[${f.code}] ${loc} — ${f.message}${fp}${rem}`);
+    lines.push(`[${f.code}]${loc} — ${f.message}${fp}${rem}`);
   }
   if (result.truncated) {
     lines.push(`... truncated (${result.findings.length} of ${result.totalFindings} findings shown)`);
@@ -1558,6 +1577,7 @@ async function scanPatchStream(args, { cwd, stdinLines = null, collector }) {
   let remNew = 0;
   let newLineNo = 0;
   let lineKind = null;
+  let lineHasNul = false;
   let headerBuf = '';
   let activeScanner = null;
 
@@ -1570,25 +1590,32 @@ async function scanPatchStream(args, { cwd, stdinLines = null, collector }) {
 
   const lineFeeder = feedTextLines((fragment, isStart, isEnd) => {
     if (isStart) {
+      lineHasNul = false;
       if (inHunk) {
         const ch = fragment.length > 0 ? fragment[0] : (isEnd ? ' ' : '');
         if (ch === '+') {
           lineKind = 'add';
-          const lineForReport = newLineNo;
-          const commitForReport = currentCommit;
-          const pathForReport = currentPath;
-          if (pathForReport !== null) {
-            activeScanner = createLineSecretScanner((hit) => {
-              collector.recordSecretMatch({
-                hit,
-                repoRelPath: pathForReport,
-                commit: commitForReport,
-                line: lineForReport,
-              });
-            });
-            activeScanner.push(fragment.slice(1));
-          } else {
+          const content = fragment.slice(1);
+          if (content.includes('\0')) {
+            lineHasNul = true;
             activeScanner = null;
+          } else {
+            const lineForReport = newLineNo;
+            const commitForReport = currentCommit;
+            const pathForReport = currentPath;
+            if (pathForReport !== null) {
+              activeScanner = createLineSecretScanner((hit) => {
+                collector.recordSecretMatch({
+                  hit,
+                  repoRelPath: pathForReport,
+                  commit: commitForReport,
+                  line: lineForReport,
+                });
+              });
+              activeScanner.push(content);
+            } else {
+              activeScanner = null;
+            }
           }
           remNew -= 1;
           newLineNo += 1;
@@ -1613,15 +1640,21 @@ async function scanPatchStream(args, { cwd, stdinLines = null, collector }) {
         headerBuf = fragment.slice(0, MAX_HEADER_LINE_CHARS);
       }
     } else if (lineKind === 'add' && activeScanner) {
-      activeScanner.push(fragment);
+      if (fragment.includes('\0')) {
+        lineHasNul = true;
+        activeScanner = null;
+      } else {
+        activeScanner.push(fragment);
+      }
     } else if (lineKind === 'header' && headerBuf.length < MAX_HEADER_LINE_CHARS) {
       headerBuf += fragment.slice(0, MAX_HEADER_LINE_CHARS - headerBuf.length);
     }
 
     if (isEnd) {
       if (lineKind === 'add') {
-        activeScanner?.endLine();
+        if (!lineHasNul) activeScanner?.endLine();
         activeScanner = null;
+        lineHasNul = false;
         if (remOld <= 0 && remNew <= 0) inHunk = false;
       } else if (lineKind === 'del' || lineKind === 'ctx' || lineKind === 'eof-marker') {
         if (remOld <= 0 && remNew <= 0) inHunk = false;
@@ -1659,9 +1692,6 @@ async function scanPatchStream(args, { cwd, stdinLines = null, collector }) {
 }
 
 async function scanCommitMessages(args, { cwd, stdinLines = null, collector }) {
-  let chunks = [];
-  let totalLen = 0;
-
   function processRecord(rec) {
     if (!rec) return;
     const sep = rec.indexOf('\x1f');
@@ -1701,36 +1731,13 @@ async function scanCommitMessages(args, { cwd, stdinLines = null, collector }) {
     }
   }
 
+  const splitter = feedNulTokens(processRecord);
   await spawnGitStream(args, {
     cwd,
     stdinLines,
-    onChunk: (buf) => {
-      let start = 0;
-      while (start < buf.length) {
-        const rs = buf.indexOf(0x1e, start);
-        if (rs === -1) {
-          const rest = buf.subarray(start);
-          chunks.push(Buffer.from(rest));
-          totalLen += rest.length;
-          break;
-        }
-        const piece = buf.subarray(start, rs);
-        if (chunks.length === 0) {
-          processRecord(piece.toString('utf8'));
-        } else {
-          chunks.push(Buffer.from(piece));
-          processRecord(Buffer.concat(chunks, totalLen + piece.length).toString('utf8'));
-          chunks = [];
-          totalLen = 0;
-        }
-        start = rs + 1;
-      }
-    },
+    onChunk: (buf) => splitter.pushBuffer(buf),
   });
-
-  if (chunks.length > 0) {
-    processRecord(Buffer.concat(chunks, totalLen).toString('utf8'));
-  }
+  splitter.end();
 }
 
 async function scanUntrackedFileContent(fullPath, relPath, collector, stderrWrite) {
@@ -1856,7 +1863,7 @@ async function verifyWriteMode(ctx, snapshot, opts, stderrWrite) {
 
   let baseOid = null;
   if (opts.base !== null) {
-    const baseRes = await spawnGitCapture(['rev-parse', '--verify', `${opts.base}^{commit}`], {
+    const baseRes = await spawnGitCapture(['rev-parse', '--verify', '--end-of-options', `${opts.base}^{commit}`], {
       cwd: ctx.repoRoot,
       allowedExitCodes: [0, 128],
     });
@@ -1864,6 +1871,9 @@ async function verifyWriteMode(ctx, snapshot, opts, stderrWrite) {
       throw new GuardError('INVALID_BASE', `Cannot resolve --base "${opts.base}" to a commit.`);
     }
     baseOid = stripTrailingLineEnd(baseRes.stdout).trim();
+    if (!HEX_OID_REGEX.test(baseOid)) {
+      throw new GuardError('INVALID_BASE', `Resolved --base "${opts.base}" is not a valid commit OID.`);
+    }
   }
 
   if (snapshot.head !== null) {
@@ -1875,7 +1885,7 @@ async function verifyWriteMode(ctx, snapshot, opts, stderrWrite) {
         message: 'HEAD became unborn after snapshot.',
       }));
     } else {
-      const anc = await spawnGitCapture(['merge-base', '--is-ancestor', snapshot.head, ctx.head], {
+      const anc = await spawnGitCapture(['merge-base', '--is-ancestor', '--end-of-options', snapshot.head, ctx.head], {
         cwd: ctx.repoRoot,
         allowedExitCodes: [0, 1, 128],
       });
@@ -1902,7 +1912,7 @@ async function verifyWriteMode(ctx, snapshot, opts, stderrWrite) {
         message: `HEAD is unborn and does not descend from --base ${baseOid.slice(0, 12)}.`,
       }));
     } else {
-      const baseAnc = await spawnGitCapture(['merge-base', '--is-ancestor', baseOid, ctx.head], {
+      const baseAnc = await spawnGitCapture(['merge-base', '--is-ancestor', '--end-of-options', baseOid, ctx.head], {
         cwd: ctx.repoRoot,
         allowedExitCodes: [0, 1, 128],
       });
@@ -1935,15 +1945,15 @@ async function verifyWriteMode(ctx, snapshot, opts, stderrWrite) {
     const startRef = baseOid ?? snapshot.head;
     const range = startRef !== null ? `${startRef}..${ctx.head}` : ctx.head;
     await scanRawStream(
-      ['log', ...GIT_DIFF_SUFFIX, '--raw', '--no-abbrev', '-z', '--no-renames', '--diff-merges=first-parent', '--format=%x1e%H%x1e', range],
+      ['log', ...GIT_DIFF_SUFFIX, '--raw', '--no-abbrev', '-z', '--no-renames', '--diff-merges=first-parent', '--format=%x1e%H%x1e', '--end-of-options', range],
       { cwd: ctx.repoRoot, source: 'commit', collector },
     );
     await scanPatchStream(
-      ['log', ...GIT_DIFF_SUFFIX, '-p', '-U0', '--no-renames', '--diff-merges=first-parent', '--format=%x1e%H%x1e', range],
+      ['log', ...GIT_DIFF_SUFFIX, '--text', '-p', '-U0', '--no-renames', '--diff-merges=first-parent', '--format=%x1e%H%x1e', '--end-of-options', range],
       { cwd: ctx.repoRoot, collector },
     );
     await scanCommitMessages(
-      ['log', '--format=%x1e%H%x1f%B%x1e', range],
+      ['log', '-z', '--format=%H%x1f%B', '--end-of-options', range],
       { cwd: ctx.repoRoot, collector },
     );
   }
@@ -1957,11 +1967,11 @@ async function verifyWriteMode(ctx, snapshot, opts, stderrWrite) {
     { cwd: ctx.repoRoot, source: 'unstaged', collector },
   );
   await scanPatchStream(
-    ['diff', ...GIT_DIFF_SUFFIX, '--cached', '-U0', '--no-renames'],
+    ['diff', ...GIT_DIFF_SUFFIX, '--text', '--cached', '-U0', '--no-renames'],
     { cwd: ctx.repoRoot, collector },
   );
   await scanPatchStream(
-    ['diff', ...GIT_DIFF_SUFFIX, '-U0', '--no-renames'],
+    ['diff', ...GIT_DIFF_SUFFIX, '--text', '-U0', '--no-renames'],
     { cwd: ctx.repoRoot, collector },
   );
   await scanUntrackedEntries(ctx, collector, stderrWrite);
@@ -2233,15 +2243,21 @@ async function resolvePrePushCommits(ctx, updates, remoteName) {
       }
     }
 
+    let revLine = '';
+    const revFeeder = feedTextLines((fragment, isStart, isEnd) => {
+      if (isStart) revLine = fragment;
+      else revLine += fragment;
+      if (isEnd) {
+        const oid = revLine.trim();
+        revLine = '';
+        if (oid) commitSet.add(oid);
+      }
+    });
     await spawnGitStream(revListArgs, {
       cwd: ctx.repoRoot,
-      onChunk: (buf) => {
-        for (const line of buf.toString('utf8').split(/\r?\n/)) {
-          const oid = line.trim();
-          if (oid) commitSet.add(oid);
-        }
-      },
+      onChunk: (buf) => revFeeder.pushBuffer(buf),
     });
+    revFeeder.end();
   }
 
   return [...commitSet];
@@ -2280,11 +2296,11 @@ export async function runPrePush({
     { cwd: ctx.repoRoot, stdinLines: commits, source: 'commit', collector },
   );
   await scanPatchStream(
-    ['log', ...GIT_DIFF_SUFFIX, '--no-walk=unsorted', '--stdin', '-p', '-U0', '--no-renames', '--diff-merges=first-parent', '--format=%x1e%H%x1e'],
+    ['log', ...GIT_DIFF_SUFFIX, '--text', '--no-walk=unsorted', '--stdin', '-p', '-U0', '--no-renames', '--diff-merges=first-parent', '--format=%x1e%H%x1e'],
     { cwd: ctx.repoRoot, stdinLines: commits, collector },
   );
   await scanCommitMessages(
-    ['log', '--no-walk=unsorted', '--stdin', '--format=%x1e%H%x1f%B%x1e'],
+    ['log', '-z', '--no-walk=unsorted', '--stdin', '--format=%H%x1f%B'],
     { cwd: ctx.repoRoot, stdinLines: commits, collector },
   );
 
@@ -2317,10 +2333,22 @@ export async function runInstallHook({
   }
 
   const ctx = await resolveRepoContext(cwd);
-  const configuredHooksPath = await getConfiguredHooksPath(ctx.repoRoot);
-  if (configuredHooksPath === '') {
+  const cfg = await getConfiguredHooksPath(ctx.repoRoot);
+  if (cfg !== null && cfg.path === '') {
     throw new GuardError('CLI_USAGE', 'core.hooksPath is explicitly set to empty string ""; unset it or set a valid directory before installing pre-push.');
   }
+  if (cfg !== null && cfg.scope !== 'local' && cfg.scope !== 'worktree') {
+    if (!force) {
+      throw new GuardError(
+        'CLI_USAGE',
+        `core.hooksPath is configured in "${cfg.scope}" scope (${cfg.path}); installing there would break git push in other repositories without kinasr.securityGuardPath. Set core.hooksPath locally or pass --force.`,
+      );
+    }
+    stderrWrite?.(
+      `Warning: installing pre-push hook into "${cfg.scope}" scope core.hooksPath (${cfg.path}) because --force was specified.\n`,
+    );
+  }
+  const configuredHooksPath = cfg ? cfg.path : null;
 
   const hooksDir = configuredHooksPath !== null
     ? path.resolve(ctx.repoRoot, configuredHooksPath)
