@@ -6,7 +6,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 
 `kinasr-skills` complements `mattpocock/skills` rather than duplicating its workflow orchestration, setup, triage, or ticket-slicing skills. Shipped and planned skills here focus on security guardrails, PR landing/review-fix loops, structured debate, cross-model jury review, and guardrailed optimization.
 
-- **Zero symlinks:** Whole-plugin layout (`skills/` plus sibling `shared/references/`) with zero symlinks, compatible with macOS, Linux, and Windows checkouts.
+- **Zero symlinks:** Whole-plugin layout (`skills/` plus sibling `shared/references/` and `shared/scripts/`) with zero symlinks, compatible with macOS, Linux, and Windows checkouts.
 - **Explicit user control:** Skills declare `disable-model-invocation: true`, never auto-invoke sibling skills, and require explicit user confirmation on external mutations.
 
 ---
@@ -16,7 +16,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 | Skill | Status | Purpose |
 | --- | --- | --- |
 | `go-ahead` | Shipped (**Deprecated**) | Orchestrate unblocked `ready:direct` ticket waves across isolated worktrees, run one Adversarial PR Review pass, and open one combined PR (`Closing Rule`, never auto-merging). Deprecated until [#56](https://github.com/Kinasr/skills/issues/56) replaces it; requires `.agents/work-tracking.md` (see the `Schema: 1` config format at commit [`b96e710`](https://github.com/Kinasr/skills/tree/b96e710#on-demand-skill-configuration-agentswork-trackingmd-or-claudework-trackingmd) or [design spec](docs/designs/go-ahead.md)). |
-| Security Guard | Planned ([#53](https://github.com/Kinasr/skills/issues/53)) | Deterministic snapshot/verify security-envelope script and hooks. |
+| Security Guard | Shipped ([#53](https://github.com/Kinasr/skills/issues/53)) | Deterministic single-file snapshot/verify and `pre-push` guard ([`shared/scripts/security-guard.mjs`](shared/scripts/security-guard.mjs), [design spec](docs/designs/security-guard.md)). |
 | `/land` | Planned ([#55](https://github.com/Kinasr/skills/issues/55)) | Guard, gate, cross-model review-fix loop, PR creation, and conditional auto-merge. |
 | `/debate` | Planned ([#57](https://github.com/Kinasr/skills/issues/57)) | Three-bucket grilling escape hatch. |
 | `/jury` | Planned ([#44](https://github.com/Kinasr/skills/issues/44)) | Cross-model review panel with verified citations. |
@@ -80,7 +80,7 @@ Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinas
 
 ### Antigravity App (Manual Folder Copy)
 
-Copy `plugin.json`, `README.md`, `LICENSE`, `skills/`, and `shared/` into your local Antigravity plugins directory, keeping `skills/` and `shared/` as siblings (`<dest>/skills/<name>/...` and `<dest>/shared/references/...`) so `../../shared/references/` links resolve:
+Copy `plugin.json`, `README.md`, `LICENSE`, `skills/`, and `shared/` into your local Antigravity plugins directory, keeping `skills/` and `shared/` as siblings (`<dest>/skills/<name>/...`, `<dest>/shared/references/...`, and `<dest>/shared/scripts/...`) so `../../shared/` links resolve:
 
 - **macOS / Linux:** `~/.gemini/config/plugins/kinasr-skills/`
 - **Windows:** `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`
@@ -97,11 +97,50 @@ Invoke shipped skills manually using `/kinasr-skills:<skill>`.
 
 ### Whole-Plugin Install Only
 
-Supported installs are **whole-plugin installs only** (`agy plugin install`, `claude plugin install`, or copying the full plugin folder with `skills/` and `shared/` as siblings). Skills may reference files under `shared/references/`, which breaks `npx skills add --skill <name>` because it copies only a single `skills/<name>/` folder. Per-skill and multi-harness packaging moves to [#2](https://github.com/Kinasr/skills/issues/2).
+Supported installs are **whole-plugin installs only** (`agy plugin install`, `claude plugin install`, or copying the full plugin folder with `skills/` and `shared/` as siblings). Skills may reference files under `shared/references/` and `shared/scripts/`, which breaks `npx skills add --skill <name>` because it copies only a single `skills/<name>/` folder. Per-skill and multi-harness packaging moves to [#2](https://github.com/Kinasr/skills/issues/2).
 
 ### Manual Upgrades
 
 Before copying an updated release into `~/.gemini/config/plugins/kinasr-skills/` (or `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`), **delete the existing plugin directory first** so obsolete files do not remain behind, and follow the [Local Uninstall Checklist](#local-uninstall-checklist) if upgrading from `v0.6.0` or earlier.
+
+---
+
+## Security Guard
+
+`shared/scripts/security-guard.mjs` is a single-file, zero-dependency Node.js 20+ CLI (requiring Git 2.31+) with four subcommands: `snapshot`, `verify`, `pre-push`, and `install-hook`. Orchestrators invoke `snapshot` and `verify` directly (there is no standalone `wrap` command in v1).
+
+### Before/After Delegate Usage
+
+```sh
+# 1. Capture baseline before running a delegate (keep path out of the delegate prompt)
+SNAP=$(node <plugin-root>/shared/scripts/security-guard.mjs snapshot --mode write --cwd <repo>)
+
+# 2. Run the coding delegate in <repo>, then verify (reuse $SNAP across fix cycles)
+node <plugin-root>/shared/scripts/security-guard.mjs verify --mode write --snapshot "$SNAP" \
+  --declared AGENTS.md --json --cwd <repo>
+
+# Read-only review runs (delete the snapshot once verified)
+RO_SNAP=$(node <plugin-root>/shared/scripts/security-guard.mjs snapshot --mode read-only --cwd <repo>)
+# ... run read-only reviewer ...
+node <plugin-root>/shared/scripts/security-guard.mjs verify --mode read-only --snapshot "$RO_SNAP" \
+  --delete-snapshot --json --cwd <repo>
+```
+
+- **Exit codes:** `0` (`CLEAN`), `1` (`BLOCKED`: secret, key file, undeclared Sensitive Set path, or disallowed `120000`/`160000`), `2` (`GIT_INTEGRITY_DRIFT` in `write` / `REVIEWER_WRITE` in `read-only`), `4` (`ERROR`: invalid CLI flags, missing/corrupt/mismatched snapshot, bare repo, or Git `< 2.31`).
+- **Overrides in `verify`:** `--declared <path>` (exact repo-relative paths only, Sensitive Set only), `--allow-symlinks`, `--allow-submodules`, and `--ack-finding <16-hex>` (suppresses a single `SECRET_MATCH` fingerprint and records it in `overridesApplied`). All write-only flags exit `4` under `--mode read-only`.
+- **Placeholders & exclusions:** Context-bound secret rules skip SRI hashes, lockfile `integrity` lines, interpolations (`${VAR}`, `$VAR`, `process.env.*`, `{{...}}`, `<...>`), single-character repetition, and case-insensitive tokens (`example`, `placeholder`, `dummy`, `changeme`, `redacted`, `your_`, `test_`, `fake_`). Raw secret values are redacted in all outputs.
+- **`.gitignore` boundary:** Gitignored files (such as a local `.env`) remain outside `git status` coverage in both modes; staged, committed, and non-ignored `.env` files still block.
+
+### Cooperative Local `pre-push` Hook
+
+```sh
+node <plugin-root>/shared/scripts/security-guard.mjs install-hook
+```
+
+- `install-hook` writes a minimal POSIX `sh` shim (with `# kinasr-security-guard-shim` sentinel; pass `--print` to inspect without modifying a repo, or `--force` to replace an existing unrecognized or symlinked hook) and records the script path in `git config --local kinasr.securityGuardPath`.
+- The shim resolves only `$KINASR_SECURITY_GUARD`, then `git config --local kinasr.securityGuardPath`, failing closed otherwise (it never falls back to a repo-local `.githooks/security-guard.mjs` copy). Running `install-hook` from a versioned plugin cache emits a warning because cache pruning breaks `git push` until re-installed.
+- `pre-push` scans pushed commits only (ignoring dirty working-tree files). Secrets and key files are unconditionally blocked (humans can bypass a false positive cooperatively via `git push --no-verify`). `GUARD_ALLOW_SENSITIVE=1` overrides Sensitive Set and `120000`/`160000` checks inside `pre-push` only and is ignored by `verify`.
+- **Rollback:** To remove an installed hook from a target repository, delete `<hooks-dir>/pre-push` and run `git config --local --unset kinasr.securityGuardPath`.
 
 ---
 
@@ -110,7 +149,7 @@ Before copying an updated release into `~/.gemini/config/plugins/kinasr-skills/`
 Requires **Node.js 20+** (zero external npm dependencies). Run the repository validator and test suite locally:
 
 ```sh
-node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs
+node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs
 # Optional SKILL.md logical-line warning (exits 0):
 node scripts/validate-repo.mjs --warn-skill-lines 120
 ```
