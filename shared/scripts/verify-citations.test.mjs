@@ -1,0 +1,933 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  DEFAULT_MAX_INPUT_BYTES,
+  MAX_QUOTE_LENGTH,
+  MAX_ROUND2_CLAIMS,
+  clusterFindings,
+  extractJsonEnvelope,
+  runCli,
+  verifyCitation,
+  verifyRound1Output,
+  verifyRound2Output,
+} from './verify-citations.mjs';
+import { EXIT_CODES, MAX_TEXT_BLOB_BYTES, SCHEMA_VERSION } from './test-guards-lib.mjs';
+
+const CLI_PATH = fileURLToPath(new URL('./verify-citations.mjs', import.meta.url));
+const tempDirs = [];
+
+function makeTempDir(prefix = 'kinasr-verify-citations-test-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop(), { recursive: true, force: true });
+  }
+});
+
+function writeFile(dir, relPath, content) {
+  const full = path.join(dir, relPath);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, content);
+  return full;
+}
+
+function makeMemoryStream() {
+  let buf = '';
+  return {
+    write(chunk) {
+      buf += String(chunk);
+    },
+    toString() {
+      return buf;
+    },
+  };
+}
+
+function runInProcess(argv) {
+  const stdout = makeMemoryStream();
+  const stderr = makeMemoryStream();
+  const exitCode = runCli(argv, { stdout, stderr });
+  return { exitCode, stdout: stdout.toString(), stderr: stderr.toString() };
+}
+
+function runSubprocess(argv) {
+  return spawnSync(process.execPath, [CLI_PATH, ...argv], {
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}
+
+function makeFinding(overrides = {}) {
+  return {
+    severity: 'P1',
+    category: 'bug',
+    title: 'Sample bug finding',
+    explanation: 'Concrete explanation of the defect.',
+    citation: {
+      path: 'src/app.mjs',
+      startLine: 1,
+      endLine: 1,
+      quote: 'export function sum(...args) {',
+    },
+    ...overrides,
+  };
+}
+
+describe('extractJsonEnvelope', () => {
+  it('parses raw JSON envelope with optional leading BOM', () => {
+    const dir = makeTempDir();
+    const file = writeFile(
+      dir,
+      'raw.txt',
+      `\uFEFF${JSON.stringify({ schema: SCHEMA_VERSION, findings: [] })}\n`,
+    );
+    const parsed = extractJsonEnvelope(file);
+    assert.equal(parsed.schema, 1);
+    assert.deepEqual(parsed.findings, []);
+  });
+
+  it('parses a single top-level ```json fenced block with prose and inline backticks', () => {
+    const dir = makeTempDir();
+    const payload = {
+      schema: 1,
+      findings: [
+        {
+          severity: 'P2',
+          category: 'bug',
+          title: 'Uses ```inline``` ticks',
+          explanation: 'Check fence parsing when ```js``` appears inside a JSON string.',
+          citation: { path: 'src/a.mjs', startLine: 1, endLine: 1, quote: 'const x = 1;' },
+        },
+      ],
+    };
+    const content = [
+      'Here is my review:',
+      '```js',
+      'const example = 1;',
+      '```',
+      '```json',
+      JSON.stringify(payload, null, 2),
+      '```',
+      'Done.',
+    ].join('\n');
+    const file = writeFile(dir, 'fenced.txt', content);
+    const parsed = extractJsonEnvelope(file);
+    assert.deepEqual(parsed, payload);
+  });
+
+  it('parses CRLF fenced ```json blocks', () => {
+    const dir = makeTempDir();
+    const file = writeFile(
+      dir,
+      'crlf.txt',
+      'Intro\r\n```json\r\n{"schema":1,"findings":[]}\r\n```\r\n',
+    );
+    const parsed = extractJsonEnvelope(file);
+    assert.deepEqual(parsed, { schema: 1, findings: [] });
+  });
+
+  it('rejects zero fences, multiple fences, unclosed fences, invalid JSON, and arrays with exit 1', () => {
+    const dir = makeTempDir();
+    const cases = [
+      ['plain.txt', 'No JSON here at all.'],
+      [
+        'multi.txt',
+        '```json\n{"schema":1,"findings":[]}\n```\n```json\n{"schema":1,"findings":[]}\n```\n',
+      ],
+      ['unclosed.txt', '```json\n{"schema":1,"findings":[]}'],
+      [
+        'trailing-open.txt',
+        '```json\n{"schema":1,"findings":[]}\n```\n```json',
+      ],
+      ['bad-json.txt', '```json\n{not valid json}\n```'],
+      ['array.txt', '[{"schema":1}]'],
+      ['wrong-schema.txt', JSON.stringify({ schema: 2, findings: [] })],
+      ['missing-schema.txt', JSON.stringify({ findings: [] })],
+    ];
+    for (const [name, content] of cases) {
+      const file = writeFile(dir, name, content);
+      assert.throws(
+        () => extractJsonEnvelope(file),
+        (err) => err.code === 'MALFORMED_OUTPUT' && err.exitCode === EXIT_CODES.FAIL,
+        `Expected MALFORMED_OUTPUT (exit 1) for ${name}`,
+      );
+    }
+  });
+
+  it('enforces exact 256 KiB cap including UTF-8 multi-byte boundary', () => {
+    const dir = makeTempDir();
+
+    // Exact 256 KiB valid JSON succeeds.
+    const prefix = '{"schema":1,"findings":[],"pad":"';
+    const suffix = '"}';
+    const exactPadLen = DEFAULT_MAX_INPUT_BYTES - Buffer.byteLength(prefix + suffix, 'utf8');
+    const exactFile = writeFile(dir, 'exact.json', `${prefix}${'a'.repeat(exactPadLen)}${suffix}`);
+    assert.equal(fs.statSync(exactFile).size, DEFAULT_MAX_INPUT_BYTES);
+    assert.equal(extractJsonEnvelope(exactFile).schema, 1);
+
+    // 1 byte over 256 KiB fails with exit 1.
+    const overFile = writeFile(dir, 'over.json', `${prefix}${'a'.repeat(exactPadLen + 1)}${suffix}`);
+    assert.throws(
+      () => extractJsonEnvelope(overFile),
+      (err) => err.code === 'MALFORMED_OUTPUT' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    // Fewer than 262144 JS UTF-16 code units, but > 262144 UTF-8 bytes (3-byte CJK chars).
+    const cjkCount = 100000; // 100000 JS chars < 262144, 300000 UTF-8 bytes > 262144.
+    const multibyteText = `${prefix}${'\u4e2d'.repeat(cjkCount)}${suffix}`;
+    assert.ok(multibyteText.length < DEFAULT_MAX_INPUT_BYTES);
+    assert.ok(Buffer.byteLength(multibyteText, 'utf8') > DEFAULT_MAX_INPUT_BYTES);
+    const mbFile = writeFile(dir, 'multibyte.json', multibyteText);
+    assert.throws(
+      () => extractJsonEnvelope(mbFile),
+      (err) => err.code === 'MALFORMED_OUTPUT' && err.exitCode === EXIT_CODES.FAIL,
+    );
+  });
+});
+
+describe('verifyCitation — line matching and normalization', () => {
+  it('matches 1-3 line spans, trims outer whitespace, and allows literal ...args', () => {
+    const dir = makeTempDir();
+    writeFile(
+      dir,
+      'src/app.mjs',
+      [
+        'export function sum(...args) {',
+        '  return args.reduce((a, b) => a + b, 0);',
+        '}',
+        '',
+      ].join('\n'),
+    );
+
+    const one = verifyCitation(
+      { path: 'src/app.mjs', startLine: 1, endLine: 1, quote: '  export function sum(...args) {  ' },
+      dir,
+    );
+    assert.equal(one.ok, true);
+    assert.equal(one.lineCount, 1);
+
+    const three = verifyCitation(
+      {
+        path: 'src/app.mjs',
+        startLine: 1,
+        endLine: 3,
+        quote: 'export function sum(...args) {\nreturn args.reduce((a, b) => a + b, 0);\n}\n',
+      },
+      dir,
+    );
+    assert.equal(three.ok, true);
+    assert.equal(three.lineCount, 3);
+  });
+
+  it('allows interior blank lines in 2-3 line quotes and rejects blank-only quotes', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/blank.mjs', 'const a = 1;\n\nconst b = 2;\n');
+
+    const ok = verifyCitation(
+      { path: 'src/blank.mjs', startLine: 1, endLine: 3, quote: 'const a = 1;\n\nconst b = 2;' },
+      dir,
+    );
+    assert.equal(ok.ok, true);
+
+    const onlyBlank = verifyCitation(
+      { path: 'src/blank.mjs', startLine: 2, endLine: 2, quote: '   ' },
+      dir,
+    );
+    assert.equal(onlyBlank.ok, false);
+    assert.equal(onlyBlank.reasonCode, 'QUOTE_MISMATCH');
+  });
+
+  it('rejects fabricated ... elisions and line-count mismatches', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/elide.mjs', 'function f() {\n  const x = 1;\n  return x;\n}\n');
+
+    const elided = verifyCitation(
+      { path: 'src/elide.mjs', startLine: 1, endLine: 3, quote: 'function f() {\n  ...\n  return x;' },
+      dir,
+    );
+    assert.equal(elided.ok, false);
+    assert.equal(elided.reasonCode, 'QUOTE_MISMATCH');
+
+    const wrongCount = verifyCitation(
+      { path: 'src/elide.mjs', startLine: 1, endLine: 3, quote: 'function f() {\n  return x;' },
+      dir,
+    );
+    assert.equal(wrongCount.ok, false);
+    assert.equal(wrongCount.reasonCode, 'QUOTE_MISMATCH');
+  });
+
+  it('normalizes BOM, CRLF, lone CR, and single EOF newline in both file and quote', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/bom.mjs', '\uFEFFconst a = 1;\rconst b = 2;\r\nconst c = 3;\r');
+
+    const res = verifyCitation(
+      { path: 'src/bom.mjs', startLine: 1, endLine: 3, quote: 'const a = 1;\r\nconst b = 2;\rconst c = 3;\n' },
+      dir,
+    );
+    assert.equal(res.ok, true);
+
+    // No EOF newline file still matches.
+    writeFile(dir, 'src/noeof.mjs', 'const z = 9;');
+    const noeof = verifyCitation(
+      { path: 'src/noeof.mjs', startLine: 1, endLine: 1, quote: 'const z = 9;' },
+      dir,
+    );
+    assert.equal(noeof.ok, true);
+  });
+
+  it('rejects L<n> | diff prefixes, SPAN_TOO_LONG, QUOTE_TOO_LONG, and LINE_OUT_OF_BOUNDS', () => {
+    const dir = makeTempDir();
+    const longLine = `const s = "${'x'.repeat(MAX_QUOTE_LENGTH)}";`;
+    writeFile(
+      dir,
+      'src/limits.mjs',
+      ['line 1', 'line 2', 'line 3', 'line 4', 'L5 | literal diff lookalike', longLine, ''].join(
+        '\n',
+      ),
+    );
+
+    const diffPrefix = verifyCitation(
+      { path: 'src/limits.mjs', startLine: 5, endLine: 5, quote: 'L5 | literal diff lookalike' },
+      dir,
+    );
+    assert.equal(diffPrefix.ok, false);
+    assert.equal(diffPrefix.reasonCode, 'QUOTE_MISMATCH');
+
+    const indentedPrefix = verifyCitation(
+      { path: 'src/limits.mjs', startLine: 5, endLine: 5, quote: '  L5 | literal diff lookalike' },
+      dir,
+    );
+    assert.equal(indentedPrefix.ok, false);
+    assert.equal(indentedPrefix.reasonCode, 'QUOTE_MISMATCH');
+
+    const tooLongSpan = verifyCitation(
+      { path: 'src/limits.mjs', startLine: 1, endLine: 4, quote: 'line 1\nline 2\nline 3\nline 4' },
+      dir,
+    );
+    assert.equal(tooLongSpan.ok, false);
+    assert.equal(tooLongSpan.reasonCode, 'SPAN_TOO_LONG');
+
+    const tooLongQuote = verifyCitation(
+      { path: 'src/limits.mjs', startLine: 6, endLine: 6, quote: longLine },
+      dir,
+    );
+    assert.equal(tooLongQuote.ok, false);
+    assert.equal(tooLongQuote.reasonCode, 'QUOTE_TOO_LONG');
+
+    const exact1000 = 'y'.repeat(MAX_QUOTE_LENGTH);
+    writeFile(dir, 'src/exact1000.txt', `${exact1000}\n`);
+    assert.equal(
+      verifyCitation({ path: 'src/exact1000.txt', startLine: 1, endLine: 1, quote: exact1000 }, dir).ok,
+      true,
+    );
+
+    writeFile(dir, 'src/empty.txt', '');
+    for (const bad of [
+      { path: 'src/empty.txt', startLine: 1, endLine: 1, quote: 'x' },
+      { path: 'src/limits.mjs', startLine: 0, endLine: 1, quote: 'line 1' },
+      { path: 'src/limits.mjs', startLine: 3, endLine: 2, quote: 'line 2' },
+      { path: 'src/limits.mjs', startLine: 1, endLine: 99, quote: 'line 1' },
+      { path: 'src/limits.mjs', startLine: 1.5, endLine: 2, quote: 'line 1' },
+      { path: 'src/limits.mjs', startLine: '1', endLine: 1, quote: 'line 1' },
+    ]) {
+      const r = verifyCitation(bad, dir);
+      assert.equal(r.ok, false);
+      assert.equal(r.reasonCode, 'LINE_OUT_OF_BOUNDS');
+    }
+  });
+});
+
+describe('verifyCitation — path containment, symlinks, binary, size', () => {
+  it('rejects empty, non-string, dot-segment, double-slash, trailing-slash, .., abs, drive, and NUL paths', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a/b.mjs', 'const ok = true;\n');
+
+    const badPaths = [
+      '',
+      123,
+      null,
+      'src/a/./b.mjs',
+      './src/a/b.mjs',
+      'src/a/.',
+      'src//a/b.mjs',
+      'src/a/',
+      '../outside.mjs',
+      'src/../../outside.mjs',
+      '/etc/passwd',
+      'C:\\Windows\\win.ini',
+      'C:relative.txt',
+      'src/a\0b.mjs',
+      'src\\a\\..\\b.mjs',
+    ];
+    for (const badPath of badPaths) {
+      const res = verifyCitation({ path: badPath, startLine: 1, endLine: 1, quote: 'const ok = true;' }, dir);
+      assert.equal(res.ok, false, `Expected failure for path ${JSON.stringify(badPath)}`);
+      assert.equal(res.reasonCode, 'PATH_OUTSIDE_ROOT', `Wrong code for path ${JSON.stringify(badPath)}`);
+    }
+
+    // Dot-prefixed directory names are valid.
+    writeFile(dir, '.github/sample.yml', 'name: test\n');
+    const dotDir = verifyCitation(
+      { path: '.github/sample.yml', startLine: 1, endLine: 1, quote: 'name: test' },
+      dir,
+    );
+    assert.equal(dotDir.ok, true);
+  });
+
+  it('rejects ENOTDIR, missing files, directories, binary NUL bytes, and files > MAX_TEXT_BLOB_BYTES', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/file.mjs', 'const x = 1;\n');
+    fs.mkdirSync(path.join(dir, 'src/subdir'), { recursive: true });
+
+    const enotdir = verifyCitation(
+      { path: 'src/file.mjs/child.mjs', startLine: 1, endLine: 1, quote: 'const x = 1;' },
+      dir,
+    );
+    assert.equal(enotdir.ok, false);
+    assert.equal(enotdir.reasonCode, 'FILE_NOT_FOUND');
+
+    const missing = verifyCitation(
+      { path: 'src/missing.mjs', startLine: 1, endLine: 1, quote: 'x' },
+      dir,
+    );
+    assert.equal(missing.ok, false);
+    assert.equal(missing.reasonCode, 'FILE_NOT_FOUND');
+
+    const directory = verifyCitation(
+      { path: 'src/subdir', startLine: 1, endLine: 1, quote: 'x' },
+      dir,
+    );
+    assert.equal(directory.ok, false);
+    assert.equal(directory.reasonCode, 'FILE_NOT_FOUND');
+
+    // NUL byte within first 8 KiB -> BINARY_OR_UNREADABLE.
+    const binBuf = Buffer.alloc(100, 0x61);
+    binBuf[50] = 0;
+    writeFile(dir, 'src/bin.dat', binBuf);
+    const binRes = verifyCitation({ path: 'src/bin.dat', startLine: 1, endLine: 1, quote: 'a' }, dir);
+    assert.equal(binRes.ok, false);
+    assert.equal(binRes.reasonCode, 'BINARY_OR_UNREADABLE');
+
+    // NUL byte after first 8 KiB is outside sniff window.
+    const lateNul = Buffer.concat([Buffer.from('first line\n'), Buffer.alloc(8200, 0x62), Buffer.from([0])]);
+    writeFile(dir, 'src/late-nul.txt', lateNul);
+    const lateRes = verifyCitation(
+      { path: 'src/late-nul.txt', startLine: 1, endLine: 1, quote: 'first line' },
+      dir,
+    );
+    assert.equal(lateRes.ok, true);
+
+    // File exceeding 2 MiB -> FILE_TOO_LARGE.
+    writeFile(dir, 'src/huge.txt', Buffer.alloc(MAX_TEXT_BLOB_BYTES + 1, 0x61));
+    const hugeRes = verifyCitation({ path: 'src/huge.txt', startLine: 1, endLine: 1, quote: 'a' }, dir);
+    assert.equal(hugeRes.ok, false);
+    assert.equal(hugeRes.reasonCode, 'FILE_TOO_LARGE');
+  });
+
+  it('rejects symlinks below realRoot while allowing symlinked ancestor of rootDir', (t) => {
+    const parent = makeTempDir();
+    const realRoot = path.join(parent, 'real-repo');
+    const outside = path.join(parent, 'outside.txt');
+    const rootLink = path.join(parent, 'link-to-repo');
+    fs.mkdirSync(path.join(realRoot, 'src'), { recursive: true });
+    writeFile(realRoot, 'src/ok.mjs', 'const ok = 1;\n');
+    fs.writeFileSync(outside, 'secret = true;\n');
+
+    try {
+      fs.symlinkSync(outside, path.join(realRoot, 'src/escape.txt'));
+      fs.symlinkSync(parent, path.join(realRoot, 'linked-dir'));
+      fs.symlinkSync(realRoot, rootLink);
+    } catch (err) {
+      if (err?.code === 'EPERM' || err?.code === 'EACCES') {
+        t.skip(`Symlinks unavailable on this OS: ${err.code}`);
+        return;
+      }
+      throw err;
+    }
+
+    const fileSym = verifyCitation(
+      { path: 'src/escape.txt', startLine: 1, endLine: 1, quote: 'secret = true;' },
+      realRoot,
+    );
+    assert.equal(fileSym.ok, false);
+    assert.equal(fileSym.reasonCode, 'SYMLINK_REJECTED');
+
+    const dirSym = verifyCitation(
+      { path: 'linked-dir/outside.txt', startLine: 1, endLine: 1, quote: 'secret = true;' },
+      realRoot,
+    );
+    assert.equal(dirSym.ok, false);
+    assert.equal(dirSym.reasonCode, 'SYMLINK_REJECTED');
+
+    const viaParentLink = verifyCitation(
+      { path: 'src/ok.mjs', startLine: 1, endLine: 1, quote: 'const ok = 1;' },
+      rootLink,
+    );
+    assert.equal(viaParentLink.ok, true);
+  });
+});
+
+describe('verifyRound1Output', () => {
+  it('enforces Cap -> Schema -> Citation evaluation order', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/app.mjs', 'export function sum(...args) {\n  return args.length;\n}\n');
+
+    const res = verifyRound1Output(
+      {
+        schema: 1,
+        findings: [
+          // Index 0: bad severity AND bad path -> SCHEMA_INVALID (Schema before Citation).
+          makeFinding({
+            severity: 'P9',
+            citation: { path: '../nope', startLine: 1, endLine: 1, quote: 'x' },
+          }),
+          // Index 1: valid schema, missing file -> FILE_NOT_FOUND.
+          makeFinding({
+            citation: { path: 'src/missing.mjs', startLine: 1, endLine: 1, quote: 'x' },
+          }),
+          // Index 2: >= maxFindings (2) AND invalid schema -> FINDING_CAP_EXCEEDED (Cap before Schema).
+          { bogus: true },
+        ],
+      },
+      dir,
+      { maxFindings: 2, seatId: 'seat-1' },
+    );
+
+    assert.equal(res.counts.totalInput, 3);
+    assert.equal(res.counts.verified, 0);
+    assert.equal(res.counts.unverified, 1);
+    assert.equal(res.counts.quarantined, 2);
+    assert.equal(res.quarantined[0].reasonCode, 'SCHEMA_INVALID');
+    assert.equal(res.unverified[0].reasonCode, 'FILE_NOT_FOUND');
+    assert.equal(res.quarantined[1].reasonCode, 'FINDING_CAP_EXCEEDED');
+    assert.deepEqual(res.reasonCounts, {
+      SCHEMA_INVALID: 1,
+      FILE_NOT_FOUND: 1,
+      FINDING_CAP_EXCEEDED: 1,
+    });
+  });
+
+  it('routes non-string/empty path and non-integer line numbers to citation reason codes', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/app.mjs', 'const a = 1;\n');
+    const res = verifyRound1Output(
+      {
+        schema: 1,
+        findings: [
+          makeFinding({ citation: { path: '', startLine: 1, endLine: 1, quote: 'const a = 1;' } }),
+          makeFinding({ citation: { path: 'src/app.mjs', startLine: '1', endLine: 1, quote: 'const a = 1;' } }),
+        ],
+      },
+      dir,
+    );
+    assert.equal(res.counts.unverified, 2);
+    assert.equal(res.counts.quarantined, 0);
+    assert.equal(res.unverified[0].reasonCode, 'PATH_OUTSIDE_ROOT');
+    assert.equal(res.unverified[1].reasonCode, 'LINE_OUT_OF_BOUNDS');
+  });
+
+  it('returns > 50 verified findings untruncated via extra while keeping top-level findings empty', () => {
+    const dir = makeTempDir();
+    const lines = Array.from({ length: 65 }, (_, i) => `export const v${i} = ${i};`);
+    writeFile(dir, 'src/many.mjs', `${lines.join('\n')}\n`);
+    const findings = Array.from({ length: 60 }, (_, i) =>
+      makeFinding({
+        title: `Finding ${i}`,
+        citation: { path: 'src/many.mjs', startLine: i + 1, endLine: i + 1, quote: lines[i] },
+      }),
+    );
+    const input = writeFile(dir, 'r1.json', JSON.stringify({ schema: 1, findings }));
+    const { exitCode, stdout, stderr } = runInProcess([
+      '--mode', 'round1',
+      '--root', dir,
+      '--input', input,
+      '--max-findings', '60',
+      '--json',
+    ]);
+    assert.equal(exitCode, EXIT_CODES.OK);
+    assert.equal(stderr, '');
+    const env = JSON.parse(stdout);
+    assert.equal(env.schema, 1);
+    assert.equal(env.status, 'VERIFIED');
+    assert.deepEqual(env.findings, []);
+    assert.equal(env.totalFindings, 0);
+    assert.equal(env.truncated, false);
+    assert.equal(env.verified.length, 60);
+    assert.equal(env.counts.verified, 60);
+  });
+
+  it('distinguishes CLEAN from SURVIVED_ZERO_VERIFIED and sanitizes non-json output', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/app.mjs', 'const a = 1;\n');
+
+    const emptyInput = writeFile(dir, 'empty.json', JSON.stringify({ schema: 1, findings: [] }));
+    const clean = runInProcess(['--mode', 'round1', '--root', dir, '--input', emptyInput, '--json']);
+    assert.equal(clean.exitCode, EXIT_CODES.OK);
+    assert.equal(JSON.parse(clean.stdout).status, 'CLEAN');
+
+    const badTitleInput = writeFile(
+      dir,
+      'dropped.json',
+      JSON.stringify({
+        schema: 1,
+        findings: [
+          makeFinding({
+            title: 'evil\nline\x1b[31m',
+            citation: { path: 'src/nope.mjs', startLine: 1, endLine: 1, quote: 'x' },
+          }),
+        ],
+      }),
+    );
+    const droppedJson = runInProcess([
+      '--mode', 'round1',
+      '--root', dir,
+      '--input', badTitleInput,
+      '--json',
+    ]);
+    assert.equal(droppedJson.exitCode, EXIT_CODES.OK);
+    assert.equal(JSON.parse(droppedJson.stdout).status, 'SURVIVED_ZERO_VERIFIED');
+
+    const droppedText = runInProcess(['--mode', 'round1', '--root', dir, '--input', badTitleInput]);
+    assert.equal(droppedText.exitCode, EXIT_CODES.OK);
+    assert.match(droppedText.stdout, /^STATUS: verify-citations — round1 SURVIVED_ZERO_VERIFIED/);
+    assert.ok(droppedText.stdout.includes('unknown | src/nope.mjs:1 | FILE_NOT_FOUND | evil\\nline\\x1b[31m'));
+  });
+});
+
+describe('verifyRound2Output', () => {
+  it('validates AGREE, DOWNGRADE, FALSE_POSITIVE, MISSING_CITATION, UNVERIFIED_REBUTTAL, unknown claimId, and self-review', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/guard.mjs', 'if (!valid) return null;\nconst x = 1;\nconst y = 2;\n');
+
+    const claims = [
+      { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P1' },
+      { id: 'Jseat-2-R1-2', seatId: 'seat-2', severity: 'P1' },
+      { id: 'Jseat-2-R1-3', seatId: 'seat-2', severity: 'P1' },
+      { id: 'Jseat-2-R1-4', seatId: 'seat-2', severity: 'P2' },
+      { id: 'Jseat-2-R1-5', seatId: 'seat-2', severity: 'P1' },
+      { id: 'Jseat-2-R1-6', seatId: 'seat-2', severity: 'P1' },
+      { id: 'Jseat-2-R1-7', seatId: 'seat-2', severity: 'P1' },
+      { id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P1' },
+    ];
+
+    const res = verifyRound2Output(
+      {
+        schema: 1,
+        evaluations: [
+          // AGREE with no citation.
+          { claimId: 'Jseat-2-R1-1', verdict: 'AGREE', rationale: 'Confirmed bug.' },
+          // AGREE with bogus optional citation -> ignored.
+          {
+            claimId: 'Jseat-2-R1-2',
+            verdict: 'AGREE',
+            rationale: 'Confirmed too.',
+            citation: { path: '../ignored', startLine: 1, endLine: 1, quote: 'nope' },
+          },
+          // Valid DOWNGRADE P1 -> P2 + verified citation.
+          {
+            claimId: 'Jseat-2-R1-3',
+            verdict: 'DOWNGRADE',
+            proposedSeverity: 'P2',
+            rationale: 'Guarded by null return.',
+            citation: { path: 'src/guard.mjs', startLine: 1, endLine: 1, quote: 'if (!valid) return null;' },
+          },
+          // Invalid DOWNGRADE equal/higher severity (P2 -> P1) -> SCHEMA_INVALID.
+          {
+            claimId: 'Jseat-2-R1-4',
+            verdict: 'DOWNGRADE',
+            proposedSeverity: 'P1',
+            rationale: 'Invalid upgrade.',
+            citation: { path: 'src/guard.mjs', startLine: 1, endLine: 1, quote: 'if (!valid) return null;' },
+          },
+          // Valid FALSE_POSITIVE + verified citation.
+          {
+            claimId: 'Jseat-2-R1-5',
+            verdict: 'FALSE_POSITIVE',
+            rationale: 'Already guarded.',
+            citation: { path: 'src/guard.mjs', startLine: 1, endLine: 1, quote: 'if (!valid) return null;' },
+          },
+          // DOWNGRADE missing citation -> unverifiedRebuttals / MISSING_CITATION.
+          {
+            claimId: 'Jseat-2-R1-6',
+            verdict: 'DOWNGRADE',
+            proposedSeverity: 'P3',
+            rationale: 'No proof given.',
+          },
+          // FALSE_POSITIVE bad quote -> unverifiedRebuttals / QUOTE_MISMATCH.
+          {
+            claimId: 'Jseat-2-R1-7',
+            verdict: 'FALSE_POSITIVE',
+            rationale: 'Wrong quote.',
+            citation: { path: 'src/guard.mjs', startLine: 1, endLine: 1, quote: 'fabricated line' },
+          },
+          // Self-review -> SCHEMA_INVALID.
+          { claimId: 'Jseat-1-R1-1', verdict: 'AGREE', rationale: 'Self.' },
+        ],
+      },
+      dir,
+      claims,
+      { seatId: 'seat-1' },
+    );
+
+    assert.equal(res.counts.totalInput, 8);
+    assert.equal(res.counts.agreed, 2);
+    assert.equal(res.counts.verifiedRebuttals, 2);
+    assert.equal(res.counts.unverifiedRebuttals, 2);
+    assert.equal(res.counts.quarantined, 2);
+
+    assert.equal(res.unverifiedRebuttals[0].tag, 'UNVERIFIED_REBUTTAL');
+    assert.equal(res.unverifiedRebuttals[0].reasonCode, 'MISSING_CITATION');
+    assert.equal(res.unverifiedRebuttals[1].tag, 'UNVERIFIED_REBUTTAL');
+    assert.equal(res.unverifiedRebuttals[1].reasonCode, 'QUOTE_MISMATCH');
+
+    assert.equal(res.quarantined[0].reasonCode, 'SCHEMA_INVALID');
+    assert.equal(res.quarantined[1].reasonCode, 'SCHEMA_INVALID');
+    assert.equal(res.quarantined[1].claimId, 'Jseat-1-R1-1');
+
+    // Unknown claimId -> SCHEMA_INVALID.
+    const unknown = verifyRound2Output(
+      {
+        schema: 1,
+        evaluations: [{ claimId: 'Jseat-9-R1-99', verdict: 'AGREE', rationale: 'Unknown.' }],
+      },
+      dir,
+      [{ id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P1' }],
+      { seatId: 'seat-1' },
+    );
+    assert.equal(unknown.quarantined.length, 1);
+    assert.equal(unknown.quarantined[0].reasonCode, 'SCHEMA_INVALID');
+  });
+
+  it('caps Round 2 at 30 / claims.length instead of Round 1 default 20', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const a = 1;\n');
+    const claims = Array.from({ length: MAX_ROUND2_CLAIMS }, (_, i) => ({
+      id: `Jseat-2-R1-${i + 1}`,
+      seatId: 'seat-2',
+      severity: 'P1',
+    }));
+    const evaluations = Array.from({ length: MAX_ROUND2_CLAIMS + 1 }, (_, i) => ({
+      claimId: `Jseat-2-R1-${(i % MAX_ROUND2_CLAIMS) + 1}`,
+      verdict: 'AGREE',
+      rationale: `Check ${i}`,
+    }));
+    const res = verifyRound2Output({ schema: 1, evaluations }, dir, claims, { seatId: 'seat-1' });
+    assert.equal(res.counts.agreed, MAX_ROUND2_CLAIMS);
+    assert.equal(res.counts.quarantined, 1);
+    assert.equal(res.quarantined[0].reasonCode, 'FINDING_CAP_EXCEEDED');
+
+    // CLI --mode round2 uses claims length without needing --max-findings.
+    const claimsFile = writeFile(dir, 'claims.json', JSON.stringify(claims));
+    const inputFile = writeFile(dir, 'r2.json', JSON.stringify({ schema: 1, evaluations }));
+    const cliRes = runInProcess([
+      '--mode', 'round2',
+      '--root', dir,
+      '--claims', claimsFile,
+      '--input', inputFile,
+      '--json',
+    ]);
+    assert.equal(cliRes.exitCode, EXIT_CODES.OK);
+    const env = JSON.parse(cliRes.stdout);
+    assert.equal(env.counts.agreed, MAX_ROUND2_CLAIMS);
+    assert.equal(env.counts.quarantined, 1);
+    assert.equal(env.quarantined[0].reasonCode, 'FINDING_CAP_EXCEEDED');
+  });
+});
+
+describe('clusterFindings', () => {
+  it('merges transitively overlapping ranges with zero tolerance and keeps adjacent lines separate', () => {
+    const findings = [
+      { id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P2', citation: { path: 'a.mjs', startLine: 1, endLine: 2 } },
+      { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P1', citation: { path: 'a.mjs', startLine: 2, endLine: 4 } },
+      { id: 'Jseat-3-R1-1', seatId: 'seat-3', severity: 'P1', citation: { path: 'a.mjs', startLine: 4, endLine: 5 } },
+      { id: 'Jseat-1-R1-2', seatId: 'seat-1', severity: 'P3', citation: { path: 'a.mjs', startLine: 6, endLine: 7 } },
+      { id: 'Jseat-2-R1-2', seatId: 'seat-2', severity: 'P1', citation: { path: 'b.mjs', startLine: 1, endLine: 2 } },
+    ];
+    const res = clusterFindings(findings, { survivingJudges: 3 });
+    assert.equal(res.accountedFor, 5);
+    assert.equal(res.totalVerified, 5);
+    assert.equal(res.clusters.length, 3);
+
+    const merged = res.clusters[0];
+    assert.equal(merged.path, 'a.mjs');
+    assert.equal(merged.startLine, 1);
+    assert.equal(merged.endLine, 5);
+    assert.equal(merged.agreementCount, 3);
+    assert.equal(merged.tier, 'Consensus');
+    assert.equal(merged.highestSeverity, 'P1');
+    assert.equal(merged.contested, true); // P1 and P2 differ.
+  });
+
+  it('assigns exact tier labels for N = 2..5 and tracks contested flag', () => {
+    const mk = (k, n, severities = ['P1']) => {
+      const findings = Array.from({ length: k }, (_, i) => ({
+        id: `Jseat-${i + 1}-R1-1`,
+        seatId: `seat-${i + 1}`,
+        severity: severities[i % severities.length],
+        citation: { path: 'x.mjs', startLine: 1, endLine: 1 },
+      }));
+      return clusterFindings(findings, { survivingJudges: n }).clusters[0];
+    };
+
+    assert.equal(mk(2, 2).tier, 'Consensus');
+    assert.equal(mk(2, 2).contested, false);
+    assert.equal(mk(1, 2).tier, 'Single-Judge');
+    assert.equal(mk(1, 2).contested, true);
+
+    assert.equal(mk(3, 3).tier, 'Consensus');
+    assert.equal(mk(2, 3).tier, 'Majority');
+    assert.equal(mk(1, 3).tier, 'Single-Judge');
+
+    assert.equal(mk(4, 4).tier, 'Consensus');
+    assert.equal(mk(3, 4).tier, 'Majority');
+    assert.equal(mk(2, 4).tier, 'Split');
+    assert.equal(mk(1, 4).tier, 'Single-Judge');
+
+    assert.equal(mk(5, 5).tier, 'Consensus');
+    assert.equal(mk(4, 5).tier, 'Majority');
+    assert.equal(mk(3, 5).tier, 'Majority');
+    assert.equal(mk(2, 5).tier, 'Split');
+    assert.equal(mk(1, 5).tier, 'Single-Judge');
+
+    assert.equal(mk(3, 3, ['P0', 'P2', 'P0']).contested, true);
+  });
+
+  it('sorts deterministically across agreementCount DESC, highestSeverity, path, startLine, clusterId', () => {
+    const findings = [
+      { id: 'J1-a', seatId: 'seat-1', severity: 'P1', citation: { path: 'b.mjs', startLine: 10, endLine: 10 } },
+      { id: 'J1-b', seatId: 'seat-1', severity: 'P1', citation: { path: 'a.mjs', startLine: 20, endLine: 20 } },
+      { id: 'J1-c', seatId: 'seat-1', severity: 'P1', citation: { path: 'a.mjs', startLine: 5, endLine: 5 } },
+      { id: 'J1-d', seatId: 'seat-1', severity: 'P0', citation: { path: 'z.mjs', startLine: 99, endLine: 99 } },
+      { id: 'J1-e', seatId: 'seat-1', severity: 'P3', citation: { path: 'c.mjs', startLine: 1, endLine: 1 } },
+      { id: 'J2-e', seatId: 'seat-2', severity: 'P3', citation: { path: 'c.mjs', startLine: 1, endLine: 1 } },
+      { id: 'J1-f', seatId: 'seat-1', severity: 'P2', citation: { path: 'c.mjs', startLine: 2, endLine: 2 } },
+    ];
+    const forward = clusterFindings(findings, { survivingJudges: 2 });
+    const reversed = clusterFindings([...findings].reverse(), { survivingJudges: 2 });
+
+    assert.deepEqual(
+      forward.clusters.map((c) => `${c.agreementCount}:${c.highestSeverity}:${c.path}:${c.startLine}`),
+      [
+        '2:P3:c.mjs:1',
+        '1:P0:z.mjs:99',
+        '1:P1:a.mjs:5',
+        '1:P1:a.mjs:20',
+        '1:P1:b.mjs:10',
+        '1:P2:c.mjs:2',
+      ],
+    );
+    assert.deepEqual(
+      reversed.clusters.map((c) => c.clusterId),
+      forward.clusters.map((c) => c.clusterId),
+    );
+    assert.equal(forward.accountedFor, forward.totalVerified);
+  });
+
+  it('handles empty input and same-seat overlapping findings', () => {
+    const empty = clusterFindings([], { survivingJudges: 3 });
+    assert.deepEqual(empty, {
+      mode: 'cluster',
+      clusters: [],
+      survivingJudges: 3,
+      accountedFor: 0,
+      totalVerified: 0,
+    });
+
+    const dupSeat = clusterFindings([
+      { id: 'J1-1', seatId: 'seat-1', severity: 'P1', citation: { path: 'a.mjs', startLine: 1, endLine: 2 } },
+      { id: 'J1-2', seatId: 'seat-1', severity: 'P2', citation: { path: 'a.mjs', startLine: 2, endLine: 3 } },
+    ]);
+    assert.equal(dupSeat.clusters.length, 1);
+    assert.equal(dupSeat.clusters[0].agreementCount, 1);
+    assert.equal(dupSeat.accountedFor, 2);
+    assert.equal(dupSeat.totalVerified, 2);
+  });
+});
+
+describe('CLI contract and exit codes', () => {
+  it('handles --help and -h before allowPositionals validation', () => {
+    for (const argv of [['--help'], ['-h'], ['unexpected-pos', '--help'], ['--mode', 'bad', '-h']]) {
+      const res = runInProcess(argv);
+      assert.equal(res.exitCode, EXIT_CODES.OK);
+      assert.match(res.stdout, /Usage: node verify-citations\.mjs/);
+      assert.equal(res.stderr, '');
+    }
+  });
+
+  it('returns exit 4 on CLI/runtime errors and never exit 2', () => {
+    const dir = makeTempDir();
+    const goodInput = writeFile(dir, 'in.json', JSON.stringify({ schema: 1, findings: [] }));
+    const badClaims = writeFile(dir, 'bad-claims.json', '{oops');
+
+    const cases = [
+      [],
+      ['--mode', 'bogus', '--input', goodInput],
+      ['--mode', 'round1', '--root', dir],
+      ['--mode', 'round1', '--input', goodInput],
+      ['--mode', 'round2', '--root', dir, '--input', goodInput],
+      ['--mode', 'round2', '--root', dir, '--input', goodInput, '--claims', badClaims],
+      ['--mode', 'round1', '--root', dir, '--input', goodInput, '--max-findings', '0'],
+      ['--mode', 'round1', '--root', dir, '--input', goodInput, '--max-findings', '20abc'],
+      ['--mode', 'round1', '--root', path.join(dir, 'missing-root'), '--input', goodInput],
+      ['--mode', 'round1', '--root', dir, '--input', path.join(dir, 'missing.json')],
+      ['--mode', 'round1', '--root', dir, '--input', goodInput, 'extra-positional'],
+      ['--unknown-flag'],
+    ];
+    for (const argv of cases) {
+      const res = runInProcess([...argv, '--json']);
+      assert.equal(res.exitCode, EXIT_CODES.ERROR, `Expected exit 4 for ${argv.join(' ')}`);
+      const env = JSON.parse(res.stdout);
+      assert.equal(env.schema, 1);
+      assert.equal(env.status, 'ERROR');
+    }
+  });
+
+  it('runs end-to-end via subprocess with exact exit codes 0, 1, and 4', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const x = 1;\n');
+    const okInput = writeFile(dir, 'ok.json', JSON.stringify({ schema: 1, findings: [] }));
+    const badInput = writeFile(dir, 'bad.json', 'not json');
+    const clusterInput = writeFile(
+      dir,
+      'cluster.json',
+      JSON.stringify([
+        { id: 'J1-1', seatId: 'seat-1', severity: 'P1', citation: { path: 'src/a.mjs', startLine: 1, endLine: 1 } },
+        { id: 'J2-1', seatId: 'seat-2', severity: 'P1', citation: { path: 'src/a.mjs', startLine: 1, endLine: 1 } },
+      ]),
+    );
+
+    const ok = runSubprocess(['--mode', 'round1', '--root', dir, '--input', okInput, '--json']);
+    assert.equal(ok.status, EXIT_CODES.OK);
+    assert.equal(JSON.parse(ok.stdout).status, 'CLEAN');
+
+    const malformed = runSubprocess(['--mode', 'round1', '--root', dir, '--input', badInput, '--json']);
+    assert.equal(malformed.status, EXIT_CODES.FAIL);
+    const malEnv = JSON.parse(malformed.stdout);
+    assert.equal(malEnv.status, 'MALFORMED_OUTPUT');
+    assert.equal(malEnv.error.code, 'MALFORMED_OUTPUT');
+
+    const badCluster = runSubprocess(['--mode', 'cluster', '--input', badInput, '--json']);
+    assert.equal(badCluster.status, EXIT_CODES.FAIL);
+
+    const clustered = runSubprocess(['--mode', 'cluster', '--input', clusterInput, '--json']);
+    assert.equal(clustered.status, EXIT_CODES.OK);
+    const clEnv = JSON.parse(clustered.stdout);
+    assert.equal(clEnv.clusters.length, 1);
+    assert.equal(clEnv.accountedFor, 2);
+    assert.equal(clEnv.totalVerified, 2);
+
+    const cliErr = runSubprocess(['--mode', 'invalid']);
+    assert.equal(cliErr.status, EXIT_CODES.ERROR);
+  });
+});
