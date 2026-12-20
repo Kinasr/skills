@@ -18,6 +18,6 @@ jobs:
         with:
           node-version: 20
       - name: Validate repository structure and manifests
-        run: node scripts/validate-repo.mjs
+        run: node scripts/validate-repo.mjs --warn-skill-lines 120
       - name: Run unit tests
-        run: node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs shared/scripts/check-auto-merge.test.mjs shared/scripts/verify-citations.test.mjs shared/scripts/jury-workspace.test.mjs
+        run: node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs shared/scripts/check-auto-merge.test.mjs shared/scripts/verify-citations.test.mjs shared/scripts/jury-workspace.test.mjs shared/scripts/hill-climb-gate.test.mjs

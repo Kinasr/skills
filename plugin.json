@@ -14,6 +14,7 @@
     "Show the uninstall checklist for skills superseded by mattpocock/skills",
     "Run /land to verify guards, run cross-model review, open a PR, and watch CI",
     "Run /debate to compress open planning questions into three decision buckets",
-    "Run /jury for a cross-model review panel with verified citations or proposal critique"
+    "Run /jury for a cross-model review panel with verified citations or proposal critique",
+    "Run /hill-climb to optimize a numeric metric in an isolated worktree"
   ]
 }
