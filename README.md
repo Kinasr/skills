@@ -20,7 +20,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 | Test Guards | Shipped ([#54](https://github.com/Kinasr/skills/issues/54)) | Deterministic zero-dependency test-integrity scripts under `shared/scripts/`, copyable hook/CI templates, and [`shared/templates/CODING_STANDARDS.md`](shared/templates/CODING_STANDARDS.md) ([design spec](docs/designs/test-guards.md)). |
 | `/land` | Shipped ([#55](https://github.com/Kinasr/skills/issues/55)) | Guard, gate, cross-model review-fix loop, PR creation, and conditional auto-merge ([`skills/land/SKILL.md`](skills/land/SKILL.md), [`shared/references/land-loop.md`](shared/references/land-loop.md), [`shared/scripts/check-auto-merge.mjs`](shared/scripts/check-auto-merge.mjs), [design spec](docs/designs/land.md)). |
 | `/debate` | Shipped ([#57](https://github.com/Kinasr/skills/issues/57)) | Three-bucket grilling escape hatch via bounded cross-model Devil's Advocate / YAGNI debate ([`skills/debate/SKILL.md`](skills/debate/SKILL.md)). |
-| `/jury` | Planned ([#44](https://github.com/Kinasr/skills/issues/44)) | Cross-model review panel with verified citations. |
+| `/jury` | Shipped ([#44](https://github.com/Kinasr/skills/issues/44)) | Cross-model review panel with verified citations for clean git artifacts and raw proposals ([`skills/jury/SKILL.md`](skills/jury/SKILL.md), [`shared/scripts/verify-citations.mjs`](shared/scripts/verify-citations.mjs), [`shared/scripts/jury-workspace.mjs`](shared/scripts/jury-workspace.mjs), [design spec](docs/designs/jury.md)). |
 | `/hill-climb` | Shipped ([#45](https://github.com/Kinasr/skills/issues/45)) | Guardrailed quantitative optimization loop in an isolated worktree; UI Mode deferred to v1.1 ([`skills/hill-climb/SKILL.md`](skills/hill-climb/SKILL.md), [`shared/scripts/hill-climb-gate.mjs`](shared/scripts/hill-climb-gate.mjs), [design spec](docs/designs/hill-climb.md)). |
 
 ---
@@ -76,7 +76,7 @@ Move any `CLAUDE.md` content into `AGENTS.md`, delete `CLAUDE.md`, run `setup-ma
 agy plugin install https://github.com/Kinasr/skills
 ```
 
-Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate`, `/kinasr-skills:go-ahead`, `/kinasr-skills:hill-climb`, and `/kinasr-skills:land`).
+Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate`, `/kinasr-skills:go-ahead`, `/kinasr-skills:hill-climb`, `/kinasr-skills:jury`, and `/kinasr-skills:land`).
 
 ### Antigravity App (Manual Folder Copy)
 
@@ -101,7 +101,7 @@ Supported installs are **whole-plugin installs only** (`agy plugin install`, `cl
 
 ### Manual Upgrades
 
-Before copying an updated release into `~/.gemini/config/plugins/kinasr-skills/` (or `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`), **delete the existing plugin directory first** so obsolete files do not remain behind, and follow the [Local Uninstall Checklist](#local-uninstall-checklist) if upgrading from `v0.6.0` or earlier.
+Before copying an updated release into `~/.gemini/config/plugins/kinasr-skills/` (or `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`), **delete the existing plugin directory first** so obsolete files do not remain behind, and follow the [Local Uninstall Checklist](#local-uninstall-checklist) if upgrading from `v0.6.0` or earlier. Versioned plugin caches prune older release directories on upgrade, so users with cooperative `pre-push` shims (`kinasr.securityGuardPath` or `kinasr.gateHookPath`) should re-run `install-hook` from the upgraded plugin path.
 
 ---
 
@@ -260,6 +260,23 @@ node shared/scripts/check-auto-merge.mjs --base main --host-model claude-sonnet-
 
 ---
 
+## `/jury`
+
+Run `/jury` to dispatch `2–5` independent fresh-context judges (default `3`) in parallel across two separated modes, returning findings grounded in deterministic citation verification and transparent agreement tiers — with zero numeric scores and no host merit ruling ([design spec](docs/designs/jury.md)). Every v1 review is **text/code-only — no UI screenshots**.
+
+- **Modes:**
+  - **Artifact / Code Review (`git` only in v1):** Reviews committed branch diffs (`--diff [base]`) or repository `[targets...]` inside standalone ephemeral local clones (`shared/scripts/jury-workspace.mjs`) with deterministic `file:line` and verbatim quote verification (`shared/scripts/verify-citations.mjs`). Fails closed on dirty working trees.
+  - **Proposal / Idea Critique (`--proposal`):** "Strongest Case Against" stress-test of a raw idea inside empty temporary directories with no repository access, no citation verifier, and no dirty-tree check (rejects `--diff`, `--cross-examine`, and `[targets...]`). Bare `/jury` in a dirty repo asks which mode you want before failing closed.
+- **Flags:** `[targets...]`, `--diff [base]` (default base resolves `origin/HEAD` -> `main` -> `master`), `--proposal`, `--judges <name>` (repeatable lane or `*-delegate` CLI name; no commas or colon aliases), `--cross-examine` (opt-in Artifact Mode Round 2 using real `J<seat>-R1-<N>` IDs), `--focus <text>`, `--timeout <sec>` (`30..1800`, default `180`), `--out <dir>` (out-of-repo export; still prints the full report inline), `--help` / `-h`.
+- **Defaults & Caps:** `2–5` seats (default `3`), `<= 20` findings/judge, `<= 30` Round 2 peer claims, `<= 2` concurrent seats per `(confirmedFamily ?? delegateName)`, `180s` default timeout, `1–3` line verbatim quotes (`<= 1000` chars), `<= 256 KiB` judge output cap, `<= 2 MiB` cited file cap, and `<= 128 KiB` inline diff cap (larger diffs stage `.jury-diff.patch` before snapshot). When `< 2` authenticated delegates exist and `--judges` is omitted, hosts with fresh-context subagents fill up to `2` total seats in a separate serial phase on clean `<repoRoot>` (disclosing correlation and `.env`/gitignored visibility).
+- **Choosing `/jury` vs. `/debate` vs. `/land`:**
+  - **`/jury`:** Multi-judge parallel panel (`2–5` seats) for verified code/diff/spec review or raw-idea critique; read-only, with no fixes, PRs, or scores.
+  - **`/debate`:** 1-on-1 (host + 1 debater) Devil's Advocate / YAGNI pass to compress open planning questions into three decision buckets.
+  - **`/land`:** Single cross-model reviewer on a branch diff inside a review-fix-PR-merge loop.
+- **Whole-Plugin Install & Upgrade:** Standalone single-skill installs are unsupported; install or upgrade the whole plugin so `skills/jury/SKILL.md` can load sibling `shared/` assets (see [Manual Upgrades](#manual-upgrades)).
+
+---
+
 ## `/hill-climb`
 
 Run `/hill-climb` for quantitative optimization against an objective numeric metric (`METRIC=<number>` on `stdout`) inside a temporary linked `git worktree` outside `<repoRoot>` on `hill-climb/<slug>`, keeping `state.json` and `experiment-log.md` outside `<repoRoot>` and `.git/` (`$XDG_CACHE_HOME` / `~/.cache` on POSIX, `%LOCALAPPDATA%` on Windows, or `--log-dir`). In v1 it ships **Quantitative Mode only** (UI Mode is deferred to v1.1). Install the whole plugin so `skills/hill-climb/SKILL.md` can load sibling scripts under `shared/scripts/`.
@@ -288,7 +305,7 @@ node shared/scripts/hill-climb-gate.mjs init --direction min --bench-cmd "node b
 Requires **Node.js 20+** (zero external npm dependencies). Run the repository validator and test suite locally:
 
 ```sh
-node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs shared/scripts/check-auto-merge.test.mjs shared/scripts/hill-climb-gate.test.mjs
+node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs shared/scripts/check-auto-merge.test.mjs shared/scripts/verify-citations.test.mjs shared/scripts/jury-workspace.test.mjs shared/scripts/hill-climb-gate.test.mjs
 # Optional SKILL.md logical-line warning (exits 0):
 node scripts/validate-repo.mjs --warn-skill-lines 120
 ```
