@@ -320,12 +320,16 @@ function hashFileSha256Sync(filePath) {
   return hash.digest('hex');
 }
 
+function realpathNative(p) {
+  return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(p) : fs.realpathSync(p);
+}
+
 function canonicalizePathWithAncestor(targetPath) {
   let cur = path.resolve(targetPath);
   const tail = [];
   while (true) {
     try {
-      const real = fs.realpathSync(cur);
+      const real = realpathNative(cur);
       return tail.length > 0 ? path.join(real, ...tail.reverse()) : real;
     } catch (err) {
       if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
@@ -639,7 +643,7 @@ function inspectPathChain(realWorktree, relPath) {
       return { kind: 'parent-not-dir', stat, fullPath: cur };
     }
     if (isLast) {
-      const realEntry = fs.realpathSync(cur);
+      const realEntry = realpathNative(cur);
       if (!foldCase(realEntry).startsWith(worktreeWithSep)) {
         return { kind: 'escape', stat, fullPath: cur };
       }
@@ -660,7 +664,7 @@ export function buildFreezeManifest(worktreePath, roots = []) {
   }
   let realWorktree;
   try {
-    realWorktree = fs.realpathSync(path.resolve(worktreePath));
+    realWorktree = realpathNative(path.resolve(worktreePath));
   } catch (err) {
     throw new GuardError('INVALID_FREEZE_PATH', `Invalid worktree path "${worktreePath}": ${err.message}`);
   }
@@ -729,7 +733,7 @@ export function verifyFreezeManifest(worktreePath, manifest) {
     return { ok: true, added: [], deleted: [], modified: [], typeOrModeChanged: [] };
   }
 
-  const realWorktree = fs.realpathSync(path.resolve(worktreePath));
+  const realWorktree = realpathNative(path.resolve(worktreePath));
   const added = new Set();
   const deleted = new Set();
   const modified = new Set();
@@ -1036,8 +1040,8 @@ function deleteSnapshotParentDir(snapshotPath) {
       return;
     }
     if (stat.isSymbolicLink() || !stat.isDirectory()) return;
-    const realTmp = foldCase(fs.realpathSync(os.tmpdir()));
-    const realParent = foldCase(fs.realpathSync(parentDir));
+    const realTmp = foldCase(realpathNative(os.tmpdir()));
+    const realParent = foldCase(realpathNative(parentDir));
     if (realParent === realTmp) return;
     if (foldCase(path.dirname(realParent)) !== realTmp) return;
     fs.rmSync(parentDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
@@ -1987,13 +1991,12 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
     );
     assertOutsidePath(logDir, [ctx.repoRoot, ctx.gitCommonDir, wtParent], '--log-dir');
   } else {
-    wtParent = fs.realpathSync(os.tmpdir());
+    wtParent = realpathNative(os.tmpdir());
   }
 
   // Validate freeze paths before creating a worktree when no setup command can produce them.
-  let prebuiltFreezeManifest = null;
   if (setupCmd === null && freezeRoots.length > 0) {
-    prebuiltFreezeManifest = buildFreezeManifest(ctx.repoRoot, freezeRoots);
+    buildFreezeManifest(ctx.repoRoot, freezeRoots);
   }
 
   // Reject pre-existing state.json or symlinked state/log before mutating directories.
@@ -2091,7 +2094,7 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
       );
     }
 
-    state.worktreePath = fs.realpathSync(worktreePath);
+    state.worktreePath = realpathNative(worktreePath);
     worktreePath = state.worktreePath;
     writeStateAtomic(logDir, state);
 
@@ -2288,7 +2291,7 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
     }
     state.setupIgnoredPaths = setupIgnoredPaths;
 
-    const freezeManifest = prebuiltFreezeManifest ?? buildFreezeManifest(worktreePath, freezeRoots);
+    const freezeManifest = buildFreezeManifest(worktreePath, freezeRoots);
     state.freezeManifest = freezeManifest;
     writeStateAtomic(logDir, state);
 
@@ -2788,7 +2791,7 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
 
     // Stage 3: Ephemeral commit-tree + check-test-removal.mjs.
     let candTreeSha = null;
-    const tmpStage3 = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'hc-idx-'));
+    const tmpStage3 = fs.mkdtempSync(path.join(realpathNative(os.tmpdir()), 'hc-idx-'));
     if (process.platform !== 'win32') {
       fs.chmodSync(tmpStage3, 0o700);
     }
@@ -2973,7 +2976,7 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
     }
 
     // Pre-commit working-tree equality check via temp GIT_INDEX_FILE.
-    const tmpStage7 = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'hc-idx-'));
+    const tmpStage7 = fs.mkdtempSync(path.join(realpathNative(os.tmpdir()), 'hc-idx-'));
     if (process.platform !== 'win32') {
       fs.chmodSync(tmpStage7, 0o700);
     }

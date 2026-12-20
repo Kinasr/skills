@@ -23,8 +23,10 @@ const tempRoots = [];
 const trackedRepos = [];
 const trackedLogDirs = [];
 
+const realpathNative = (p) => (typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(p) : fs.realpathSync(p));
+
 function makeTempDir(prefix = 'hc-test-') {
-  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
+  const dir = fs.mkdtempSync(path.join(realpathNative(os.tmpdir()), prefix));
   tempRoots.push(dir);
   return dir;
 }
@@ -145,14 +147,16 @@ function getLinkedWorktrees(repoRoot) {
   });
   if (res.status !== 0) return [];
   const lines = res.stdout.split(/\r?\n/);
-  const realMain = fs.realpathSync(repoRoot);
+  const realMain = realpathNative(repoRoot);
+  const mainCmp = process.platform === 'win32' ? realMain.toLowerCase() : realMain;
   const linked = [];
   for (const line of lines) {
     if (!line.startsWith('worktree ')) continue;
     const wt = line.slice('worktree '.length).trim();
     try {
-      const realWt = fs.realpathSync(wt);
-      if (realWt !== realMain) linked.push(realWt);
+      const realWt = realpathNative(wt);
+      const wtCmp = process.platform === 'win32' ? realWt.toLowerCase() : realWt;
+      if (wtCmp !== mainCmp) linked.push(realWt);
     } catch {
       linked.push(wt);
     }
@@ -349,7 +353,7 @@ describe('unit: assertOutsidePath', () => {
     fs.mkdirSync(sibling, { recursive: true });
 
     const ok = assertOutsidePath(sibling, [repo], '--log-dir');
-    assert.equal(ok, fs.realpathSync(sibling));
+    assert.equal(ok, realpathNative(sibling));
     assert.throws(() => assertOutsidePath(child, [repo], '--log-dir'), (err) => err.code === 'INVALID_PATH_CONTAINMENT');
     assert.throws(() => assertOutsidePath(repo, [repo], '--log-dir'), (err) => err.code === 'INVALID_PATH_CONTAINMENT');
     assert.throws(() => assertOutsidePath(base, [repo], '--log-dir'), (err) => err.code === 'INVALID_PATH_CONTAINMENT');
@@ -392,7 +396,11 @@ describe('integration: preflight, flags, and config validation', () => {
     assert.equal(rDirty.json.error.code, 'DIRTY_TREE');
   });
 
-  it('rejects Git < 2.31 via PATH shim', () => {
+  it('rejects Git < 2.31 via PATH shim', (t) => {
+    if (process.platform === 'win32') {
+      t.skip('Windows spawnSync without shell ignores .cmd PATH shims; covered on POSIX CI');
+      return;
+    }
     const repo = createRepo();
     const binDir = makeTempDir('hc-oldgit-');
     if (process.platform === 'win32') {
