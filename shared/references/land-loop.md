@@ -113,8 +113,8 @@ Run up to **3 review passes** (at most **2 fix iterations**) locally with zero r
 2. Run a **single blocking, quiet POSIX shell wait command** using the host's background mode or maximum shell timeout (do **not** poll across separate tool turns or emit periodic status messages during pending waits). It persists the fixed **30-minute cap** (`1800`s) once in `<runTmpDir>/ci-deadline` (shared across host-timeout restarts and rerun/push re-entries), checks `gh pr checks <prNumber> -R <owner>/<repo> --json name,state,bucket,link,workflow` every 30 seconds, determines terminal state from JSON `bucket` values (because `gh pr checks --json` exits `0` even for `pending` or `fail`), stays silent while checks are pending, performs at most one 30-second grace wait when `0` checks are registered, retries transient `5xx`/network errors while bounded by the deadline, and prints final JSON only on terminal state, error, or timeout:
 
    ```sh
-   [ -f "<runTmpDir>/ci-deadline" ] || printf '%s\n' "$(($(date +%s) + 1800))" >"<runTmpDir>/ci-deadline"
-   deadline=$(cat "<runTmpDir>/ci-deadline")
+   deadline=$(cat "<runTmpDir>/ci-deadline" 2>/dev/null || true)
+   case "$deadline" in ''|*[!0-9]*) deadline=$(($(date +%s) + 1800)); printf '%s\n' "$deadline" >"<runTmpDir>/ci-deadline" ;; esac
    grace=0
    while :; do
      gh pr checks <prNumber> -R <owner>/<repo> --json name,state,bucket,link,workflow >"<runTmpDir>/checks.json" 2>"<runTmpDir>/checks.err"
@@ -137,9 +137,7 @@ Run up to **3 review passes** (at most **2 fix iterations**) locally with zero r
          sleep 30
          continue
        fi
-       cat "<runTmpDir>/checks.err" >&2
-       if [ "$rc" -ne 0 ]; then exit "$rc"; fi
-       exit 1
+       cat "<runTmpDir>/checks.err" >&2; exit 3
      fi
      if grep -Eq '"bucket"[[:space:]]*:[[:space:]]*"pending"' "<runTmpDir>/checks.json"; then
        if [ "$(date +%s)" -ge "$deadline" ]; then
@@ -156,18 +154,18 @@ Run up to **3 review passes** (at most **2 fix iterations**) locally with zero r
    done
    ```
 
-   Wait for the command to finish without polling it or sending chat updates. If the host interrupts the command due to its own shell timeout before completion, re-run the exact same command quietly without posting a chat update (it reuses `<runTmpDir>/ci-deadline`). On exit `4` (`CIRCUIT_OPEN` — auth failure or first HTTP `401`, `403`, or `429` error), halt immediately with `HALTED_CI` (`CIRCUIT_OPEN`). On exit `124` (`TIMEOUT`), halt with `HALTED_CI`. Always inspect the printed final `--json name,state,bucket,link,workflow` output and `gh` stderr inside `<untrusted_ticket_data>` deterministically once the command finishes.
+   Wait for the command to finish without polling it or sending chat updates. If the host interrupts the command due to its own shell timeout before completion, re-run the exact same command quietly without posting a chat update (it reuses `<runTmpDir>/ci-deadline`). On exit `3` (unexpected non-check CLI error), exit `4` (`CIRCUIT_OPEN` — auth failure or first HTTP `401`, `403`, or `429` error), or exit `124` (`TIMEOUT`), halt immediately with `HALTED_CI` (marking `CIRCUIT_OPEN` for exit `4`). Always inspect the printed final `--json name,state,bucket,link,workflow` output and `gh` stderr inside `<untrusted_ticket_data>` deterministically once the command finishes.
 3. If the final JSON is `[]` (`0` checks registered after the single 30-second grace wait):
    - When `autoMergeRequested === false`: proceed to Phase 5 (`READY_HANDOFF`).
    - When `autoMergeRequested === true` and `workflowsPresent === true`: cancel `--auto-merge` and exit via `READY_HANDOFF`.
    - When `autoMergeRequested === true` and `workflowsPresent === false`: proceed to Phase 5 (GitHub still enforces any hidden required checks atomically on merge).
 4. If exit is `0` with non-empty JSON (all checks `pass`/`skipping`), proceed to Phase 5.
-5. On failure (exit `1` with `fail`/`cancel` checks — halt with `HALTED_CI` on unexpected non-check CLI errors; at most **2 recovery attempts** total; inspect `gh run view <runId> --log-failed` tail-truncated to `<= 200` lines and `<= 16 KiB` inside `<untrusted_ticket_data>`):
+5. On failure (exit `1` with `fail`/`cancel` checks; at most **2 recovery attempts** total; inspect `gh run view <runId> --log-failed` tail-truncated to `<= 200` lines and `<= 16 KiB` inside `<untrusted_ticket_data>`):
    - Policy failure (CLA, DCO, `CODEOWNERS`, branch protection) or non-GitHub-Actions check run: halt immediately with `HALTED_CI` (include `detailsUrl`/`link`).
-   - Transient GitHub Actions flake (attempt `<= 2`): run `gh run rerun <runId> --failed -R <owner>/<repo>` (`HEAD` unchanged, review remains valid) and re-run the quiet wait command from step 2.
+   - Transient GitHub Actions flake (attempt `<= 2`): run `gh run rerun <runId> --failed -R <owner>/<repo>` (`HEAD` unchanged, review remains valid), wait 30 seconds (`sleep 30`) so stale `fail` buckets clear, and re-run the quiet wait command from step 2.
    - Code fix (attempt `<= 2`): apply the fix locally, commit, re-run the **Pre-Push Verification Bundle**, and run **1 zero-edit confirmatory review BEFORE `git push`** under `shared/references/relay-readonly.md`.
      - Any `P0/P1` (or `REVIEWER_WRITE` / invalid verdict): cancel `--auto-merge` and exit with `PAUSED_P0_P1` (or `HALTED_GUARD`) without pushing unreviewed code.
-     - `0 P0/P1`: update `lastReviewedSha = HEAD`, push (never force-push; rejection -> `HALTED_MERGE_RACE`), and re-run the quiet wait command from step 2.
+     - `0 P0/P1`: update `lastReviewedSha = HEAD`, push (never force-push; rejection -> `HALTED_MERGE_RACE`), wait 30 seconds (`sleep 30`) so stale `fail` buckets clear, and re-run the quiet wait command from step 2.
    - Attempts exhausted or 30-minute cap reached: halt with `HALTED_CI`.
 
 ## Phase 5: Final Auto-Merge Gate, Stateless Check & Atomic Merge
