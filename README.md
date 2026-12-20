@@ -21,7 +21,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 | `/land` | Shipped ([#55](https://github.com/Kinasr/skills/issues/55)) | Guard, gate, cross-model review-fix loop, PR creation, and conditional auto-merge ([`skills/land/SKILL.md`](skills/land/SKILL.md), [`shared/references/land-loop.md`](shared/references/land-loop.md), [`shared/scripts/check-auto-merge.mjs`](shared/scripts/check-auto-merge.mjs), [design spec](docs/designs/land.md)). |
 | `/debate` | Shipped ([#57](https://github.com/Kinasr/skills/issues/57)) | Three-bucket grilling escape hatch via bounded cross-model Devil's Advocate / YAGNI debate ([`skills/debate/SKILL.md`](skills/debate/SKILL.md)). |
 | `/jury` | Planned ([#44](https://github.com/Kinasr/skills/issues/44)) | Cross-model review panel with verified citations. |
-| `/hill-climb` | Planned ([#45](https://github.com/Kinasr/skills/issues/45)) | Guardrailed optimization loop (quantitative + UI modes). |
+| `/hill-climb` | Shipped ([#45](https://github.com/Kinasr/skills/issues/45)) | Guardrailed quantitative optimization loop in an isolated worktree; UI Mode deferred to v1.1 ([`skills/hill-climb/SKILL.md`](skills/hill-climb/SKILL.md), [`shared/scripts/hill-climb-gate.mjs`](shared/scripts/hill-climb-gate.mjs), [design spec](docs/designs/hill-climb.md)). |
 
 ---
 
@@ -76,7 +76,7 @@ Move any `CLAUDE.md` content into `AGENTS.md`, delete `CLAUDE.md`, run `setup-ma
 agy plugin install https://github.com/Kinasr/skills
 ```
 
-Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate`, `/kinasr-skills:go-ahead`, and `/kinasr-skills:land`).
+Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate`, `/kinasr-skills:go-ahead`, `/kinasr-skills:hill-climb`, and `/kinasr-skills:land`).
 
 ### Antigravity App (Manual Folder Copy)
 
@@ -260,12 +260,35 @@ node shared/scripts/check-auto-merge.mjs --base main --host-model claude-sonnet-
 
 ---
 
+## `/hill-climb`
+
+Run `/hill-climb` for quantitative optimization against an objective numeric metric (`METRIC=<number>` on `stdout`) inside a temporary linked `git worktree` outside `<repoRoot>` on `hill-climb/<slug>`, keeping `state.json` and `experiment-log.md` outside `<repoRoot>` and `.git/` (`$XDG_CACHE_HOME` / `~/.cache` on POSIX, `%LOCALAPPDATA%` on Windows, or `--log-dir`). In v1 it ships **Quantitative Mode only** (UI Mode is deferred to v1.1). Install the whole plugin so `skills/hill-climb/SKILL.md` can load sibling scripts under `shared/scripts/`.
+
+- **`init` flags** (locked in `state.json`; global `--help`/`-h` and `--json`; non-`init` subcommands require `--log-dir <path>`):
+  - Required: `--direction min|max`, `--bench-cmd <cmd>`, `--guardrail-cmd <cmd>`.
+  - Optional: `--slug <name>`, `--setup-cmd <cmd>`, `--parity-cmd <cmd>`, repeatable `--freeze <path>` (exact non-ignored repo-relative paths), repeatable `--declared <path>` (forwarded to `security-guard.mjs verify --mode write`; disqualifies `/land --auto-merge`), `--target <number>`, `--min-delta <number>` (`0`), `--k <number>` (`2`), `--warmup <int>` (`1`), `--runs <int>` (`5`), `--max-loops <int>` (`10`), `--patience <int>` (`3`), `--cmd-timeout-ms <int>` (`120000`), `--log-dir <path>`, `--worktree-dir <path>`.
+- **Subcommands** ([`shared/scripts/hill-climb-gate.mjs`](shared/scripts/hill-climb-gate.mjs)):
+  - `init` — runs preflight checks, creates the worktree, runs optional `--setup-cmd` (wrapped by `security-guard.mjs`), builds `--freeze`, and records Loop 0 baseline.
+  - `begin-loop` — verifies clean `HEAD === bestSha` on `hill-climb/<slug>`, captures a fresh write-mode snapshot, and returns a bounded redacted `recentAttempts[]` digest.
+  - `eval-loop --hypothesis "<text>"` — runs 7 fail-fast stages (`security-guard.mjs` -> `--freeze` -> ephemeral `commit-tree` + `check-test-removal.mjs` -> `--guardrail-cmd` -> optional `--parity-cmd` -> `--bench-cmd` using `median` + `1.4826 * MAD` -> direct winning commit without `--no-verify` or selective `git clean -ffdx -e` revert).
+  - `finish` (optional `--abort`) — idempotent worktree teardown with `fs.rmSync` retries and `CLEANUP_INCOMPLETE` fallback.
+  - `status` — read-only summary of current run state and counters.
+- **Exit codes:** `0` (clean success, including cleanly finished `0`-win and `>= 1`-win runs), `1` (`eval-loop` rejected candidate with verified selective revert), `4` (CLI/config/preflight error, stale `.lock`, Loop 0 failure, any non-zero `security-guard.mjs` exit, `REVERT_FAILED`, `HALTED`, or `CLEANUP_INCOMPLETE`). Exit `2` remains reserved for `security-guard.mjs`.
+- **Threat boundary:** Guards against accidental agent drift (out-of-repo `0700`/`0600` state, non-ignored `--freeze` hashes, ephemeral `commit-tree` checks, `tier === 'prefix'` + multi-line PEM log redaction), not OS-level containment against a same-UID process with shell access to `<logDir>`, git hooks, or `gitCommonDir`.
+- **Conditional receipt:** Clean runs with `acceptedLoops >= 1` keep `hill-climb/<slug>`, list any `--declared` paths (noting `--auto-merge` disqualification in `/land`), and print `git checkout hill-climb/<slug>` -> review -> `/land`. Runs with `0` wins delete `hill-climb/<slug>` and link `experiment-log.md` without suggesting branch checkout. `CLEANUP_INCOMPLETE` skips branch deletion and prints manual cleanup commands.
+
+```sh
+node shared/scripts/hill-climb-gate.mjs init --direction min --bench-cmd "node bench.mjs" --guardrail-cmd "node --test" --freeze bench.mjs --freeze test
+```
+
+---
+
 ## Local Validation
 
 Requires **Node.js 20+** (zero external npm dependencies). Run the repository validator and test suite locally:
 
 ```sh
-node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs shared/scripts/check-auto-merge.test.mjs
+node scripts/validate-repo.mjs && node --test scripts/validate-repo.test.mjs shared/scripts/security-guard.test.mjs shared/scripts/check-test-removal.test.mjs shared/scripts/check-source-without-tests.test.mjs shared/scripts/check-bug-repro.test.mjs shared/scripts/gate-hook.test.mjs shared/scripts/check-auto-merge.test.mjs shared/scripts/hill-climb-gate.test.mjs
 # Optional SKILL.md logical-line warning (exits 0):
 node scripts/validate-repo.mjs --warn-skill-lines 120
 ```
