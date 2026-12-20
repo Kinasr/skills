@@ -206,25 +206,167 @@ describe('jury-workspace: git lifecycle and isolation', () => {
     assert.equal(fs.existsSync(runRoot), false);
   });
 
-  it('disables configured filter.* drivers during forensic capture on DISQUALIFIED_WRITE', async () => {
+  it('disables configured filter.* drivers (including process) during forensic capture without changing file size', async () => {
     const repo = initRepo();
-    const markerFile = path.join(makeTempDir(), 'filter-ran.txt');
+    const fixtureDir = makeTempDir();
+    const markerFile = path.join(fixtureDir, 'filter-ran.txt');
+    const hookScript = writeFile(
+      fixtureDir,
+      'evil-filter.mjs',
+      `import fs from 'node:fs';\nfs.writeFileSync(${JSON.stringify(markerFile)}, 'ran');\n`,
+    );
     const prep = await prepareRun({ mode: 'git', seats: 2, cwd: repo });
     const { runRoot } = prep.payload;
     trackRunRoot(runRoot);
 
     const meta = JSON.parse(fs.readFileSync(path.join(runRoot, 'meta.json'), 'utf8'));
     const seat1Ws = path.join(runRoot, meta.seats[0].workspace);
-    const cmd = `node -e "require('node:fs').writeFileSync(${JSON.stringify(markerFile)}, 'ran')"`;
+    const cmd = `node "${hookScript.replace(/\\/g, '/')}"`;
     writeFile(seat1Ws, '.gitattributes', '*.mjs filter=evil\n');
     git(seat1Ws, ['config', '--local', 'filter.evil.clean', cmd]);
     git(seat1Ws, ['config', '--local', 'filter.evil.smudge', cmd]);
-    writeFile(seat1Ws, 'src/app.mjs', 'export const changed = 1;\n');
+    git(seat1Ws, ['config', '--local', 'filter.evil.process', cmd]);
+    const appPath = path.join(seat1Ws, 'src/app.mjs');
+    const origContent = fs.readFileSync(appPath, 'utf8');
+    // Modify content without changing byte length so git must inspect content (not short-circuit on size).
+    const sameSizeContent = origContent.length > 0
+      ? `${origContent[0] === 'x' ? 'y' : 'x'}${origContent.slice(1)}`
+      : origContent;
+    fs.writeFileSync(appPath, sameSizeContent, 'utf8');
+    assert.equal(Buffer.byteLength(sameSizeContent, 'utf8'), Buffer.byteLength(origContent, 'utf8'));
 
-    const res = await verifySeat({ runRoot, seatId: 'seat-1', round: 1 });
+    // Stub runVerify so this tests jury-workspace captureForensics directly (security-guard.mjs is out of scope for PR #67).
+    const res = await verifySeat({
+      runRoot,
+      seatId: 'seat-1',
+      round: 1,
+      _securityGuard: {
+        async runVerify() {
+          return {
+            guardExitCode: 2,
+            status: 'REVIEWER_WRITE',
+            findings: [{ code: 'READONLY_STATUS_DRIFT' }],
+          };
+        },
+      },
+    });
     assert.equal(res.exitCode, EXIT_CODES.FAIL);
     assert.equal(res.payload.status, 'DISQUALIFIED_WRITE');
     assert.equal(fs.existsSync(markerFile), false);
+  });
+
+  it('stages .jury-diff.patch before runSnapshot so staged diff seats verify CLEAN and detect tampering', async () => {
+    const repo = initRepo();
+    const baseSha = git(repo, ['rev-parse', 'HEAD']).stdout.trim();
+    writeFile(repo, 'src/app.mjs', 'export const ok = 2;\n');
+    git(repo, ['add', 'src/app.mjs']);
+    git(repo, ['commit', '-m', 'second commit']);
+
+    const prep = await prepareRun({
+      mode: 'git',
+      seats: 2,
+      cwd: repo,
+      diffBase: baseSha,
+      stageDiff: true,
+    });
+    assert.equal(prep.exitCode, EXIT_CODES.OK);
+    assert.equal(prep.payload.diffStaged, true);
+    assert.ok(prep.payload.diffBytes > 0);
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    const meta = JSON.parse(fs.readFileSync(path.join(runRoot, 'meta.json'), 'utf8'));
+    const seat1Patch = path.join(runRoot, meta.seats[0].workspace, '.jury-diff.patch');
+    const seat2Patch = path.join(runRoot, meta.seats[1].workspace, '.jury-diff.patch');
+    assert.ok(fs.existsSync(seat1Patch));
+    assert.ok(fs.existsSync(seat2Patch));
+
+    const v1 = await verifySeat({ runRoot, seatId: 'seat-1', round: 1 });
+    assert.equal(v1.exitCode, EXIT_CODES.OK);
+    assert.equal(v1.payload.status, 'CLEAN');
+
+    fs.appendFileSync(seat2Patch, '\n// tampered\n', 'utf8');
+    const v2 = await verifySeat({ runRoot, seatId: 'seat-2', round: 1 });
+    assert.equal(v2.exitCode, EXIT_CODES.FAIL);
+    assert.equal(v2.payload.status, 'DISQUALIFIED_WRITE');
+  });
+
+  it('drains late snapshots when a signal arrives during async runSnapshot in prepareRun', async () => {
+    const repo = initRepo();
+    const prevExitCode = process.exitCode;
+    let lateSnapshotPath = null;
+    try {
+      await assert.rejects(
+        () =>
+          prepareRun({
+            mode: 'git',
+            seats: 2,
+            cwd: repo,
+            _securityGuard: {
+              async runSnapshot({ cwd, mode }) {
+                const snap = await runSnapshot({ cwd, mode });
+                lateSnapshotPath = snap.snapshotPath;
+                process.emit('SIGINT', 'SIGINT');
+                return snap;
+              },
+            },
+          }),
+        (err) => err.code === 'INTERRUPTED',
+      );
+      assert.ok(lateSnapshotPath);
+      assert.equal(fs.existsSync(path.dirname(lateSnapshotPath)), false);
+    } finally {
+      process.exitCode = prevExitCode;
+    }
+  });
+
+  it('marks r1Status ERROR, cleans snapshot, and preserves foreign GuardError code on non-NOT_A_GIT_REPO guard error', async () => {
+    const repo = initRepo();
+    const prep = await prepareRun({ mode: 'git', seats: 2, cwd: repo });
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    const meta = JSON.parse(fs.readFileSync(path.join(runRoot, 'meta.json'), 'utf8'));
+    const snapPath = meta.seats[0].r1SnapshotPath;
+    class ForeignGuardError extends Error {
+      constructor(code, message, exitCode) {
+        super(message);
+        this.code = code;
+        this.exitCode = exitCode;
+      }
+    }
+
+    await assert.rejects(
+      () =>
+        verifySeat({
+          runRoot,
+          seatId: 'seat-1',
+          round: 1,
+          _securityGuard: {
+            async runVerify() {
+              throw new ForeignGuardError('INVALID_SNAPSHOT', 'Synthetic snapshot failure', EXIT_CODES.ERROR);
+            },
+          },
+        }),
+      (err) => err.code === 'INVALID_SNAPSHOT',
+    );
+    assert.equal(fs.existsSync(path.dirname(snapPath)), false);
+    const updatedMeta = JSON.parse(fs.readFileSync(path.join(runRoot, 'meta.json'), 'utf8'));
+    assert.equal(updatedMeta.seats[0].r1Status, 'ERROR');
+
+    // Also verify runCli preserves the foreign GuardError code when real security-guard rejects a bad snapshot.
+    const seat2SnapPath = meta.seats[1].r1SnapshotPath;
+    fs.writeFileSync(seat2SnapPath, '{corrupt json', 'utf8');
+    const out = createMemoryStream();
+    const err = createMemoryStream();
+    const code = await runCli(
+      ['verify', '--run-root', runRoot, '--seat', 'seat-2', '--round', '1', '--json'],
+      { stdout: out.stream, stderr: err.stream },
+    );
+    assert.equal(code, EXIT_CODES.ERROR);
+    const env = JSON.parse(out.read());
+    assert.notEqual(env.error.code, 'INTERNAL_ERROR');
+    assert.equal(fs.existsSync(path.dirname(seat2SnapPath)), false);
   });
 
   it('maps NOT_A_GIT_REPO and BARE_REPO_UNSUPPORTED GuardErrors from corrupted seat .git to DISQUALIFIED_WRITE and cleans snapshots', async () => {
@@ -647,6 +789,16 @@ describe('jury-workspace: cleanup and cleanupSnapshotDir guards', () => {
       assert.ok(fs.existsSync(symTarget));
     }
 
+    // Corrupt meta.json -> CLEANUP_INCOMPLETE (exit 1) with META_UNREADABLE warning.
+    const prepCorrupt = await prepareRun({ mode: 'proposal', seats: 2, cwd: repo });
+    fs.writeFileSync(path.join(prepCorrupt.payload.runRoot, 'meta.json'), '{not-json', 'utf8');
+    const corruptCleaned = await cleanupRun({ runRoot: prepCorrupt.payload.runRoot });
+    assert.equal(corruptCleaned.exitCode, EXIT_CODES.FAIL);
+    assert.equal(corruptCleaned.payload.status, 'CLEANUP_INCOMPLETE');
+    assert.equal(corruptCleaned.payload.metaUnreadable, true);
+    assert.equal(corruptCleaned.payload.warningCode, 'META_UNREADABLE');
+    assert.equal(fs.existsSync(prepCorrupt.payload.runRoot), false);
+
     // Cleanup guards on runRoot.
     const wrongRunDir = trackTemp(fs.mkdtempSync(path.join(tmpReal, 'not-jury-')));
     await assert.rejects(
@@ -750,6 +902,11 @@ describe('jury-workspace: validateOutDir', () => {
     if (trySymlink(path.join(outside, 'missing-target'), danglingLink, 'dir')) {
       assert.throws(
         () => validateOutDir({ path: danglingLink }),
+        (err) => err.code === 'SYMLINK_REJECTED' && err.exitCode === EXIT_CODES.FAIL,
+      );
+      // Dangling symlink as nearest existing ancestor (missing child below it).
+      assert.throws(
+        () => validateOutDir({ path: path.join(danglingLink, 'nested-child') }),
         (err) => err.code === 'SYMLINK_REJECTED' && err.exitCode === EXIT_CODES.FAIL,
       );
     }

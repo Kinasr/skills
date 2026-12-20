@@ -259,14 +259,15 @@ External (created by security-guard.mjs runSnapshot(); tracked in meta.json):
 
 **Subcommands:**
 
-1. **`prepare --mode git|proposal --seats <2..5> [--cwd <repo>] [--diff <resolvedBase>] [--target <path>...] [--json]`**
+1. **`prepare --mode git|proposal --seats <2..5> [--cwd <repo>] [--diff <resolvedBase>] [--stage-diff] [--target <path>...] [--json]`**
    * Creates `runRoot` (`chmodSync(..., 0o700)` guarded with `process.platform !== 'win32'`) and `meta.json`. Output always includes `runRoot` and a copy-pasteable `node <pluginRoot>/shared/scripts/jury-workspace.mjs cleanup --run-root <runRoot>` command (written without `/shared/` inside skill Markdown). On any partial failure, rollback deletes any created external `snapshotPath` dirs and `runRoot`.
    * **`git` mode:**
      * Calls `resolveRepoContext`, checks `HEAD^{commit}` (rejects unborn `HEAD`), and checks `git status --porcelain=v1 -z -uall` (fails closed with exit `1`, code `DIRTY_WORKTREE`, and `git commit` / `git stash push -u` guidance on dirty or untracked non-ignored paths).
      * Validates each `--target` via `normalizeRepoPath` and checks existence inside `<repoRoot>`.
      * When `--diff <resolvedBase>` is supplied, calls `resolveBaseHead` (rejects unreachable/missing base in shallow repos with a clear error) and calls `buildNumberedDiff(repoRoot, effectiveBase, headSha)` — passing **`effectiveBase`** (not `baseSha`) and `--end-of-options`, reusing `listChangedFiles` and `getFileModesAtRef` for `160000` gitlink detection, handling `\ No newline at end of file`, binary/mode-only/deleted-file hunks, and empty diffs (`EMPTY_DIFF` exit `1` so no clones are provisioned).
-     * Checks `git rev-parse --is-shallow-repository`. Uses `git clone --local --no-hardlinks --no-checkout --no-recurse-submodules -- <repoRoot> <seatWorkspace>` when non-shallow, or `--no-local` when shallow (local `upload-pack` over pipe, zero hardlinks, zero network). Checks out via `git -C <seatWorkspace> checkout --detach <headSha>` (**no `--`** before `<headSha>`), then runs `git -C <seatWorkspace> remote remove origin` so the clone retains no origin remote pointing back at `<repoRoot>`.
-     * Calls `runSnapshot({ cwd: seatWorkspace, mode: 'read-only' })` per seat and stores the returned external `snapshotPath` in `meta.json` (`r1SnapshotPath`). Never passes `snapshotPath` to judges.
+     * Checks `git rev-parse --is-shallow-repository`. Uses `git clone --local --no-hardlinks --no-checkout --no-recurse-submodules -- <repoRoot> <seatWorkspace>` when non-shallow, or `--no-local` when shallow (local `upload-pack` over pipe, zero hardlinks, zero network). Runs `git -C <seatWorkspace> remote remove origin` before checkout so no origin remote points back at `<repoRoot>`, then checks out via `git -C <seatWorkspace> checkout --detach <headSha>` (**no `--`** before `<headSha>`) with `filter.lfs` and configured `filter.*` drivers disabled.
+     * When `--diff` exceeds `128 KiB` (or `--stage-diff` is passed), writes `seats/<seatId>/workspace/.jury-diff.patch` before `runSnapshot()` and sets `diffStaged: true` in `meta.json` and stdout.
+     * Calls `runSnapshot({ cwd: seatWorkspace, mode: 'read-only' })` per seat and stores the returned external `snapshotPath` in `meta.json` (`r1SnapshotPath`). Never passes `snapshotPath` to judges. Signal-safe rollback drains late snapshots even if a signal arrives during `await runSnapshot`.
    * **`proposal` mode:** Creates `N` empty `seats/<seatId>/workspace/` dirs (`chmodSync` guarded on `win32`).
 2. **`prepare-round2 --run-root <dir> --seat <seatId> [--seat <seatId>...] [--json]`**
    * Reuses verified `CLEAN` Round 1 standalone clones (never double-clones). Rejects unknown or non-`CLEAN` seats.
@@ -277,13 +278,13 @@ External (created by security-guard.mjs runSnapshot(); tracked in meta.json):
      * `SECURITY_EXIT_CODES.REVIEWER_WRITE` (`2`) -> `status: "DISQUALIFIED_WRITE"`, exit `1`.
      * Caught `GuardError` (`NOT_A_GIT_REPO` / `BARE_REPO_UNSUPPORTED`) inside a standalone clone -> `status: "DISQUALIFIED_WRITE"`, exit `1` (isolated to the offending seat, never panel-wide exit `4`).
      * **`finally` cleanup:** always removes the external `snapshotPath` directory using `cleanupSnapshotDir` containment logic enhanced from `shared/scripts/check-auto-merge.mjs:201-211` (`basename === 'snapshot.json'`, parent prefix `kinasr-security-guard-`, `lstatSync` non-symlink, and `foldCase(realpathSync(parentOfParent)) === foldCase(realpathSync(os.tmpdir()))`).
-     * **Bounded forensic capture on `DISQUALIFIED_WRITE`:** runs `git status --porcelain=v1` and `git diff --stat` with `GIT_DIFF_SUFFIX` (`--no-ext-diff --no-textconv`) and disabled `filter.*` (passing `-c filter.<name>.clean= -c filter.<name>.smudge=` for configured filter drivers), catching exit `128`, truncating/sanitizing via `truncateLogTail` / `sanitizeLogLines` (`<= 4 KiB`), and attaching guard `findings[]` codes.
+     * **Bounded forensic capture on `DISQUALIFIED_WRITE`:** runs `git status --porcelain=v1` and `git diff --stat` with `GIT_DIFF_SUFFIX` (`--no-ext-diff --no-textconv`) and disabled `filter.*` (passing `-c filter.<name>.clean= -c filter.<name>.smudge= -c filter.<name>.process= -c filter.<name>.required=false` for configured filter drivers), catching exit `128`, truncating/sanitizing via `truncateLogTail` / `sanitizeLogLines` (`<= 4 KiB`), and attaching guard `findings[]` codes.
    * **`proposal` mode:** Confirms `fs.readdirSync(seatWorkspace).length === 0`; any entry yields `status: "DISQUALIFIED_WRITE"` (exit `1`).
 4. **`cleanup --run-root <dir> [--json]`**
    * Validates `lstatSync(runRoot)` is not a symlink, `foldCase(realpathSync(dirname)) === foldCase(realpathSync(os.tmpdir()))`, and basename starts with `kinasr-jury-`.
    * Cleans any surviving external `r1SnapshotPath` / `r2SnapshotPath` dirs recorded in `meta.json` using the enhanced `cleanupSnapshotDir` guard.
    * Removes `runRoot` via `fs.rmSync(realRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })`.
-   * Returns `status: "CLEANED"` (exit `0`) or `status: "CLEANUP_INCOMPLETE"` (exit `1`) with surviving paths and a copy-pasteable delete command.
+   * Returns `status: "CLEANED"` (exit `0`) or `status: "CLEANUP_INCOMPLETE"` (exit `1`, including `META_UNREADABLE` when `meta.json` is missing/corrupt and external snapshots could not be enumerated) with surviving paths and a copy-pasteable delete command.
    * `SIGINT`/`SIGTERM` handlers run **only** while `prepareRun` or `cleanupRun` is actively executing (this script does not stay resident during judge dispatch and cannot catch mid-run judge interrupts).
 5. **`validate-out-dir --path <dir> [--repo-cwd <repo>] [--json]`**
    * Walks up to the nearest existing ancestor, resolves `ancestorReal = fs.realpathSync(ancestor)`, and checks `lstatSync` symlinks **strictly below** that ancestor (allowing macOS `/var` -> `/private/var`).
@@ -295,7 +296,7 @@ External (created by security-guard.mjs runSnapshot(); tracked in meta.json):
 ### 6. Deterministic Citation Verifier & Overlap Clustering (`shared/scripts/verify-citations.mjs`)
 
 **CLI:**
-`node shared/scripts/verify-citations.mjs --mode round1|round2|cluster [--root <seatWorkspace>] --input <file> [--claims <json>] [--max-findings 20] [--json]`
+`node shared/scripts/verify-citations.mjs --mode round1|round2|cluster [--root <seatWorkspace>] --input <file> [--claims <json>] [--seat <seatId>] [--surviving-judges <N>] [--max-findings 20] [--json]`
 
 **Shared conventions:** Imports `EXIT_CODES`, `GuardError`, `SCHEMA_VERSION`, `MAX_TEXT_BLOB_BYTES` (`2 MiB`), `buildJsonEnvelope`, `emitResult`, `emitErrorResult`, `normalizeRepoPath`, `stripTrailingLineEnd`, `parseArgs`, `isMainModule`, and `sanitizeSingleLine` from `./test-guards-lib.mjs`. Passes untruncated arrays (`verified`, `unverified`, `quarantined`, `evaluations`, `unverifiedRebuttals`, `clusters`) via `buildJsonEnvelope`'s `extra` field while keeping top-level `findings: []` so the `MAX_FINDINGS = 50` slice never truncates jury outputs. Exit codes: `0` processed, `1` `MALFORMED_OUTPUT` (explicit `EXIT_CODES.FAIL`, overriding `GuardError`'s default `4` at `test-guards-lib.mjs:139`), `4` CLI/runtime error (never exit `2`). Non-`--json` output emits a one-line status header (`STATUS: verify-citations — <summary>`) followed by one line per unverified/quarantined item (`seatId | path:lines | reasonCode | title`).
 
@@ -350,10 +351,10 @@ External (created by security-guard.mjs runSnapshot(); tracked in meta.json):
 }
 ```
 
-* `AGREE`: requires no `citation` (optional `citation` is ignored) and no `proposedSeverity`.
+* `AGREE`: requires no `citation` (optional `citation` is ignored) and no `proposedSeverity` (stray `proposedSeverity` quarantined as `SCHEMA_INVALID`).
 * `DOWNGRADE`: requires `proposedSeverity` strictly lower than the claimed severity in `--claims <json>` (e.g., `P1` -> `P2`) **and** a verified `citation`.
-* `FALSE_POSITIVE`: requires a verified `citation` (no `proposedSeverity`).
-* Missing `citation` on `DOWNGRADE`/`FALSE_POSITIVE` -> `unverifiedRebuttals[]` with `tag: "UNVERIFIED_REBUTTAL"`, `reasonCode: "MISSING_CITATION"`. Failed citation -> `unverifiedRebuttals[]` with `tag: "UNVERIFIED_REBUTTAL"` and the underlying citation `reasonCode`. Unknown `claimId` (not present in `--claims`) or self-review -> `quarantined[]` with `SCHEMA_INVALID`.
+* `FALSE_POSITIVE`: requires a verified `citation` (stray `proposedSeverity` quarantined as `SCHEMA_INVALID`).
+* Missing `citation` on `DOWNGRADE`/`FALSE_POSITIVE` -> `unverifiedRebuttals[]` with `tag: "UNVERIFIED_REBUTTAL"`, `reasonCode: "MISSING_CITATION"`. Failed citation -> `unverifiedRebuttals[]` with `tag: "UNVERIFIED_REBUTTAL"` and the underlying citation `reasonCode`. Unknown `claimId` (not present in `--claims`), duplicate `claimId`, or self-review -> `quarantined[]` with `SCHEMA_INVALID`. Verifier ignores `envelope.seatId` and trusts only caller-supplied `--seat <seatId>`.
 
 **Verification algorithm:**
 1. **`extractJsonEnvelope(inputPath, maxInputBytes = 262144)`:** Check `fs.statSync(inputPath).size <= maxInputBytes` before reading, then re-check `Buffer.byteLength(rawText, 'utf8') <= maxInputBytes`. Parse raw JSON directly; if that fails, match **a single** top-level ```` ```json ... ``` ```` fenced block (no line-based nested-backtick scanner). Zero/multiple fences, invalid JSON, `schema !== 1`, or missing target array exit `1` (`MALFORMED_OUTPUT`, `EXIT_CODES.FAIL`).
@@ -361,8 +362,8 @@ External (created by security-guard.mjs runSnapshot(); tracked in meta.json):
    * Step A — **Cap:** Keep items `0 .. maxFindings - 1` (`20` default in Round 1; `>= 30` / matched to `--claims` length in Round 2); route extras to `quarantined[]` (`FINDING_CAP_EXCEEDED`).
    * Step B — **Schema:** Validate required fields, enums, and types per item (`SCHEMA_INVALID`). In Round 2, validate `claimId` against `--claims` and `proposedSeverity` ordering for `DOWNGRADE`.
    * Step C — **Citation check (`verifyCitation`):**
-     * Reject non-string/empty `path`, `a/./b`, `a//b`, and trailing `/` (explicitly, because `normalizeRepoPath` allows those three). Failures from `normalizeRepoPath` map to `PATH_OUTSIDE_ROOT`.
-     * Walk segments **strictly below** `realRoot = fs.realpathSync(rootDir)` using `lstatSync` (`SYMLINK_REJECTED`). Map `ENOTDIR` to `FILE_NOT_FOUND`. Confirm `foldCase(realpathSync(fullPath))` starts with `foldCase(realRoot) + path.sep` (`PATH_OUTSIDE_ROOT`).
+     * Reject non-string/empty `path`, `.jury-diff.patch`, `a/./b`, `a//b`, and trailing `/` (explicitly, because `normalizeRepoPath` allows those three). Failures from `normalizeRepoPath` map to `PATH_OUTSIDE_ROOT`.
+     * Walk segments **strictly below** `realRoot = fs.realpathSync.native(rootDir)` using `lstatSync` (`SYMLINK_REJECTED`). Map `ENOTDIR` to `FILE_NOT_FOUND`. Confirm `foldCase(realpathNative(fullPath))` starts with `foldCase(realRoot) + path.sep` (`PATH_OUTSIDE_ROOT`) and canonicalize `normalizedPath` via `path.relative(realRoot, realFull)` on case-insensitive filesystems.
      * Check regular file (`FILE_NOT_FOUND`), `size <= MAX_TEXT_BLOB_BYTES` (`FILE_TOO_LARGE`), and zero NUL bytes in first `8 KiB` (`BINARY_OR_UNREADABLE`).
      * Strip line-1 UTF-8 BOM (`\uFEFF`), normalize `\r\n` and lone `\r` to `\n` in **both** file and quote, strip one trailing EOF newline via `stripTrailingLineEnd`, split into 1-indexed `fileLines`.
      * Require integer `1 <= startLine <= endLine <= fileLines.length` (`LINE_OUT_OF_BOUNDS`), `1 <= (endLine - startLine + 1) <= 3` (`SPAN_TOO_LONG`), and `quote.length <= 1000` (`QUOTE_TOO_LONG`).
@@ -442,7 +443,7 @@ External (created by security-guard.mjs runSnapshot(); tracked in meta.json):
 
 **Dispatch, `diff-numbered.patch`, `raw.txt` & timeout contract (`artifact-mode.md`):**
 * Link `shared/references/relay-readonly.md` Rows 1–4. Map **all** Row 1 triggers (`readOnlyViolation === true`, unexpected `touchedFiles`, and `guardExitCode === 2`) to per-seat `DISQUALIFIED_WRITE` (or panel halt for shared `<repoRoot>` host-subagent seats).
-* Pass prompts referencing the judge schema from `skills/jury/references/judge-schema.md`. When `--diff` is active, inline `diff-numbered.patch` in the prompt if `<= 128 KiB`; if `> 128 KiB`, copy `diff-numbered.patch` into `seats/<seatId>/workspace/.jury-diff.patch` **before** `runSnapshot()` so it is part of the read-only baseline, and instruct the judge to read `.jury-diff.patch` without copying `L<n> | ` prefixes into `citation.quote`.
+* Pass prompts referencing the judge schema from `skills/jury/references/judge-schema.md`. When `--diff` is active, inline `diff-numbered.patch` in the prompt if `<= 128 KiB`; if `> 128 KiB` (or `--stage-diff` is passed), `prepare` copies `diff-numbered.patch` into `seats/<seatId>/workspace/.jury-diff.patch` **before** `runSnapshot()` so it is part of the read-only baseline, and instructs the judge to read `.jury-diff.patch` without copying `L<n> | ` prefixes into `citation.quote` (`verifyCitation` rejects `.jury-diff.patch`).
 * **`raw.txt` extraction:** for `*-delegate` runners, save the assistant reply text from `relay.mjs` `result.json` (`finalMessage` / stdout reply file inside `outDir`) to `outDir/raw.txt`; for host subagents, save the returned message text verbatim to `outDir/raw.txt`.
 * **Timeout:** enforce `--timeout <sec>` via host process-group termination (SIGTERM then SIGKILL grace) on the spawned delegate process; record `TIMEOUT` in Panel Status on expiry.
 

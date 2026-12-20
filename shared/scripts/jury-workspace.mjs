@@ -36,6 +36,8 @@ export const SNAPSHOT_DIR_PREFIX = 'kinasr-security-guard-';
 export const SNAPSHOT_FILE_NAME = 'snapshot.json';
 export const META_FILE_NAME = 'meta.json';
 export const DIFF_FILE_NAME = 'diff-numbered.patch';
+export const STAGED_DIFF_FILE_NAME = '.jury-diff.patch';
+export const DIFF_INLINE_CAP_BYTES = 128 * 1024;
 export const MAX_FORENSIC_BYTES = 4096;
 export const MIN_SEATS = 2;
 export const MAX_SEATS = 5;
@@ -62,7 +64,7 @@ const TRUNCATE_PREFIX_RESERVE_BYTES = 16;
 const USAGE = `Usage: node shared/scripts/jury-workspace.mjs <subcommand> [options]
 
 Subcommands:
-  prepare --mode git|proposal --seats <2..5> [--cwd <repo>] [--diff <resolvedBase>] [--target <path>...] [--json]
+  prepare --mode git|proposal --seats <2..5> [--cwd <repo>] [--diff <resolvedBase>] [--stage-diff] [--target <path>...] [--json]
   prepare-round2 --run-root <dir> --seat <seatId> [--seat <seatId>...] [--json]
   verify --run-root <dir> --seat <seatId> [--round 1|2] [--json]
   cleanup --run-root <dir> [--json]
@@ -76,6 +78,12 @@ Options:
 
 function foldCase(p) {
   return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+function realpathNative(p) {
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(p)
+    : fs.realpathSync(p);
 }
 
 function isInsideOrEqual(targetPath, rootPath) {
@@ -470,19 +478,24 @@ function validateGitTargets(repoRoot, headSha, rawTargets) {
 function getDisabledFilterArgs(cwd) {
   try {
     const res = runGit(
-      ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge)$'],
+      ['config', '--name-only', '--get-regexp', '^filter\\..*\\.(clean|smudge|process)$'],
       { cwd, allowedExitCodes: [0, 1, 128] },
     );
     if (res.status !== 0 || !res.stdout) return [];
     const names = new Set();
     for (const line of res.stdout.split(/\r?\n/)) {
       const trimmed = line.trim();
-      const match = /^filter\.(.+)\.(clean|smudge)$/.exec(trimmed);
+      const match = /^filter\.(.+)\.(clean|smudge|process)$/.exec(trimmed);
       if (match && match[1]) names.add(match[1]);
     }
     const args = [];
     for (const name of [...names].sort()) {
-      args.push('-c', `filter.${name}.clean=`, '-c', `filter.${name}.smudge=`);
+      args.push(
+        '-c', `filter.${name}.clean=`,
+        '-c', `filter.${name}.smudge=`,
+        '-c', `filter.${name}.process=`,
+        '-c', `filter.${name}.required=false`,
+      );
     }
     return args;
   } catch {
@@ -584,6 +597,7 @@ export async function prepareRun({
   seats,
   cwd = process.cwd(),
   diffBase = null,
+  stageDiff = false,
   targets = [],
   _securityGuard = { runSnapshot },
 } = {}) {
@@ -675,14 +689,15 @@ export async function prepareRun({
   let runRoot = null;
   let runId = null;
   const createdSnapshots = [];
-  let rolledBack = false;
+  let rootRemoved = false;
   const rollback = () => {
-    if (rolledBack) return;
-    rolledBack = true;
     while (createdSnapshots.length > 0) {
       cleanupSnapshotDir(createdSnapshots.pop());
     }
-    removeRunRootSafe(runRoot);
+    if (!rootRemoved) {
+      rootRemoved = true;
+      removeRunRootSafe(runRoot);
+    }
   };
 
   return withScopedSignalHandlers(
@@ -704,8 +719,12 @@ export async function prepareRun({
         chmodDir0700(seatsDir);
 
         let diffPath = null;
+        let diffBytes = 0;
+        let shouldStageDiff = false;
         if (diffResult && !diffResult.isEmpty) {
           diffPath = DIFF_FILE_NAME;
+          diffBytes = Buffer.byteLength(diffResult.patch, 'utf8');
+          shouldStageDiff = Boolean(stageDiff) || diffBytes > DIFF_INLINE_CAP_BYTES;
           const absDiffPath = path.join(runRoot, diffPath);
           fs.writeFileSync(absDiffPath, diffResult.patch, 'utf8');
           chmodFile0600(absDiffPath);
@@ -746,8 +765,22 @@ export async function prepareRun({
               { cwd: runRoot },
             );
             checkInterrupted();
-            runGit(['-C', seatWorkspace, 'checkout', '--detach', headSha], { cwd: runRoot });
             runGit(['-C', seatWorkspace, 'remote', 'remove', 'origin'], { cwd: runRoot });
+            const checkoutFilterArgs = [
+              '-c', 'filter.lfs.smudge=',
+              '-c', 'filter.lfs.process=',
+              '-c', 'filter.lfs.required=false',
+              ...getDisabledFilterArgs(seatWorkspace),
+            ];
+            runGit(
+              ['-C', seatWorkspace, ...checkoutFilterArgs, 'checkout', '--detach', headSha],
+              { cwd: runRoot },
+            );
+            if (shouldStageDiff) {
+              const stagedDiffPath = path.join(seatWorkspace, STAGED_DIFF_FILE_NAME);
+              fs.writeFileSync(stagedDiffPath, diffResult.patch, 'utf8');
+              chmodFile0600(stagedDiffPath);
+            }
             checkInterrupted();
             const snap = await _securityGuard.runSnapshot({ cwd: seatWorkspace, mode: 'read-only' });
             if (snap?.snapshotPath) {
@@ -778,6 +811,8 @@ export async function prepareRun({
           headSha,
           effectiveBase,
           diffPath,
+          diffBytes,
+          diffStaged: shouldStageDiff,
           targets: normalizedTargets,
           seats: seatRecords,
         };
@@ -800,6 +835,8 @@ export async function prepareRun({
             mode,
             isShallow,
             diffPath,
+            diffBytes,
+            diffStaged: shouldStageDiff,
             targets: normalizedTargets,
             seats: seatRecords.map((s) => ({
               seatId: s.seatId,
@@ -1108,6 +1145,7 @@ export async function cleanupRun({ runRoot } = {}) {
     },
     async () => {
       const meta = tryLoadMeta(realRoot);
+      const metaUnreadable = meta === null;
       const snapshotPaths = new Set();
       if (meta) {
         for (const seat of meta.seats) {
@@ -1145,12 +1183,15 @@ export async function cleanupRun({ runRoot } = {}) {
         survivingPaths.push(realRoot);
       }
 
-      const complete = survivingPaths.length === 0;
+      const complete = survivingPaths.length === 0 && !metaUnreadable;
       const status = complete ? 'CLEANED' : 'CLEANUP_INCOMPLETE';
-      const manualDeleteCommand = complete ? null : buildManualDeleteCommand(survivingPaths);
+      const warningCode = metaUnreadable ? 'META_UNREADABLE' : null;
+      const manualDeleteCommand = survivingPaths.length === 0 ? null : buildManualDeleteCommand(survivingPaths);
       const summary = complete
         ? `Cleaned run root ${realRoot} and ${cleanedSnapshots.length} snapshot reference(s).`
-        : `Cleanup incomplete; ${survivingPaths.length} path(s) survived.`;
+        : metaUnreadable
+          ? `Cleanup incomplete: meta.json was missing or unreadable, so external security-guard snapshot directories could not be enumerated${survivingPaths.length > 0 ? ` (${survivingPaths.length} surviving path(s))` : ''}.`
+          : `Cleanup incomplete; ${survivingPaths.length} path(s) survived.`;
 
       const payload = buildJsonEnvelope({
         check: CHECK_NAME,
@@ -1166,6 +1207,8 @@ export async function cleanupRun({ runRoot } = {}) {
           runRoot: realRoot,
           cleanedSnapshots,
           survivingPaths,
+          metaUnreadable,
+          ...(warningCode ? { warningCode } : {}),
           manualDeleteCommand,
         },
       });
@@ -1174,7 +1217,7 @@ export async function cleanupRun({ runRoot } = {}) {
   );
 }
 
-function checkGitTopLevelContains(dirToCheck, resolvedOutPath) {
+function checkGitTopLevelContains(dirToCheck, resolvedOutPath, { directAncestor = false } = {}) {
   const res = runGit(['-C', dirToCheck, 'rev-parse', '--show-toplevel'], {
     cwd: dirToCheck,
     allowedExitCodes: [0, 128],
@@ -1182,8 +1225,13 @@ function checkGitTopLevelContains(dirToCheck, resolvedOutPath) {
   if (res.status === 0) {
     const topRaw = res.stdout.trim();
     if (topRaw) {
-      const topReal = fs.realpathSync(path.resolve(dirToCheck, topRaw));
-      if (isInsideOrEqual(resolvedOutPath, topReal)) {
+      let topReal = path.resolve(dirToCheck, topRaw);
+      try {
+        topReal = realpathNative(topReal);
+      } catch {
+        // Keep resolved git toplevel path if realpath fails.
+      }
+      if (directAncestor || isInsideOrEqual(resolvedOutPath, topReal)) {
         return topReal;
       }
     }
@@ -1230,10 +1278,11 @@ export function validateOutDir({ path: targetPath, repoCwd = null } = {}) {
   }
 
   let ancestor = absTarget;
+  let ancestorStat = null;
   const belowParts = [];
   while (true) {
     try {
-      fs.lstatSync(ancestor);
+      ancestorStat = fs.lstatSync(ancestor);
       break;
     } catch (err) {
       if (err?.code === 'ENOTDIR') {
@@ -1251,7 +1300,15 @@ export function validateOutDir({ path: targetPath, repoCwd = null } = {}) {
     ancestor = parent;
   }
 
-  const ancestorReal = fs.realpathSync(ancestor);
+  let ancestorReal;
+  try {
+    ancestorReal = realpathNative(ancestor);
+  } catch (err) {
+    if (ancestorStat?.isSymbolicLink()) {
+      throw new GuardError('SYMLINK_REJECTED', `Ancestor symlink cannot be resolved: ${ancestor}`, EXIT_CODES.FAIL);
+    }
+    throw new GuardError('INVALID_OUT_DIR', `Cannot resolve ancestor "${ancestor}": ${err.message}`, EXIT_CODES.FAIL);
+  }
   let walk = ancestorReal;
   for (const seg of belowParts) {
     walk = path.join(walk, seg);
@@ -1272,7 +1329,7 @@ export function validateOutDir({ path: targetPath, repoCwd = null } = {}) {
 
   const resolvedPath = path.join(ancestorReal, ...belowParts);
 
-  const ancestorRepo = checkGitTopLevelContains(ancestorReal, resolvedPath);
+  const ancestorRepo = checkGitTopLevelContains(ancestorReal, resolvedPath, { directAncestor: true });
   if (ancestorRepo) {
     throw new GuardError(
       'OUT_DIR_IN_REPO',
@@ -1284,7 +1341,7 @@ export function validateOutDir({ path: targetPath, repoCwd = null } = {}) {
   if (repoCwd !== null) {
     let repoCwdReal;
     try {
-      repoCwdReal = fs.realpathSync(path.resolve(repoCwd));
+      repoCwdReal = realpathNative(path.resolve(repoCwd));
     } catch (err) {
       throw new GuardError('INVALID_REPO_CWD', `Invalid --repo-cwd "${repoCwd}": ${err.message}`);
     }
@@ -1426,7 +1483,7 @@ export async function runCli(
 
     if (subcommand === 'prepare') {
       const { flags } = parseArgs(rest, {
-        booleanFlags: ['json', 'help'],
+        booleanFlags: ['json', 'help', 'stage-diff'],
         valueFlags: ['mode', 'seats', 'cwd', 'diff'],
         repeatableFlags: ['target'],
         aliases: { '-h': '--help' },
@@ -1449,6 +1506,7 @@ export async function runCli(
         seats,
         cwd: flags.cwd ?? process.cwd(),
         diffBase: flags.diff ?? null,
+        stageDiff: Boolean(flags['stage-diff']),
         targets: flags.target,
       });
       emitResult(result.payload, {
@@ -1572,7 +1630,21 @@ export async function runCli(
     });
     return result.exitCode;
   } catch (err) {
-    const code = emitErrorResult(CHECK_NAME, err, {
+    const normalizedErr =
+      !(err instanceof GuardError) &&
+      err &&
+      typeof err === 'object' &&
+      typeof err.code === 'string' &&
+      err.code.length > 0
+        ? new GuardError(
+            err.code,
+            typeof err.message === 'string' ? err.message : String(err),
+            typeof err.exitCode === 'number' && err.exitCode !== 2
+              ? err.exitCode
+              : EXIT_CODES.ERROR,
+          )
+        : err;
+    const code = emitErrorResult(CHECK_NAME, normalizedErr, {
       json: wantsJson,
       stdout,
       stderr,

@@ -47,6 +47,12 @@ function foldCase(value) {
   return process.platform === 'win32' ? value.toLowerCase() : value;
 }
 
+function realpathNative(targetPath) {
+  return typeof fs.realpathSync.native === 'function'
+    ? fs.realpathSync.native(targetPath)
+    : fs.realpathSync(targetPath);
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -213,7 +219,7 @@ function resolveRealRoot(rootDir) {
   if (!stat.isDirectory()) {
     throw new GuardError('INVALID_ROOT', `Root path is not a directory: "${rootDir}"`, EXIT_CODES.ERROR);
   }
-  return fs.realpathSync(rootDir);
+  return realpathNative(rootDir);
 }
 
 function failCitation(reasonCode, message) {
@@ -314,6 +320,13 @@ export function verifyCitation(citation, rootDir) {
     return failCitation('PATH_OUTSIDE_ROOT', err.message);
   }
 
+  if (relPath.toLowerCase() === '.jury-diff.patch') {
+    return failCitation(
+      'PATH_OUTSIDE_ROOT',
+      'Staged diff file ".jury-diff.patch" is not a citable repository source file.',
+    );
+  }
+
   const segments = relPath.split('/');
   if (segments.some((seg) => seg.length === 0 || seg === '.' || seg === '..')) {
     return failCitation('PATH_OUTSIDE_ROOT', `Invalid citation path segments: "${rawPath}".`);
@@ -353,7 +366,7 @@ export function verifyCitation(citation, rootDir) {
 
   let realFull;
   try {
-    realFull = fs.realpathSync(current);
+    realFull = realpathNative(current);
   } catch (err) {
     if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
       return failCitation('FILE_NOT_FOUND', `File not found: ${relPath}`);
@@ -437,9 +450,10 @@ export function verifyCitation(citation, rootDir) {
     }
   }
 
+  const canonicalPath = path.relative(realRoot, realFull).split(path.sep).join('/');
   return {
     ok: true,
-    normalizedPath: relPath,
+    normalizedPath: canonicalPath || relPath,
     startLine,
     endLine,
     lineCount,
@@ -505,11 +519,7 @@ export function verifyRound1Output(
   const quarantined = [];
   const reasonCounts = {};
   const totalInput = envelope.findings.length;
-  const resolvedSeatId = isNonEmptyString(seatId)
-    ? seatId.trim()
-    : isNonEmptyString(envelope.seatId)
-      ? envelope.seatId.trim()
-      : null;
+  const resolvedSeatId = isNonEmptyString(seatId) ? seatId.trim() : null;
 
   for (let index = 0; index < totalInput; index += 1) {
     const item = envelope.findings[index];
@@ -680,11 +690,8 @@ export function verifyRound2Output(
   let verifiedRebuttals = 0;
   let agreed = 0;
   const totalInput = envelope.evaluations.length;
-  const reviewerSeat = isNonEmptyString(seatId)
-    ? seatId.trim()
-    : isNonEmptyString(envelope.seatId)
-      ? envelope.seatId.trim()
-      : null;
+  const reviewerSeat = isNonEmptyString(seatId) ? seatId.trim() : null;
+  const seenClaimIds = new Set();
 
   for (let index = 0; index < totalInput; index += 1) {
     const item = envelope.evaluations[index];
@@ -733,6 +740,10 @@ export function verifyRound2Output(
       quarantineInvalid(`Self-review is not allowed for claimId "${item.claimId}".`);
       continue;
     }
+    if (seenClaimIds.has(item.claimId)) {
+      quarantineInvalid(`Duplicate evaluation for claimId "${item.claimId}".`);
+      continue;
+    }
     if (!ROUND2_VERDICTS.has(item.verdict)) {
       quarantineInvalid(`Invalid verdict: ${JSON.stringify(item.verdict)}.`);
       continue;
@@ -743,6 +754,11 @@ export function verifyRound2Output(
     }
 
     if (item.verdict === 'AGREE') {
+      if (item.proposedSeverity !== undefined && item.proposedSeverity !== null) {
+        quarantineInvalid('AGREE verdict must not include proposedSeverity.');
+        continue;
+      }
+      seenClaimIds.add(item.claimId);
       agreed += 1;
       evaluations.push({
         index,
@@ -754,6 +770,13 @@ export function verifyRound2Output(
         citation: null,
       });
       continue;
+    }
+
+    if (item.verdict === 'FALSE_POSITIVE') {
+      if (item.proposedSeverity !== undefined && item.proposedSeverity !== null) {
+        quarantineInvalid('FALSE_POSITIVE verdict must not include proposedSeverity.');
+        continue;
+      }
     }
 
     if (item.verdict === 'DOWNGRADE') {
@@ -779,6 +802,7 @@ export function verifyRound2Output(
 
     // Step C: Citation
     if (!hasCitation) {
+      seenClaimIds.add(item.claimId);
       incrementReason(reasonCounts, 'MISSING_CITATION');
       unverifiedRebuttals.push({
         index,
@@ -797,6 +821,7 @@ export function verifyRound2Output(
 
     const check = verifyCitation(item.citation, realRoot);
     if (!check.ok) {
+      seenClaimIds.add(item.claimId);
       incrementReason(reasonCounts, check.reasonCode);
       unverifiedRebuttals.push({
         index,
@@ -818,6 +843,7 @@ export function verifyRound2Output(
       continue;
     }
 
+    seenClaimIds.add(item.claimId);
     verifiedRebuttals += 1;
     evaluations.push({
       index,
@@ -1012,8 +1038,10 @@ function formatHelp() {
     '  --mode <mode>          Verification mode: round1, round2, or cluster (required)',
     '  --root <dir>           Root directory of standalone clone (required for round1, round2)',
     '  --input <file>         Input JSON or single ```json fenced output file (required)',
-    '  --claims <json>        JSON file of peer Round 1 claims (required for round2)',
-    '  --max-findings <n>     Positive integer item cap (default: 20 for round1; claims length/30 for round2)',
+    '  --claims <json>          JSON file of peer Round 1 claims (required for round2)',
+    '  --seat <seatId>          Authoritative reviewer seat ID (round1, round2)',
+    '  --surviving-judges <n>   Total clean surviving judges (required for cluster)',
+    '  --max-findings <n>       Positive integer item cap (default: 20 for round1; claims length/30 for round2)',
     '  --json                 Emit schema: 1 JSON envelope to stdout',
     '  --help, -h             Show this help message and exit 0',
     '',
@@ -1091,7 +1119,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
   try {
     const { flags } = parseArgs(argv, {
       booleanFlags: ['json', 'help'],
-      valueFlags: ['mode', 'root', 'input', 'claims', 'max-findings'],
+      valueFlags: ['mode', 'root', 'input', 'claims', 'seat', 'surviving-judges', 'max-findings'],
       aliases: { '-h': '--help' },
       allowPositionals: false,
     });
@@ -1124,6 +1152,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
       const envelope = extractJsonEnvelope(flags.input);
       const extra = verifyRound1Output(envelope, flags.root, {
         maxFindings: maxFindings ?? DEFAULT_MAX_FINDINGS,
+        seatId: flags.seat ?? null,
       });
       const status =
         extra.counts.verified > 0
@@ -1175,7 +1204,10 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
         );
       }
       const envelope = extractJsonEnvelope(flags.input);
-      const extra = verifyRound2Output(envelope, flags.root, claims, { maxFindings });
+      const extra = verifyRound2Output(envelope, flags.root, claims, {
+        maxFindings,
+        seatId: flags.seat ?? null,
+      });
       const status =
         extra.counts.totalInput === 0
           ? 'CLEAN'
@@ -1200,6 +1232,14 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
     }
 
     // flags.mode === 'cluster'
+    if (flags['surviving-judges'] === undefined) {
+      throw new GuardError(
+        'INVALID_ARGS',
+        'Flag --surviving-judges is required for --mode cluster.',
+        EXIT_CODES.ERROR,
+      );
+    }
+    const survivingJudges = parsePositiveIntFlag(flags['surviving-judges'], 'surviving-judges');
     const rawCluster = readUtf8WithCap(flags.input, MAX_CLUSTER_INPUT_BYTES, 'Cluster input file');
     let parsedFindings;
     try {
@@ -1207,7 +1247,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
     } catch (err) {
       throw malformedError(`Cluster input is not valid JSON: ${err.message}`);
     }
-    const extra = clusterFindings(parsedFindings);
+    const extra = clusterFindings(parsedFindings, { survivingJudges });
     const status = 'CLUSTERED';
     const summary = `cluster ${status} (${extra.clusters.length} clusters, ${extra.accountedFor}/${extra.totalVerified} verified findings, ${extra.survivingJudges} surviving judges)`;
     const payload = buildJsonEnvelope({

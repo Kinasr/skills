@@ -709,6 +709,148 @@ describe('verifyRound2Output', () => {
     assert.equal(unknown.quarantined[0].reasonCode, 'SCHEMA_INVALID');
   });
 
+  it('rejects .jury-diff.patch and quarantines stray proposedSeverity and duplicate claimId', () => {
+    const dir = makeTempDir();
+    writeFile(dir, '.jury-diff.patch', '[DEL] | -old line\n');
+    writeFile(dir, 'src/guard.mjs', 'if (!valid) return null;\n');
+
+    const diffCit = verifyCitation(
+      { path: '.jury-diff.patch', startLine: 1, endLine: 1, quote: '[DEL] | -old line' },
+      dir,
+    );
+    assert.equal(diffCit.ok, false);
+    assert.equal(diffCit.reasonCode, 'PATH_OUTSIDE_ROOT');
+
+    const claims = [
+      { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P1' },
+      { id: 'Jseat-2-R1-2', seatId: 'seat-2', severity: 'P1' },
+    ];
+    const r2 = verifyRound2Output(
+      {
+        schema: 1,
+        evaluations: [
+          {
+            claimId: 'Jseat-2-R1-1',
+            verdict: 'AGREE',
+            proposedSeverity: 'P2',
+            rationale: 'Stray severity on AGREE.',
+          },
+          {
+            claimId: 'Jseat-2-R1-2',
+            verdict: 'FALSE_POSITIVE',
+            proposedSeverity: 'P3',
+            rationale: 'Stray severity on FALSE_POSITIVE.',
+            citation: { path: 'src/guard.mjs', startLine: 1, endLine: 1, quote: 'if (!valid) return null;' },
+          },
+          {
+            claimId: 'Jseat-2-R1-1',
+            verdict: 'AGREE',
+            rationale: 'First valid AGREE.',
+          },
+          {
+            claimId: 'Jseat-2-R1-1',
+            verdict: 'FALSE_POSITIVE',
+            rationale: 'Duplicate claimId.',
+            citation: { path: 'src/guard.mjs', startLine: 1, endLine: 1, quote: 'if (!valid) return null;' },
+          },
+        ],
+      },
+      dir,
+      claims,
+      { maxFindings: 10, seatId: 'seat-1' },
+    );
+    assert.equal(r2.counts.agreed, 1);
+    assert.equal(r2.counts.verifiedRebuttals, 0);
+    assert.equal(r2.counts.quarantined, 3);
+    assert.equal(r2.quarantined[0].reasonCode, 'SCHEMA_INVALID');
+    assert.match(r2.quarantined[0].message, /AGREE verdict must not include proposedSeverity/);
+    assert.equal(r2.quarantined[1].reasonCode, 'SCHEMA_INVALID');
+    assert.match(r2.quarantined[1].message, /FALSE_POSITIVE verdict must not include proposedSeverity/);
+    assert.equal(r2.quarantined[2].reasonCode, 'SCHEMA_INVALID');
+    assert.match(r2.quarantined[2].message, /Duplicate evaluation/);
+  });
+
+  it('ignores forged envelope.seatId and uses CLI --seat for Round 1 and Round 2', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/guard.mjs', 'const x = 1;\n');
+
+    const r1Input = writeFile(
+      dir,
+      'r1-spoof.json',
+      JSON.stringify({
+        schema: 1,
+        seatId: 'seat-9',
+        findings: [
+          makeFinding({
+            citation: { path: 'src/guard.mjs', startLine: 1, endLine: 1, quote: 'const x = 1;' },
+          }),
+        ],
+      }),
+    );
+    const r1NoSeat = runInProcess(['--mode', 'round1', '--root', dir, '--input', r1Input, '--json']);
+    assert.equal(r1NoSeat.exitCode, EXIT_CODES.OK);
+    assert.equal(JSON.parse(r1NoSeat.stdout).verified[0].seatId, undefined);
+
+    const r1WithSeat = runInProcess([
+      '--mode', 'round1',
+      '--root', dir,
+      '--input', r1Input,
+      '--seat', 'seat-1',
+      '--json',
+    ]);
+    assert.equal(r1WithSeat.exitCode, EXIT_CODES.OK);
+    assert.equal(JSON.parse(r1WithSeat.stdout).verified[0].seatId, 'seat-1');
+
+    const claimsFile = writeFile(
+      dir,
+      'claims-spoof.json',
+      JSON.stringify([{ id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P1' }]),
+    );
+    const r2Input = writeFile(
+      dir,
+      'r2-spoof.json',
+      JSON.stringify({
+        schema: 1,
+        seatId: 'seat-2',
+        evaluations: [
+          { claimId: 'Jseat-1-R1-1', verdict: 'AGREE', rationale: 'Attempted self-review spoof.' },
+        ],
+      }),
+    );
+    const r2Res = runInProcess([
+      '--mode', 'round2',
+      '--root', dir,
+      '--claims', claimsFile,
+      '--input', r2Input,
+      '--seat', 'seat-1',
+      '--json',
+    ]);
+    assert.equal(r2Res.exitCode, EXIT_CODES.OK);
+    const r2Env = JSON.parse(r2Res.stdout);
+    assert.equal(r2Env.counts.agreed, 0);
+    assert.equal(r2Env.counts.quarantined, 1);
+    assert.equal(r2Env.quarantined[0].reasonCode, 'SCHEMA_INVALID');
+    assert.equal(r2Env.quarantined[0].seatId, 'seat-1');
+  });
+
+  it('canonicalizes citation path casing to on-disk case on case-insensitive filesystems', (t) => {
+    if (process.platform !== 'darwin' && process.platform !== 'win32') {
+      t.skip('Filesystem case sensitivity varies on Linux');
+      return;
+    }
+    const dir = makeTempDir();
+    writeFile(dir, 'src/CaseFile.mjs', 'export const ok = true;\n');
+    const probe = verifyCitation(
+      { path: 'SRC/casefile.mjs', startLine: 1, endLine: 1, quote: 'export const ok = true;' },
+      dir,
+    );
+    if (!probe.ok) {
+      t.skip('Filesystem appears case-sensitive');
+      return;
+    }
+    assert.equal(probe.normalizedPath, 'src/CaseFile.mjs');
+  });
+
   it('caps Round 2 at 30 / claims.length instead of Round 1 default 20', () => {
     const dir = makeTempDir();
     writeFile(dir, 'src/a.mjs', 'const a = 1;\n');
@@ -882,6 +1024,8 @@ describe('CLI contract and exit codes', () => {
       ['--mode', 'round1', '--root', path.join(dir, 'missing-root'), '--input', goodInput],
       ['--mode', 'round1', '--root', dir, '--input', path.join(dir, 'missing.json')],
       ['--mode', 'round1', '--root', dir, '--input', goodInput, 'extra-positional'],
+      ['--mode', 'cluster', '--input', goodInput],
+      ['--mode', 'cluster', '--input', goodInput, '--surviving-judges', '0'],
       ['--unknown-flag'],
     ];
     for (const argv of cases) {
@@ -917,15 +1061,47 @@ describe('CLI contract and exit codes', () => {
     assert.equal(malEnv.status, 'MALFORMED_OUTPUT');
     assert.equal(malEnv.error.code, 'MALFORMED_OUTPUT');
 
-    const badCluster = runSubprocess(['--mode', 'cluster', '--input', badInput, '--json']);
+    const badCluster = runSubprocess([
+      '--mode', 'cluster',
+      '--input', badInput,
+      '--surviving-judges', '2',
+      '--json',
+    ]);
     assert.equal(badCluster.status, EXIT_CODES.FAIL);
 
-    const clustered = runSubprocess(['--mode', 'cluster', '--input', clusterInput, '--json']);
+    const clustered = runSubprocess([
+      '--mode', 'cluster',
+      '--input', clusterInput,
+      '--surviving-judges', '3',
+      '--json',
+    ]);
     assert.equal(clustered.status, EXIT_CODES.OK);
     const clEnv = JSON.parse(clustered.stdout);
     assert.equal(clEnv.clusters.length, 1);
+    assert.equal(clEnv.survivingJudges, 3);
+    assert.equal(clEnv.clusters[0].tier, 'Majority');
+    assert.equal(clEnv.clusters[0].contested, true);
     assert.equal(clEnv.accountedFor, 2);
     assert.equal(clEnv.totalVerified, 2);
+
+    const oneSeatFile = writeFile(
+      dir,
+      'cluster-one.json',
+      JSON.stringify([
+        { id: 'J1-1', seatId: 'seat-1', severity: 'P1', citation: { path: 'src/a.mjs', startLine: 1, endLine: 1 } },
+      ]),
+    );
+    const oneSeatRes = runSubprocess([
+      '--mode', 'cluster',
+      '--input', oneSeatFile,
+      '--surviving-judges', '3',
+      '--json',
+    ]);
+    assert.equal(oneSeatRes.status, EXIT_CODES.OK);
+    const oneEnv = JSON.parse(oneSeatRes.stdout);
+    assert.equal(oneEnv.survivingJudges, 3);
+    assert.equal(oneEnv.clusters[0].tier, 'Single-Judge');
+    assert.equal(oneEnv.clusters[0].contested, true);
 
     const cliErr = runSubprocess(['--mode', 'invalid']);
     assert.equal(cliErr.status, EXIT_CODES.ERROR);
