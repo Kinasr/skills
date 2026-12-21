@@ -13,6 +13,7 @@ import {
   EXIT_CODES,
   GIT_DIFF_SUFFIX,
   GuardError,
+  MAX_TEXT_BLOB_BYTES,
   SCHEMA_VERSION,
   buildJsonEnvelope,
   emitErrorResult,
@@ -41,6 +42,26 @@ export const DIFF_INLINE_CAP_BYTES = 128 * 1024;
 export const MAX_FORENSIC_BYTES = 4096;
 export const MIN_SEATS = 2;
 export const MAX_SEATS = 5;
+export const NONGIT_MAX_FILE_BYTES = MAX_TEXT_BLOB_BYTES;
+export const NONGIT_MAX_TOTAL_BYTES = 10 * 1024 * 1024;
+export const NONGIT_MAX_FILES = 500;
+export const NONGIT_BINARY_SNIFF_BYTES = 8192;
+export const NONGIT_DEFAULT_IGNORED_DIRS = Object.freeze([
+  '.git',
+  'node_modules',
+  '.next',
+  'dist',
+  'build',
+  '__pycache__',
+  '.venv',
+]);
+export const NONGIT_MAX_SKIPPED_SAMPLES = 50;
+
+const MANIFEST_R1_FILE_NAME = 'manifest-r1.json';
+const MANIFEST_R2_FILE_NAME = 'manifest-r2.json';
+const NONGIT_IGNORED_DIRS_SET = new Set(NONGIT_DEFAULT_IGNORED_DIRS);
+const ENV_SECRET_FILE_REGEX = /^\.env(?:\..+)?$/i;
+const VALID_MODES = new Set(['git', 'nongit', 'proposal']);
 
 const RM_OPTIONS = Object.freeze({
   recursive: true,
@@ -64,7 +85,7 @@ const TRUNCATE_PREFIX_RESERVE_BYTES = 16;
 const USAGE = `Usage: node shared/scripts/jury-workspace.mjs <subcommand> [options]
 
 Subcommands:
-  prepare --mode git|proposal --seats <2..5> [--cwd <repo>] [--diff <resolvedBase>] [--stage-diff] [--target <path>...] [--json]
+  prepare --mode git|nongit|proposal --seats <2..5> [--cwd <repo>] [--diff <resolvedBase>] [--stage-diff] [--target <path>...] [--json]
   prepare-round2 --run-root <dir> --seat <seatId> [--seat <seatId>...] [--json]
   verify --run-root <dir> --seat <seatId> [--round 1|2] [--json]
   cleanup --run-root <dir> [--json]
@@ -247,7 +268,7 @@ function loadMeta(realRoot) {
     typeof parsed !== 'object' ||
     Array.isArray(parsed) ||
     parsed.schema !== SCHEMA_VERSION ||
-    (parsed.mode !== 'git' && parsed.mode !== 'proposal') ||
+    !VALID_MODES.has(parsed.mode) ||
     !Array.isArray(parsed.seats)
   ) {
     throw new GuardError('INVALID_META', `meta.json does not match schema ${SCHEMA_VERSION}.`, EXIT_CODES.FAIL);
@@ -592,6 +613,559 @@ function removeRunRootSafe(runRoot) {
   }
 }
 
+function cmpCodeUnit(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function isIgnoredSecretFile(basename) {
+  return ENV_SECRET_FILE_REGEX.test(basename);
+}
+
+function sanitizeTargetLabel(rawPath, index) {
+  const raw = String(rawPath ?? '');
+  const driveMatch = /^([A-Za-z]):[\\/]*$/.exec(raw.trim());
+  if (driveMatch) {
+    return `drive-${driveMatch[1].toLowerCase()}`;
+  }
+  const trimmed = raw.replace(/[\\/]+$/, '');
+  if (trimmed.length === 0 && raw.length > 0) {
+    return 'root';
+  }
+  const segments = trimmed.split(/[\\/]/).filter(Boolean);
+  const last = segments.length > 0 ? segments[segments.length - 1] : '';
+  const safe = last.replace(/[^A-Za-z0-9._-]+/g, '_');
+  if (!safe || safe === '.' || safe === '..') {
+    return `target-${index + 1}`;
+  }
+  return safe;
+}
+
+export function buildNongitTargetPrefixes(targetEntries) {
+  if (!Array.isArray(targetEntries) || targetEntries.length === 0) {
+    return [];
+  }
+  if (targetEntries.length === 1) {
+    return [''];
+  }
+  const labels = targetEntries.map((entry, idx) =>
+    sanitizeTargetLabel(entry?.rawPath ?? entry?.absPath ?? '', idx),
+  );
+  const labelCounts = new Map();
+  for (const label of labels) {
+    const key = label.toLowerCase();
+    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+  }
+  const usedLower = new Set();
+  const prefixes = new Array(targetEntries.length);
+  for (let idx = 0; idx < targetEntries.length; idx += 1) {
+    const label = labels[idx];
+    if (labelCounts.get(label.toLowerCase()) === 1 && !usedLower.has(label.toLowerCase())) {
+      prefixes[idx] = label;
+      usedLower.add(label.toLowerCase());
+    }
+  }
+  for (let idx = 0; idx < targetEntries.length; idx += 1) {
+    if (prefixes[idx] !== undefined) continue;
+    const base = `${idx + 1}-${labels[idx]}`;
+    let candidate = base;
+    let suffix = 2;
+    while (usedLower.has(candidate.toLowerCase())) {
+      candidate = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    prefixes[idx] = candidate;
+    usedLower.add(candidate.toLowerCase());
+  }
+  return prefixes;
+}
+
+function ensureDir0700(rootDir, relPosixDir) {
+  let current = rootDir;
+  if (!relPosixDir) return;
+  for (const seg of relPosixDir.split('/').filter(Boolean)) {
+    current = path.join(current, seg);
+    if (!fs.existsSync(current)) {
+      fs.mkdirSync(current, { mode: 0o700 });
+    }
+    chmodDir0700(current);
+  }
+}
+
+function readNongitTextFile(absPath) {
+  const openFlags =
+    fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+  let fd;
+  try {
+    fd = fs.openSync(absPath, openFlags);
+  } catch (err) {
+    if (err?.code === 'ELOOP') {
+      return { ok: false, reason: 'SYMLINK_SKIPPED' };
+    }
+    throw new GuardError(
+      'TARGET_UNREADABLE',
+      `Failed to open target file "${sanitizeSingleLine(absPath)}": ${err?.code ?? err?.message}`,
+      EXIT_CODES.FAIL,
+    );
+  }
+
+  let rawBuf;
+  try {
+    const fdStat = fs.fstatSync(fd);
+    if (!fdStat.isFile()) {
+      return { ok: false, reason: 'NON_REGULAR_SKIPPED' };
+    }
+    if (fdStat.size > NONGIT_MAX_FILE_BYTES) {
+      return { ok: false, reason: 'FILE_TOO_LARGE' };
+    }
+    const chunks = [];
+    let total = 0;
+    const scratch = Buffer.allocUnsafe(Math.min(Math.max(fdStat.size, 1), 65536));
+    while (true) {
+      const bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > NONGIT_MAX_FILE_BYTES) {
+        return { ok: false, reason: 'FILE_TOO_LARGE' };
+      }
+      chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+    }
+    rawBuf = Buffer.concat(chunks, total);
+  } catch (err) {
+    throw new GuardError(
+      'TARGET_UNREADABLE',
+      `Failed to read target file "${sanitizeSingleLine(absPath)}": ${err?.code ?? err?.message}`,
+      EXIT_CODES.FAIL,
+    );
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // Ignore close errors.
+    }
+  }
+
+  const sniffLen = Math.min(rawBuf.length, NONGIT_BINARY_SNIFF_BYTES);
+  if (rawBuf.subarray(0, sniffLen).includes(0)) {
+    return { ok: false, reason: 'BINARY_SKIPPED' };
+  }
+  return { ok: true, buffer: rawBuf };
+}
+
+function collectNongitStagePlan(cwd, targets) {
+  if (targets.length === 0) {
+    throw new GuardError(
+      'MISSING_TARGETS',
+      'At least one --target <path> is required in nongit mode.',
+      EXIT_CODES.FAIL,
+    );
+  }
+
+  const entries = [];
+  for (const rawTarget of targets) {
+    if (typeof rawTarget !== 'string' || rawTarget.length === 0 || rawTarget.includes('\0')) {
+      throw new GuardError('INVALID_TARGET', 'Target path must be a non-empty string.', EXIT_CODES.FAIL);
+    }
+    const absTarget = path.resolve(cwd, rawTarget);
+    let stat;
+    try {
+      stat = fs.lstatSync(absTarget);
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        throw new GuardError(
+          'TARGET_NOT_FOUND',
+          `Target path not found: "${sanitizeSingleLine(rawTarget)}".`,
+          EXIT_CODES.FAIL,
+        );
+      }
+      throw new GuardError(
+        'TARGET_UNREADABLE',
+        `Cannot inspect target path "${sanitizeSingleLine(rawTarget)}": ${err?.code ?? err?.message}`,
+        EXIT_CODES.FAIL,
+      );
+    }
+    if (stat.isSymbolicLink()) {
+      throw new GuardError(
+        'SYMLINK_REJECTED',
+        `Top-level symlink targets are rejected in nongit mode: "${sanitizeSingleLine(rawTarget)}".`,
+        EXIT_CODES.FAIL,
+      );
+    }
+    if (!stat.isFile() && !stat.isDirectory()) {
+      throw new GuardError(
+        'UNSUPPORTED_FILE_TYPE',
+        `Target path must be a regular file or directory: "${sanitizeSingleLine(rawTarget)}".`,
+        EXIT_CODES.FAIL,
+      );
+    }
+    let realTarget;
+    try {
+      realTarget = realpathNative(absTarget);
+    } catch (err) {
+      throw new GuardError(
+        'TARGET_UNREADABLE',
+        `Cannot resolve target path "${sanitizeSingleLine(rawTarget)}": ${err?.code ?? err?.message}`,
+        EXIT_CODES.FAIL,
+      );
+    }
+    entries.push({
+      rawPath: rawTarget,
+      absPath: absTarget,
+      realPath: realTarget,
+      isDir: stat.isDirectory(),
+      stat,
+    });
+  }
+
+  for (let i = 0; i < entries.length; i += 1) {
+    for (let j = i + 1; j < entries.length; j += 1) {
+      if (
+        isInsideOrEqual(entries[i].realPath, entries[j].realPath) ||
+        isInsideOrEqual(entries[j].realPath, entries[i].realPath)
+      ) {
+        throw new GuardError(
+          'OVERLAPPING_TARGETS',
+          `Target paths overlap or duplicate: "${sanitizeSingleLine(entries[i].rawPath)}" and "${sanitizeSingleLine(entries[j].rawPath)}".`,
+          EXIT_CODES.FAIL,
+        );
+      }
+    }
+  }
+
+  const prefixes = buildNongitTargetPrefixes(entries);
+  const stagedFiles = [];
+  const stagedLowerSet = new Set();
+  const sourceMap = {};
+  const stagedTargets = [];
+  let stagedTotalBytes = 0;
+  let skippedCount = 0;
+  const skippedByReason = {};
+  const skipped = [];
+
+  const recordSkip = (filePath, reason) => {
+    skippedCount += 1;
+    skippedByReason[reason] = (skippedByReason[reason] ?? 0) + 1;
+    if (skipped.length < NONGIT_MAX_SKIPPED_SAMPLES) {
+      skipped.push({ path: filePath, reason });
+    }
+  };
+
+  const stageRegularFile = (absFile, stagedRelPath, stat) => {
+    const basename = path.basename(absFile);
+    if (basename.toLowerCase() === '.git') {
+      recordSkip(absFile, 'IGNORED_GITFILE');
+      return;
+    }
+    if (isIgnoredSecretFile(basename)) {
+      recordSkip(absFile, 'IGNORED_SECRET');
+      return;
+    }
+    if (stat.size > NONGIT_MAX_FILE_BYTES) {
+      recordSkip(absFile, 'FILE_TOO_LARGE');
+      return;
+    }
+    const readRes = readNongitTextFile(absFile);
+    if (!readRes.ok) {
+      recordSkip(absFile, readRes.reason);
+      return;
+    }
+    const relKey = stagedRelPath.toLowerCase();
+    if (stagedLowerSet.has(relKey)) {
+      throw new GuardError(
+        'STAGING_PATH_COLLISION',
+        `Staged path collision detected for "${sanitizeSingleLine(stagedRelPath)}".`,
+        EXIT_CODES.FAIL,
+      );
+    }
+    if (stagedFiles.length + 1 > NONGIT_MAX_FILES) {
+      throw new GuardError(
+        'STAGING_FILE_CAP_EXCEEDED',
+        `Staged file count exceeds cap of ${NONGIT_MAX_FILES} files; narrow target paths.`,
+        EXIT_CODES.FAIL,
+      );
+    }
+    if (stagedTotalBytes + readRes.buffer.length > NONGIT_MAX_TOTAL_BYTES) {
+      throw new GuardError(
+        'STAGING_BYTE_CAP_EXCEEDED',
+        `Total staged bytes exceed cap of ${NONGIT_MAX_TOTAL_BYTES} bytes; narrow target paths.`,
+        EXIT_CODES.FAIL,
+      );
+    }
+    stagedLowerSet.add(relKey);
+    stagedTotalBytes += readRes.buffer.length;
+    stagedFiles.push({
+      stagedRelPath,
+      sourcePath: absFile,
+      buffer: readRes.buffer,
+      size: readRes.buffer.length,
+    });
+    sourceMap[stagedRelPath] = absFile;
+  };
+
+  const walkDir = (absDir, relPrefix) => {
+    let names;
+    try {
+      names = fs.readdirSync(absDir).sort(cmpCodeUnit);
+    } catch (err) {
+      throw new GuardError(
+        'TARGET_UNREADABLE',
+        `Failed to read directory "${sanitizeSingleLine(absDir)}": ${err?.code ?? err?.message}`,
+        EXIT_CODES.FAIL,
+      );
+    }
+    for (const name of names) {
+      const fullPath = path.join(absDir, name);
+      let entryStat;
+      try {
+        entryStat = fs.lstatSync(fullPath);
+      } catch (err) {
+        throw new GuardError(
+          'TARGET_UNREADABLE',
+          `Cannot inspect "${sanitizeSingleLine(fullPath)}": ${err?.code ?? err?.message}`,
+          EXIT_CODES.FAIL,
+        );
+      }
+      if (entryStat.isSymbolicLink()) {
+        recordSkip(fullPath, 'SYMLINK_SKIPPED');
+        continue;
+      }
+      if (entryStat.isDirectory()) {
+        if (NONGIT_IGNORED_DIRS_SET.has(name)) {
+          recordSkip(fullPath, 'IGNORED_DIR');
+          continue;
+        }
+        const childPrefix = relPrefix ? `${relPrefix}/${name}` : name;
+        walkDir(fullPath, childPrefix);
+        continue;
+      }
+      if (!entryStat.isFile()) {
+        recordSkip(fullPath, 'NON_REGULAR_SKIPPED');
+        continue;
+      }
+      const stagedRelPath = relPrefix ? `${relPrefix}/${name}` : name;
+      stageRegularFile(fullPath, stagedRelPath, entryStat);
+    }
+  };
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    const prefix = prefixes[i];
+    stagedTargets.push({
+      sourcePath: entry.absPath,
+      type: entry.isDir ? 'dir' : 'file',
+      prefix: prefix || (entry.isDir ? '' : path.basename(entry.absPath)),
+    });
+    if (entry.isDir) {
+      walkDir(entry.absPath, prefix);
+    } else {
+      const stagedRelPath = prefix || path.basename(entry.absPath);
+      stageRegularFile(entry.absPath, stagedRelPath, entry.stat);
+    }
+  }
+
+  if (stagedFiles.length === 0) {
+    const reasonSummary = Object.entries(skippedByReason)
+      .sort(([a], [b]) => cmpCodeUnit(a, b))
+      .map(([code, count]) => `${code}=${count}`)
+      .join(', ');
+    throw new GuardError(
+      'EMPTY_STAGING',
+      `No eligible text files remained to stage (skipped: ${skippedCount}${reasonSummary ? ` [${reasonSummary}]` : ''}).`,
+      EXIT_CODES.FAIL,
+    );
+  }
+
+  return {
+    stagedFiles,
+    stagedTotalBytes,
+    skippedCount,
+    skippedByReason,
+    skipped,
+    sourceMap,
+    stagedTargets,
+  };
+}
+
+function captureWorkspaceManifest(workspaceDir) {
+  let rootStat;
+  try {
+    rootStat = fs.lstatSync(workspaceDir);
+  } catch (err) {
+    throw new GuardError(
+      'WORKSPACE_TAMPERED',
+      `Seat workspace is missing or inaccessible: ${err?.code ?? err?.message}`,
+      EXIT_CODES.FAIL,
+    );
+  }
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new GuardError(
+      'WORKSPACE_TAMPERED',
+      'Seat workspace is no longer a real non-symlink directory.',
+      EXIT_CODES.FAIL,
+    );
+  }
+
+  const dirs = [];
+  const files = [];
+  const unexpected = [];
+
+  const walk = (absDir, relPrefix) => {
+    let names;
+    try {
+      names = fs.readdirSync(absDir).sort(cmpCodeUnit);
+    } catch (err) {
+      if (relPrefix === '') {
+        throw new GuardError(
+          'WORKSPACE_TAMPERED',
+          `Seat workspace is unreadable: ${err?.code ?? err?.message}`,
+          EXIT_CODES.FAIL,
+        );
+      }
+      unexpected.push({ path: relPrefix, kind: err?.code ?? 'unreadable' });
+      return;
+    }
+    for (const name of names) {
+      const fullPath = path.join(absDir, name);
+      const relPath = relPrefix ? `${relPrefix}/${name}` : name;
+      let stat;
+      try {
+        stat = fs.lstatSync(fullPath);
+      } catch (err) {
+        unexpected.push({ path: relPath, kind: err?.code ?? 'unreadable' });
+        continue;
+      }
+      if (stat.isSymbolicLink()) {
+        unexpected.push({ path: relPath, kind: 'symlink' });
+        continue;
+      }
+      if (stat.isDirectory()) {
+        dirs.push(relPath);
+        walk(fullPath, relPath);
+        continue;
+      }
+      if (!stat.isFile()) {
+        unexpected.push({ path: relPath, kind: 'other' });
+        continue;
+      }
+      const openFlags =
+        fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0);
+      let fd;
+      try {
+        fd = fs.openSync(fullPath, openFlags);
+      } catch (err) {
+        if (err?.code === 'ELOOP') {
+          unexpected.push({ path: relPath, kind: 'symlink' });
+        } else {
+          unexpected.push({ path: relPath, kind: err?.code ?? 'unreadable' });
+        }
+        continue;
+      }
+      try {
+        const fdStat = fs.fstatSync(fd);
+        if (!fdStat.isFile()) {
+          unexpected.push({ path: relPath, kind: 'other' });
+          continue;
+        }
+        const hash = crypto.createHash('sha256');
+        const scratch = Buffer.allocUnsafe(65536);
+        let size = 0;
+        while (true) {
+          const bytesRead = fs.readSync(fd, scratch, 0, scratch.length, null);
+          if (bytesRead === 0) break;
+          size += bytesRead;
+          hash.update(scratch.subarray(0, bytesRead));
+        }
+        files.push({ path: relPath, size, sha256: hash.digest('hex') });
+      } catch (err) {
+        unexpected.push({ path: relPath, kind: err?.code ?? 'unreadable' });
+      } finally {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Ignore close errors.
+        }
+      }
+    }
+  };
+
+  walk(workspaceDir, '');
+  dirs.sort(cmpCodeUnit);
+  files.sort((a, b) => cmpCodeUnit(a.path, b.path));
+  unexpected.sort((a, b) => cmpCodeUnit(a.path, b.path));
+  return { schema: SCHEMA_VERSION, dirs, files, unexpected };
+}
+
+function writeManifestFile(realRoot, relPath, manifest) {
+  const absPath = path.join(realRoot, relPath);
+  const tmpPath = `${absPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    chmodFile0600(tmpPath);
+    fs.renameSync(tmpPath, absPath);
+  } catch (err) {
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Ignore temp cleanup failure.
+    }
+    throw err;
+  }
+  return absPath;
+}
+
+function diffWorkspaceManifests(baseline, current) {
+  const codes = new Set();
+  const detailLines = [];
+
+  if (current.unexpected.length > 0) {
+    codes.add('NONGIT_SYMLINK_OR_SPECIAL');
+    for (const item of current.unexpected) {
+      detailLines.push(`unexpected (${item.kind}): ${item.path}`);
+    }
+  }
+
+  const baseDirs = new Set(baseline.dirs ?? []);
+  const currDirs = new Set(current.dirs ?? []);
+  for (const d of currDirs) {
+    if (!baseDirs.has(d)) {
+      codes.add('NONGIT_DIR_CHANGED');
+      detailLines.push(`added dir: ${d}`);
+    }
+  }
+  for (const d of baseDirs) {
+    if (!currDirs.has(d)) {
+      codes.add('NONGIT_DIR_CHANGED');
+      detailLines.push(`deleted dir: ${d}`);
+    }
+  }
+
+  const baseFiles = new Map((baseline.files ?? []).map((f) => [f.path, f]));
+  const currFiles = new Map((current.files ?? []).map((f) => [f.path, f]));
+  for (const [p, curr] of currFiles) {
+    const base = baseFiles.get(p);
+    if (!base) {
+      codes.add('NONGIT_ADDED_FILE');
+      detailLines.push(`added file: ${p}`);
+    } else if (base.size !== curr.size || base.sha256 !== curr.sha256) {
+      codes.add('NONGIT_MODIFIED_FILE');
+      detailLines.push(`modified file: ${p}`);
+    }
+  }
+  for (const p of baseFiles.keys()) {
+    if (!currFiles.has(p)) {
+      codes.add('NONGIT_DELETED_FILE');
+      detailLines.push(`deleted file: ${p}`);
+    }
+  }
+
+  const findingCodes = [...codes].sort(cmpCodeUnit);
+  detailLines.sort(cmpCodeUnit);
+  return {
+    clean: findingCodes.length === 0,
+    findingCodes,
+    detailLines,
+  };
+}
+
 export async function prepareRun({
   mode,
   seats,
@@ -601,8 +1175,8 @@ export async function prepareRun({
   targets = [],
   _securityGuard = { runSnapshot },
 } = {}) {
-  if (mode !== 'git' && mode !== 'proposal') {
-    throw new GuardError('INVALID_MODE', `Invalid --mode "${sanitizeSingleLine(String(mode))}"; expected "git" or "proposal".`);
+  if (!VALID_MODES.has(mode)) {
+    throw new GuardError('INVALID_MODE', `Invalid --mode "${sanitizeSingleLine(String(mode))}"; expected "git", "nongit", or "proposal".`);
   }
   if (!Number.isInteger(seats) || seats < MIN_SEATS || seats > MAX_SEATS) {
     throw new GuardError('INVALID_SEATS', `Invalid --seats "${String(seats)}"; expected integer ${MIN_SEATS}..${MAX_SEATS}.`);
@@ -618,6 +1192,7 @@ export async function prepareRun({
   let isShallow = false;
   let normalizedTargets = [];
   let diffResult = null;
+  let nongitPlan = null;
 
   if (mode === 'proposal') {
     if (diffBase !== null) {
@@ -626,6 +1201,15 @@ export async function prepareRun({
     if (targets.length > 0) {
       throw new GuardError('INVALID_ARGS', 'Flag --target is not allowed in proposal mode.');
     }
+  } else if (mode === 'nongit') {
+    if (diffBase !== null) {
+      throw new GuardError('INVALID_ARGS', 'Flag --diff is not allowed in nongit mode.');
+    }
+    if (stageDiff) {
+      throw new GuardError('INVALID_ARGS', 'Flag --stage-diff is not allowed in nongit mode.');
+    }
+    nongitPlan = collectNongitStagePlan(cwd, targets);
+    normalizedTargets = nongitPlan.stagedTargets.map((t) => t.sourcePath);
   } else {
     const ctx = resolveRepoContext(cwd);
     repoRoot = ctx.repoRoot;
@@ -746,9 +1330,28 @@ export async function prepareRun({
           chmodDir0700(seatOutDir);
 
           let r1SnapshotPath = null;
+          let r1ManifestPath = null;
           if (mode === 'proposal') {
             fs.mkdirSync(seatWorkspace, { recursive: true });
             chmodDir0700(seatWorkspace);
+          } else if (mode === 'nongit') {
+            fs.mkdirSync(seatWorkspace, { recursive: true });
+            chmodDir0700(seatWorkspace);
+            for (const fileEntry of nongitPlan.stagedFiles) {
+              checkInterrupted();
+              const relDir = path.posix.dirname(fileEntry.stagedRelPath);
+              if (relDir !== '.') {
+                ensureDir0700(seatWorkspace, relDir);
+              }
+              const destPath = path.join(seatWorkspace, ...fileEntry.stagedRelPath.split('/'));
+              fs.writeFileSync(destPath, fileEntry.buffer);
+              chmodFile0600(destPath);
+            }
+            checkInterrupted();
+            const manifest = captureWorkspaceManifest(seatWorkspace);
+            r1ManifestPath = path.posix.join('seats', seatId, MANIFEST_R1_FILE_NAME);
+            writeManifestFile(runRoot, r1ManifestPath, manifest);
+            checkInterrupted();
           } else {
             const cloneFlag = isShallow ? '--no-local' : '--local';
             runGit(
@@ -797,6 +1400,8 @@ export async function prepareRun({
             outDirR2: null,
             r1SnapshotPath,
             r2SnapshotPath: null,
+            r1ManifestPath,
+            r2ManifestPath: null,
             r1Status: 'PENDING',
             r2Status: null,
           });
@@ -814,6 +1419,16 @@ export async function prepareRun({
           diffBytes,
           diffStaged: shouldStageDiff,
           targets: normalizedTargets,
+          ...(mode === 'nongit'
+            ? {
+                sourceMap: nongitPlan.sourceMap,
+                stagedTargets: nongitPlan.stagedTargets,
+                stagedFileCount: nongitPlan.stagedFiles.length,
+                stagedTotalBytes: nongitPlan.stagedTotalBytes,
+                skippedCount: nongitPlan.skippedCount,
+                skippedByReason: nongitPlan.skippedByReason,
+              }
+            : {}),
           seats: seatRecords,
         };
         saveMeta(runRoot, meta);
@@ -838,6 +1453,17 @@ export async function prepareRun({
             diffBytes,
             diffStaged: shouldStageDiff,
             targets: normalizedTargets,
+            ...(mode === 'nongit'
+              ? {
+                  stagedFileCount: nongitPlan.stagedFiles.length,
+                  stagedTotalBytes: nongitPlan.stagedTotalBytes,
+                  skippedCount: nongitPlan.skippedCount,
+                  skippedByReason: nongitPlan.skippedByReason,
+                  skipped: nongitPlan.skipped,
+                  sourceMap: nongitPlan.sourceMap,
+                  stagedTargets: nongitPlan.stagedTargets,
+                }
+              : {}),
             seats: seatRecords.map((s) => ({
               seatId: s.seatId,
               workspace: s.workspace,
@@ -864,8 +1490,8 @@ export async function prepareRound2Run({
   const { realRoot } = validateRunRoot(runRoot);
   const meta = loadMeta(realRoot);
 
-  if (meta.mode !== 'git') {
-    throw new GuardError('INVALID_MODE', 'prepare-round2 is only supported for git-mode runs.', EXIT_CODES.FAIL);
+  if (meta.mode !== 'git' && meta.mode !== 'nongit') {
+    throw new GuardError('INVALID_MODE', 'prepare-round2 is only supported for git and nongit mode runs.', EXIT_CODES.FAIL);
   }
   if (!Array.isArray(seatIds) || seatIds.length === 0) {
     throw new GuardError('INVALID_ARGS', 'At least one --seat <seatId> is required for prepare-round2.');
@@ -889,7 +1515,12 @@ export async function prepareRound2Run({
         EXIT_CODES.FAIL,
       );
     }
-    if (seat.r2Status !== null || seat.outDirR2 !== null || seat.r2SnapshotPath !== null) {
+    if (
+      seat.r2Status !== null ||
+      seat.outDirR2 !== null ||
+      seat.r2SnapshotPath !== null ||
+      (seat.r2ManifestPath !== null && seat.r2ManifestPath !== undefined)
+    ) {
       throw new GuardError(
         'ALREADY_PREPARED_R2',
         `Seat "${seat.seatId}" is already prepared for Round 2 (r2Status: "${seat.r2Status}").`,
@@ -914,6 +1545,7 @@ export async function prepareRound2Run({
 
   const createdSnapshots = [];
   const createdDirs = [];
+  const createdFiles = [];
   try {
     const updatedSummaries = [];
     for (const { seat, seatWorkspace } of targetSeats) {
@@ -923,14 +1555,26 @@ export async function prepareRound2Run({
       chmodDir0700(absOutDirR2);
       createdDirs.push(absOutDirR2);
 
-      const snap = await _securityGuard.runSnapshot({ cwd: seatWorkspace, mode: 'read-only' });
-      if (snap?.snapshotPath) {
-        createdSnapshots.push(snap.snapshotPath);
-      }
+      if (meta.mode === 'nongit') {
+        const manifest = captureWorkspaceManifest(seatWorkspace);
+        const relManifestR2 = path.posix.join('seats', seat.seatId, MANIFEST_R2_FILE_NAME);
+        const absManifestR2 = writeManifestFile(realRoot, relManifestR2, manifest);
+        createdFiles.push(absManifestR2);
 
-      seat.outDirR2 = relOutDirR2;
-      seat.r2SnapshotPath = snap?.snapshotPath ?? null;
-      seat.r2Status = 'PENDING';
+        seat.outDirR2 = relOutDirR2;
+        seat.r2SnapshotPath = null;
+        seat.r2ManifestPath = relManifestR2;
+        seat.r2Status = 'PENDING';
+      } else {
+        const snap = await _securityGuard.runSnapshot({ cwd: seatWorkspace, mode: 'read-only' });
+        if (snap?.snapshotPath) {
+          createdSnapshots.push(snap.snapshotPath);
+        }
+
+        seat.outDirR2 = relOutDirR2;
+        seat.r2SnapshotPath = snap?.snapshotPath ?? null;
+        seat.r2Status = 'PENDING';
+      }
       updatedSummaries.push({
         seatId: seat.seatId,
         workspace: seat.workspace,
@@ -942,10 +1586,11 @@ export async function prepareRound2Run({
     saveMeta(realRoot, meta);
 
     const cleanupCommand = buildCleanupCommand(realRoot);
+    const kindLabel = meta.mode === 'nongit' ? 'staged workspaces' : 'clones';
     const payload = buildJsonEnvelope({
       check: CHECK_NAME,
       status: 'PREPARED_ROUND2',
-      summary: `Prepared Round 2 for ${updatedSummaries.length} seat(s) reusing verified CLEAN clones.`,
+      summary: `Prepared Round 2 for ${updatedSummaries.length} seat(s) reusing verified CLEAN ${kindLabel}.`,
       base: meta.effectiveBase,
       head: meta.headSha,
       findings: [],
@@ -962,6 +1607,13 @@ export async function prepareRound2Run({
   } catch (err) {
     while (createdSnapshots.length > 0) {
       cleanupSnapshotDir(createdSnapshots.pop());
+    }
+    while (createdFiles.length > 0) {
+      try {
+        fs.rmSync(createdFiles.pop(), { force: true });
+      } catch {
+        // Best-effort rollback of manifest-r2 file.
+      }
     }
     while (createdDirs.length > 0) {
       try {
@@ -1046,6 +1698,115 @@ export async function verifySeat({
     } else {
       status = 'CLEAN';
       exitCode = EXIT_CODES.OK;
+    }
+  } else if (meta.mode === 'nongit') {
+    const manifestKey = round === 1 ? 'r1ManifestPath' : 'r2ManifestPath';
+    const manifestRel = seat[manifestKey];
+    if (!manifestRel || typeof manifestRel !== 'string') {
+      throw new GuardError('MANIFEST_MISSING', `Seat "${seat.seatId}" round ${round} is missing ${manifestKey} in meta.json.`);
+    }
+    const absManifest = path.resolve(realRoot, manifestRel);
+    if (!isInsideOrEqual(absManifest, realRoot) || absManifest === realRoot) {
+      throw new GuardError('INVALID_META', `Seat "${seat.seatId}" manifest path escapes run root.`, EXIT_CODES.FAIL);
+    }
+    let manifestStat;
+    try {
+      manifestStat = fs.lstatSync(absManifest);
+    } catch {
+      throw new GuardError('MANIFEST_MISSING', `Seat "${seat.seatId}" round ${round} manifest file is missing: ${absManifest}`);
+    }
+    if (manifestStat.isSymbolicLink() || !manifestStat.isFile()) {
+      throw new GuardError('INVALID_META', `Seat "${seat.seatId}" manifest must be a regular non-symlink file.`, EXIT_CODES.FAIL);
+    }
+    let realManifest;
+    let realRootNative;
+    try {
+      realManifest = realpathNative(absManifest);
+      realRootNative = realpathNative(realRoot);
+    } catch (err) {
+      throw new GuardError('INVALID_META', `Seat "${seat.seatId}" manifest cannot be resolved: ${err?.code ?? err?.message}`, EXIT_CODES.FAIL);
+    }
+    if (!isInsideOrEqual(realManifest, realRootNative) || foldCase(realManifest) === foldCase(realRootNative)) {
+      throw new GuardError('INVALID_META', `Seat "${seat.seatId}" manifest path escapes run root.`, EXIT_CODES.FAIL);
+    }
+
+    let unexpectedError = false;
+    try {
+      let baseline;
+      try {
+        baseline = JSON.parse(fs.readFileSync(realManifest, 'utf8'));
+      } catch (err) {
+        unexpectedError = true;
+        throw new GuardError('INVALID_META', `Manifest JSON is invalid for seat "${seat.seatId}": ${err.message}`);
+      }
+      if (
+        !baseline ||
+        typeof baseline !== 'object' ||
+        Array.isArray(baseline) ||
+        baseline.schema !== SCHEMA_VERSION ||
+        !Array.isArray(baseline.files) ||
+        !Array.isArray(baseline.dirs)
+      ) {
+        unexpectedError = true;
+        throw new GuardError('INVALID_META', `Manifest does not match schema ${SCHEMA_VERSION} for seat "${seat.seatId}".`);
+      }
+
+      let current;
+      try {
+        current = captureWorkspaceManifest(seatWorkspace);
+      } catch (err) {
+        if (err?.code === 'WORKSPACE_TAMPERED') {
+          status = 'DISQUALIFIED_WRITE';
+          exitCode = EXIT_CODES.FAIL;
+          guardExitCode = SECURITY_EXIT_CODES.REVIEWER_WRITE;
+          guardFindings = ['WORKSPACE_TAMPERED'];
+          const detailText = sanitizeSingleLine(err.message);
+          forensic = {
+            findingCodes: guardFindings,
+            status: boundForensicExcerpt(detailText, 1536),
+            diffStat: '',
+            excerpt: boundForensicExcerpt(`codes: ${guardFindings.join(', ')}\n${detailText}`, MAX_FORENSIC_BYTES),
+          };
+        } else {
+          unexpectedError = true;
+          throw err;
+        }
+      }
+
+      if (current !== undefined) {
+        const diff = diffWorkspaceManifests(baseline, current);
+        if (diff.clean) {
+          status = 'CLEAN';
+          exitCode = EXIT_CODES.OK;
+          guardExitCode = SECURITY_EXIT_CODES.CLEAN;
+        } else {
+          status = 'DISQUALIFIED_WRITE';
+          exitCode = EXIT_CODES.FAIL;
+          guardExitCode = SECURITY_EXIT_CODES.REVIEWER_WRITE;
+          guardFindings = diff.findingCodes;
+          const detailText = diff.detailLines.join('\n');
+          forensic = {
+            findingCodes: guardFindings,
+            status: boundForensicExcerpt(detailText, 1536),
+            diffStat: '',
+            excerpt: boundForensicExcerpt(`codes: ${guardFindings.join(', ')}\n${detailText}`, MAX_FORENSIC_BYTES),
+          };
+        }
+      }
+    } finally {
+      try {
+        fs.rmSync(realManifest, { force: true });
+      } catch {
+        // Best-effort manifest removal after verification.
+      }
+      if (unexpectedError) {
+        seat[statusKey] = 'ERROR';
+        try {
+          saveMeta(realRoot, meta);
+        } catch {
+          // Preserve original error.
+        }
+      }
     }
   } else {
     const snapshotPath = seat[snapKey];
@@ -1218,10 +1979,18 @@ export async function cleanupRun({ runRoot } = {}) {
 }
 
 function checkGitTopLevelContains(dirToCheck, resolvedOutPath, { directAncestor = false } = {}) {
-  const res = runGit(['-C', dirToCheck, 'rev-parse', '--show-toplevel'], {
-    cwd: dirToCheck,
-    allowedExitCodes: [0, 128],
-  });
+  let res;
+  try {
+    res = runGit(['-C', dirToCheck, 'rev-parse', '--show-toplevel'], {
+      cwd: dirToCheck,
+      allowedExitCodes: [0, 128],
+    });
+  } catch (err) {
+    if (err?.code === 'GIT_NOT_FOUND' || err?.code === 'ENOENT') {
+      return null;
+    }
+    throw err;
+  }
   if (res.status === 0) {
     const topRaw = res.stdout.trim();
     if (topRaw) {
@@ -1236,10 +2005,18 @@ function checkGitTopLevelContains(dirToCheck, resolvedOutPath, { directAncestor 
       }
     }
   }
-  const gitDirRes = runGit(['-C', dirToCheck, 'rev-parse', '--is-inside-git-dir'], {
-    cwd: dirToCheck,
-    allowedExitCodes: [0, 128],
-  });
+  let gitDirRes;
+  try {
+    gitDirRes = runGit(['-C', dirToCheck, 'rev-parse', '--is-inside-git-dir'], {
+      cwd: dirToCheck,
+      allowedExitCodes: [0, 128],
+    });
+  } catch (err) {
+    if (err?.code === 'GIT_NOT_FOUND' || err?.code === 'ENOENT') {
+      return null;
+    }
+    throw err;
+  }
   if (gitDirRes.status === 0 && gitDirRes.stdout.trim() === 'true') {
     return dirToCheck;
   }
@@ -1423,6 +2200,9 @@ function formatHumanOutput(payload) {
     if (payload.diffPath) {
       lines.push(`diffPath: ${sanitizeSingleLine(payload.diffPath)}`);
     }
+    if (payload.subcommand === 'prepare' && payload.mode === 'nongit') {
+      lines.push(`stagedFiles: ${payload.stagedFileCount} (${payload.stagedTotalBytes} bytes), skipped: ${payload.skippedCount}`);
+    }
     lines.push(`cleanup: ${payload.cleanupCommand}`);
   } else if (payload.subcommand === 'verify') {
     if (payload.guardFindings?.length > 0) {
@@ -1490,7 +2270,7 @@ export async function runCli(
         allowPositionals: false,
       });
       if (flags.mode === undefined) {
-        throw new GuardError('MISSING_MODE', 'Required flag --mode git|proposal is missing.');
+        throw new GuardError('MISSING_MODE', 'Required flag --mode git|nongit|proposal is missing.');
       }
       if (flags.seats === undefined) {
         throw new GuardError('MISSING_SEATS', 'Required flag --seats <2..5> is missing.');

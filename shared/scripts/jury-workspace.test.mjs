@@ -8,6 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import {
   MAX_FORENSIC_BYTES,
+  NONGIT_DEFAULT_IGNORED_DIRS,
+  NONGIT_MAX_FILES,
+  NONGIT_MAX_FILE_BYTES,
+  NONGIT_MAX_SKIPPED_SAMPLES,
+  NONGIT_MAX_TOTAL_BYTES,
+  buildNongitTargetPrefixes,
   buildNumberedDiff,
   classifyPanel,
   cleanupRun,
@@ -20,6 +26,7 @@ import {
 } from './jury-workspace.mjs';
 import { runSnapshot } from './security-guard.mjs';
 import { EXIT_CODES, SCHEMA_VERSION } from './test-guards-lib.mjs';
+import { verifyRound1Output } from './verify-citations.mjs';
 
 const CLI_PATH = fileURLToPath(new URL('./jury-workspace.mjs', import.meta.url));
 const tempPaths = [];
@@ -965,7 +972,7 @@ describe('jury-workspace: CLI contract and exit codes', () => {
     for (const argv of [
       [],
       ['bogus'],
-      ['prepare', '--mode', 'nongit', '--seats', '2', '--json'],
+      ['prepare', '--mode', 'invalid-mode', '--seats', '2', '--json'],
       ['prepare', '--mode', 'proposal', '--seats', '1', '--json'],
       ['prepare', '--mode', 'proposal', '--seats', '6', '--json'],
       ['prepare', '--mode', 'proposal', '--seats', '2abc', '--json'],
@@ -988,5 +995,517 @@ describe('jury-workspace: CLI contract and exit codes', () => {
     const cpJson = JSON.parse(cp.stdout);
     assert.deepEqual(cpJson.families, ['anthropic', null]);
     assert.equal(cpJson.badge, 'Same-family: correlated (anthropic) + 1 indeterminate');
+  });
+});
+
+describe('jury-workspace: nongit mode', () => {
+  function listRunRootsInTmp() {
+    const tmpReal = fs.realpathSync(os.tmpdir());
+    return new Set(fs.readdirSync(tmpReal).filter((name) => name.startsWith('kinasr-jury-')));
+  }
+
+  it('stages single directory and single file targets with 0700/0600 POSIX permissions, verifies CLEAN, and cleans up', async () => {
+    const dir = makeTempDir('jw-nongit-dir-');
+    writeFile(dir, 'index.js', 'export const a = 1;\nexport const b = 2;\n');
+    writeFile(dir, 'nested/util.js', 'export function add(x, y) {\n  return x + y;\n}\n');
+
+    const prep = await prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: ['.'] });
+    assert.equal(prep.exitCode, EXIT_CODES.OK);
+    assert.equal(prep.payload.status, 'PREPARED');
+    assert.equal(prep.payload.mode, 'nongit');
+    assert.equal(prep.payload.stagedFileCount, 2);
+    assert.equal(prep.payload.skippedCount, 0);
+    assert.deepEqual(Object.keys(prep.payload.sourceMap).sort(), ['index.js', 'nested/util.js']);
+
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    const ws1 = path.join(runRoot, prep.payload.seats[0].workspace);
+    const ws2 = path.join(runRoot, prep.payload.seats[1].workspace);
+    assert.ok(fs.existsSync(path.join(ws1, 'index.js')));
+    assert.ok(fs.existsSync(path.join(ws2, 'nested', 'util.js')));
+    assert.equal(fs.existsSync(path.join(ws1, '.git')), false);
+
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(runRoot).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(ws1).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(ws1, 'nested')).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(ws1, 'index.js')).mode & 0o777, 0o600);
+      assert.equal(fs.statSync(path.join(runRoot, 'seats', 'seat-1', 'manifest-r1.json')).mode & 0o777, 0o600);
+    }
+
+    const v1 = await verifySeat({ runRoot, seatId: 'seat-1', round: 1 });
+    assert.equal(v1.exitCode, EXIT_CODES.OK);
+    assert.equal(v1.payload.status, 'CLEAN');
+    assert.equal(v1.payload.guardExitCode, 0);
+
+    const v2 = await verifySeat({ runRoot, seatId: 'seat-2', round: 1 });
+    assert.equal(v2.exitCode, EXIT_CODES.OK);
+    assert.equal(v2.payload.status, 'CLEAN');
+
+    const cleaned = await cleanupRun({ runRoot });
+    assert.equal(cleaned.exitCode, EXIT_CODES.OK);
+    assert.equal(cleaned.payload.status, 'CLEANED');
+    assert.equal(fs.existsSync(runRoot), false);
+
+    // Single file target.
+    const singleFile = writeFile(makeTempDir('jw-nongit-file-'), 'only.txt', 'hello world\n');
+    const prepFile = await prepareRun({ mode: 'nongit', seats: 2, targets: [singleFile] });
+    assert.equal(prepFile.exitCode, EXIT_CODES.OK);
+    assert.equal(prepFile.payload.stagedFileCount, 1);
+    assert.equal(prepFile.payload.sourceMap['only.txt'], path.resolve(singleFile));
+    trackRunRoot(prepFile.payload.runRoot);
+    assert.equal((await verifySeat({ runRoot: prepFile.payload.runRoot, seatId: 'seat-1', round: 1 })).payload.status, 'CLEAN');
+  });
+
+  it('disambiguates colliding basenames, Windows drive roots, and case-insensitive names deterministically', async () => {
+    const prefixes = buildNongitTargetPrefixes([
+      { rawPath: 'C:\\' },
+      { rawPath: 'D:\\' },
+      { rawPath: '/a/Src' },
+      { rawPath: '/b/src' },
+      { rawPath: '/c/unique' },
+    ]);
+    assert.equal(prefixes.length, 5);
+    assert.equal(prefixes[0], 'drive-c');
+    assert.equal(prefixes[1], 'drive-d');
+    assert.equal(prefixes[2], '3-Src');
+    assert.equal(prefixes[3], '4-src');
+    assert.equal(prefixes[4], 'unique');
+    assert.equal(new Set(prefixes.map((p) => p.toLowerCase())).size, 5);
+
+    const parent = makeTempDir('jw-nongit-collide-');
+    const f1 = writeFile(parent, 'dirA/app.js', 'export const from = "A";\n');
+    const f2 = writeFile(parent, 'dirB/app.js', 'export const from = "B";\n');
+    const prep = await prepareRun({ mode: 'nongit', seats: 2, targets: [f1, f2] });
+    assert.equal(prep.exitCode, EXIT_CODES.OK);
+    trackRunRoot(prep.payload.runRoot);
+    const keys = Object.keys(prep.payload.sourceMap).sort();
+    assert.deepEqual(keys, ['1-app.js', '2-app.js']);
+    assert.equal(prep.payload.sourceMap['1-app.js'], path.resolve(f1));
+    assert.equal(prep.payload.sourceMap['2-app.js'], path.resolve(f2));
+  });
+
+  it('skips default-ignored dirs, .env files, symlinks, oversized files, and binaries, and rejects top-level symlinks', async () => {
+    const dir = makeTempDir('jw-nongit-skip-');
+    const outsideSecret = writeFile(makeTempDir('jw-nongit-secret-'), 'secret.txt', 'TOP_SECRET\n');
+    writeFile(dir, 'keep.txt', 'safe content\n');
+    writeFile(dir, '.env', 'API_KEY=secret\n');
+    writeFile(dir, '.env.local', 'DB_PASS=secret\n');
+    for (const ignoredDir of NONGIT_DEFAULT_IGNORED_DIRS) {
+      writeFile(dir, `${ignoredDir}/skip.txt`, 'ignored\n');
+    }
+    writeBinary(dir, 'image.bin', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    writeBinary(dir, 'huge.txt', Buffer.alloc(NONGIT_MAX_FILE_BYTES + 1, 0x61));
+
+    const innerLink = path.join(dir, 'escape-link.txt');
+    const hasSymlink = trySymlink(outsideSecret, innerLink, 'file');
+
+    const prep = await prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: ['.'] });
+    assert.equal(prep.exitCode, EXIT_CODES.OK);
+    trackRunRoot(prep.payload.runRoot);
+    assert.equal(prep.payload.stagedFileCount, 1);
+    assert.deepEqual(Object.keys(prep.payload.sourceMap), ['keep.txt']);
+    assert.equal(prep.payload.skippedByReason.IGNORED_DIR, NONGIT_DEFAULT_IGNORED_DIRS.length);
+    assert.equal(prep.payload.skippedByReason.IGNORED_SECRET, 2);
+    assert.equal(prep.payload.skippedByReason.BINARY_SKIPPED, 1);
+    assert.equal(prep.payload.skippedByReason.FILE_TOO_LARGE, 1);
+    if (hasSymlink) {
+      assert.equal(prep.payload.skippedByReason.SYMLINK_SKIPPED, 1);
+    }
+
+    const ws1 = path.join(prep.payload.runRoot, prep.payload.seats[0].workspace);
+    assert.equal(fs.existsSync(path.join(ws1, '.env')), false);
+    assert.equal(fs.existsSync(path.join(ws1, 'escape-link.txt')), false);
+
+    // Top-level symlink target must fail closed with SYMLINK_REJECTED.
+    const topLink = path.join(makeTempDir('jw-nongit-toplink-'), 'link-to-dir');
+    if (trySymlink(dir, topLink, 'dir')) {
+      await assert.rejects(
+        () => prepareRun({ mode: 'nongit', seats: 2, targets: [topLink] }),
+        (err) => err.code === 'SYMLINK_REJECTED' && err.exitCode === EXIT_CODES.FAIL,
+      );
+    }
+
+    // Regular .git gitfile (linked worktree / submodule) must be skipped and never staged.
+    const wtDir = makeTempDir('jw-nongit-gitfile-');
+    const gitfilePath = writeFile(wtDir, '.git', 'gitdir: /path/to/live-repo/.git/worktrees/wt\n');
+    writeFile(wtDir, 'code.js', 'export const safe = true;\n');
+    const wtPrep = await prepareRun({ mode: 'nongit', seats: 2, cwd: wtDir, targets: ['.'] });
+    assert.equal(wtPrep.exitCode, EXIT_CODES.OK);
+    trackRunRoot(wtPrep.payload.runRoot);
+    assert.equal(wtPrep.payload.stagedFileCount, 1);
+    assert.equal(wtPrep.payload.skippedByReason.IGNORED_GITFILE, 1);
+    assert.equal(fs.existsSync(path.join(wtPrep.payload.runRoot, wtPrep.payload.seats[0].workspace, '.git')), false);
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, targets: [gitfilePath] }),
+      (err) => err.code === 'EMPTY_STAGING' && err.exitCode === EXIT_CODES.FAIL,
+    );
+  });
+
+  it('fails closed on >10 MiB byte cap, >500 file cap, and empty staging with zero leftover temp dirs', async () => {
+    const before = listRunRootsInTmp();
+
+    // >10 MiB total (6 x 1.8 MiB; each file stays under the 2 MiB per-file cap).
+    const bigDir = makeTempDir('jw-nongit-big-');
+    const chunkBuf = Buffer.alloc(Math.floor(1.8 * 1024 * 1024), 0x61);
+    for (let i = 0; i < Math.ceil(NONGIT_MAX_TOTAL_BYTES / chunkBuf.length); i += 1) {
+      writeBinary(bigDir, `f-${i}.txt`, chunkBuf);
+    }
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: bigDir, targets: ['.'] }),
+      (err) => err.code === 'STAGING_BYTE_CAP_EXCEEDED' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    // >500 files.
+    const manyDir = makeTempDir('jw-nongit-many-');
+    for (let i = 0; i <= NONGIT_MAX_FILES; i += 1) {
+      writeFile(manyDir, `file-${String(i).padStart(4, '0')}.txt`, 'x\n');
+    }
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: manyDir, targets: ['.'] }),
+      (err) => err.code === 'STAGING_FILE_CAP_EXCEEDED' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    // Empty staging (only ignored/binary files).
+    const emptyDir = makeTempDir('jw-nongit-empty-');
+    writeFile(emptyDir, '.env', 'SECRET=1\n');
+    writeBinary(emptyDir, 'bin.dat', Buffer.from([0x00, 0x01]));
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: emptyDir, targets: ['.'] }),
+      (err) => err.code === 'EMPTY_STAGING' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    const after = listRunRootsInTmp();
+    assert.deepEqual([...after], [...before]);
+  });
+
+  it('rejects --diff, --stage-diff, missing/unknown targets, and overlapping targets in nongit mode', async () => {
+    const dir = makeTempDir('jw-nongit-args-');
+    writeFile(dir, 'sub/a.js', 'export const a = 1;\n');
+
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: dir, diffBase: 'main', targets: ['.'] }),
+      (err) => err.code === 'INVALID_ARGS' && err.exitCode === EXIT_CODES.ERROR,
+    );
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: dir, stageDiff: true, targets: ['.'] }),
+      (err) => err.code === 'INVALID_ARGS' && err.exitCode === EXIT_CODES.ERROR,
+    );
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: [] }),
+      (err) => err.code === 'MISSING_TARGETS' && err.exitCode === EXIT_CODES.FAIL,
+    );
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: ['does-not-exist'] }),
+      (err) => err.code === 'TARGET_NOT_FOUND' && err.exitCode === EXIT_CODES.FAIL,
+    );
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: ['.', 'sub'] }),
+      (err) => err.code === 'OVERLAPPING_TARGETS' && err.exitCode === EXIT_CODES.FAIL,
+    );
+  });
+
+  it('detects added/modified/deleted files, added dirs, and symlink swaps as DISQUALIFIED_WRITE with bounded forensics', async () => {
+    const dir = makeTempDir('jw-nongit-mutate-');
+    writeFile(dir, 'a.txt', 'alpha\n');
+    writeFile(dir, 'b.txt', 'beta\n');
+    const external = writeFile(makeTempDir('jw-nongit-ext-'), 'ext.txt', 'external\n');
+
+    const prep = await prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: ['.'] });
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    const ws1 = path.join(runRoot, prep.payload.seats[0].workspace);
+    fs.writeFileSync(path.join(ws1, 'extra.txt'), 'intruder\n', 'utf8');
+    fs.writeFileSync(path.join(ws1, 'a.txt'), 'tampered\n', 'utf8');
+    fs.unlinkSync(path.join(ws1, 'b.txt'));
+    fs.mkdirSync(path.join(ws1, 'new-dir'));
+    const swapped = trySymlink(external, path.join(ws1, 'sym-inject'), 'file');
+
+    const v1 = await verifySeat({ runRoot, seatId: 'seat-1', round: 1 });
+    assert.equal(v1.exitCode, EXIT_CODES.FAIL);
+    assert.equal(v1.payload.status, 'DISQUALIFIED_WRITE');
+    assert.equal(v1.payload.guardExitCode, 2);
+    assert.ok(v1.payload.guardFindings.includes('NONGIT_ADDED_FILE'));
+    assert.ok(v1.payload.guardFindings.includes('NONGIT_MODIFIED_FILE'));
+    assert.ok(v1.payload.guardFindings.includes('NONGIT_DELETED_FILE'));
+    assert.ok(v1.payload.guardFindings.includes('NONGIT_DIR_CHANGED'));
+    if (swapped) {
+      assert.ok(v1.payload.guardFindings.includes('NONGIT_SYMLINK_OR_SPECIAL'));
+    }
+    assert.ok(Buffer.byteLength(v1.payload.forensic.excerpt, 'utf8') <= MAX_FORENSIC_BYTES);
+    assert.equal(fs.existsSync(path.join(runRoot, 'seats', 'seat-1', 'manifest-r1.json')), false);
+
+    // Duplicate verify rejected.
+    await assert.rejects(
+      () => verifySeat({ runRoot, seatId: 'seat-1', round: 1 }),
+      (err) => err.code === 'ALREADY_VERIFIED' && err.exitCode === EXIT_CODES.FAIL,
+    );
+  });
+
+  it('reuses CLEAN nongit workspaces for prepare-round2 and verifies Round 2 CLEAN and DISQUALIFIED_WRITE', async () => {
+    const dir = makeTempDir('jw-nongit-r2-');
+    writeFile(dir, 'mod.js', 'export const answer = 42;\n');
+
+    const prep = await prepareRun({ mode: 'nongit', seats: 3, cwd: dir, targets: ['.'] });
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    const ws3 = path.join(runRoot, prep.payload.seats[2].workspace);
+    fs.writeFileSync(path.join(ws3, 'dirty.txt'), 'nope\n', 'utf8');
+
+    assert.equal((await verifySeat({ runRoot, seatId: 'seat-1', round: 1 })).payload.status, 'CLEAN');
+    assert.equal((await verifySeat({ runRoot, seatId: 'seat-2', round: 1 })).payload.status, 'CLEAN');
+    assert.equal((await verifySeat({ runRoot, seatId: 'seat-3', round: 1 })).payload.status, 'DISQUALIFIED_WRITE');
+
+    await assert.rejects(
+      () => prepareRound2Run({ runRoot, seatIds: ['seat-3'] }),
+      (err) => err.code === 'SEAT_NOT_CLEAN' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    const r2Prep = await prepareRound2Run({ runRoot, seatIds: ['seat-1', 'seat-2'] });
+    assert.equal(r2Prep.exitCode, EXIT_CODES.OK);
+    assert.equal(r2Prep.payload.status, 'PREPARED_ROUND2');
+
+    const ws2 = path.join(runRoot, prep.payload.seats[1].workspace);
+    fs.writeFileSync(path.join(ws2, 'mod.js'), 'export const answer = 99;\n', 'utf8');
+
+    const r2v1 = await verifySeat({ runRoot, seatId: 'seat-1', round: 2 });
+    assert.equal(r2v1.exitCode, EXIT_CODES.OK);
+    assert.equal(r2v1.payload.status, 'CLEAN');
+
+    const r2v2 = await verifySeat({ runRoot, seatId: 'seat-2', round: 2 });
+    assert.equal(r2v2.exitCode, EXIT_CODES.FAIL);
+    assert.equal(r2v2.payload.status, 'DISQUALIFIED_WRITE');
+    assert.ok(r2v2.payload.guardFindings.includes('NONGIT_MODIFIED_FILE'));
+  });
+
+  it('integrates with verify-citations against a nongit staged workspace and runs end-to-end via CLI', async () => {
+    const dir = makeTempDir('jw-nongit-cli-');
+    writeFile(dir, 'service.mjs', 'export function compute(x) {\n  return x * 2;\n}\n');
+
+    const prepRes = runSubprocess(['prepare', '--mode', 'nongit', '--seats', '2', '--cwd', dir, '--target', '.', '--json']);
+    assert.equal(prepRes.status, EXIT_CODES.OK, prepRes.stderr);
+    const prepJson = JSON.parse(prepRes.stdout);
+    const { runRoot } = prepJson;
+    trackRunRoot(runRoot);
+    assert.equal(prepJson.mode, 'nongit');
+    assert.equal(prepJson.stagedFileCount, 1);
+
+    const ws1 = path.join(runRoot, prepJson.seats[0].workspace);
+    const citeRes = verifyRound1Output(
+      {
+        schema: 1,
+        findings: [
+          {
+            severity: 'P2',
+            category: 'bug',
+            title: 'Unvalidated input',
+            explanation: 'Non-numeric x yields NaN.',
+            citation: {
+              path: 'service.mjs',
+              startLine: 1,
+              endLine: 2,
+              quote: 'export function compute(x) {\n  return x * 2;',
+            },
+          },
+        ],
+      },
+      ws1,
+      { seatId: 'seat-1' },
+    );
+    assert.equal(citeRes.counts.verified, 1);
+    assert.equal(citeRes.counts.unverified, 0);
+    assert.equal(citeRes.counts.quarantined, 0);
+
+    const verifyRes = runSubprocess(['verify', '--run-root', runRoot, '--seat', 'seat-1', '--round', '1', '--json']);
+    assert.equal(verifyRes.status, EXIT_CODES.OK, verifyRes.stderr);
+    assert.equal(JSON.parse(verifyRes.stdout).status, 'CLEAN');
+
+    const cleanRes = runSubprocess(['cleanup', '--run-root', runRoot, '--json']);
+    assert.equal(cleanRes.status, EXIT_CODES.OK, cleanRes.stderr);
+    assert.equal(JSON.parse(cleanRes.stdout).status, 'CLEANED');
+  });
+
+  it('works with git absent from PATH for validate-out-dir and full nongit lifecycle', () => {
+    const emptyPathDir = makeTempDir('jw-empty-path-');
+    const targetDir = makeTempDir('jw-nogit-src-');
+    writeFile(targetDir, 'main.js', 'export const ok = true;\n');
+    const outDir = path.join(makeTempDir('jw-nogit-out-'), 'report');
+    const env = { ...process.env, PATH: emptyPathDir };
+    const runNoGit = (argv) => spawnSync(process.execPath, [CLI_PATH, ...argv], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    const outCheck = runNoGit(['validate-out-dir', '--path', outDir, '--json']);
+    assert.equal(outCheck.status, EXIT_CODES.OK, outCheck.stderr);
+    assert.equal(JSON.parse(outCheck.stdout).status, 'VALID');
+
+    const prepRes = runNoGit(['prepare', '--mode', 'nongit', '--seats', '2', '--cwd', targetDir, '--target', '.', '--json']);
+    assert.equal(prepRes.status, EXIT_CODES.OK, prepRes.stderr);
+    const { runRoot } = JSON.parse(prepRes.stdout);
+    trackRunRoot(runRoot);
+
+    const v1 = runNoGit(['verify', '--run-root', runRoot, '--seat', 'seat-1', '--round', '1', '--json']);
+    assert.equal(v1.status, EXIT_CODES.OK, v1.stderr);
+    assert.equal(JSON.parse(v1.stdout).status, 'CLEAN');
+
+    const r2 = runNoGit(['prepare-round2', '--run-root', runRoot, '--seat', 'seat-1', '--json']);
+    assert.equal(r2.status, EXIT_CODES.OK, r2.stderr);
+    assert.equal(JSON.parse(r2.stdout).status, 'PREPARED_ROUND2');
+
+    const v1r2 = runNoGit(['verify', '--run-root', runRoot, '--seat', 'seat-1', '--round', '2', '--json']);
+    assert.equal(v1r2.status, EXIT_CODES.OK, v1r2.stderr);
+    assert.equal(JSON.parse(v1r2.stdout).status, 'CLEAN');
+
+    const cleanRes = runNoGit(['cleanup', '--run-root', runRoot, '--json']);
+    assert.equal(cleanRes.status, EXIT_CODES.OK, cleanRes.stderr);
+    assert.equal(JSON.parse(cleanRes.stdout).status, 'CLEANED');
+  });
+
+  it('isolates WORKSPACE_TAMPERED and POSIX chmod 000 entries as DISQUALIFIED_WRITE and blocks manifest schema/symlink escapes', async () => {
+    const dir = makeTempDir('jw-nongit-tamper-');
+    writeFile(dir, 'sub/inside.txt', 'hello\n');
+    writeFile(dir, 'top.txt', 'world\n');
+
+    const prep = await prepareRun({ mode: 'nongit', seats: 3, cwd: dir, targets: ['.'] });
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    // seat-1: deleted workspace -> WORKSPACE_TAMPERED.
+    const ws1 = path.join(runRoot, prep.payload.seats[0].workspace);
+    fs.rmSync(ws1, { recursive: true, force: true });
+    const v1 = await verifySeat({ runRoot, seatId: 'seat-1', round: 1 });
+    assert.equal(v1.exitCode, EXIT_CODES.FAIL);
+    assert.equal(v1.payload.status, 'DISQUALIFIED_WRITE');
+    assert.equal(v1.payload.guardExitCode, 2);
+    assert.ok(v1.payload.guardFindings.includes('WORKSPACE_TAMPERED'));
+
+    // seat-2: symlinked workspace -> WORKSPACE_TAMPERED.
+    const ws2 = path.join(runRoot, prep.payload.seats[1].workspace);
+    const outsideTarget = makeTempDir('jw-nongit-symws-');
+    fs.rmSync(ws2, { recursive: true, force: true });
+    if (trySymlink(outsideTarget, ws2, 'dir')) {
+      const v2 = await verifySeat({ runRoot, seatId: 'seat-2', round: 1 });
+      assert.equal(v2.exitCode, EXIT_CODES.FAIL);
+      assert.equal(v2.payload.status, 'DISQUALIFIED_WRITE');
+      assert.ok(v2.payload.guardFindings.includes('WORKSPACE_TAMPERED'));
+    }
+
+    // seat-3: POSIX chmod 000 on staged file and subdirectory -> DISQUALIFIED_WRITE (not exit 4 ERROR).
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const ws3 = path.join(runRoot, prep.payload.seats[2].workspace);
+      const subDir = path.join(ws3, 'sub');
+      const topFile = path.join(ws3, 'top.txt');
+      fs.chmodSync(topFile, 0o000);
+      fs.chmodSync(subDir, 0o000);
+      try {
+        const v3 = await verifySeat({ runRoot, seatId: 'seat-3', round: 1 });
+        assert.equal(v3.exitCode, EXIT_CODES.FAIL);
+        assert.equal(v3.payload.status, 'DISQUALIFIED_WRITE');
+        assert.equal(v3.payload.guardExitCode, 2);
+        assert.ok(v3.payload.guardFindings.includes('NONGIT_SYMLINK_OR_SPECIAL'));
+      } finally {
+        fs.chmodSync(topFile, 0o600);
+        fs.chmodSync(subDir, 0o700);
+      }
+    }
+
+    // Manifest schema mismatch throws INVALID_META.
+    const prepBad = await prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: ['.'] });
+    const badRoot = prepBad.payload.runRoot;
+    trackRunRoot(badRoot);
+    const mPath = path.join(badRoot, 'seats', 'seat-1', 'manifest-r1.json');
+    const badManifest = JSON.parse(fs.readFileSync(mPath, 'utf8'));
+    badManifest.schema = 999;
+    fs.writeFileSync(mPath, JSON.stringify(badManifest), 'utf8');
+    await assert.rejects(
+      () => verifySeat({ runRoot: badRoot, seatId: 'seat-1', round: 1 }),
+      (err) => err.code === 'INVALID_META',
+    );
+
+    // Intermediate symlink dir escaping runRoot throws INVALID_META without deleting outside file.
+    const outsideSeatDir = makeTempDir('jw-nongit-outside-seat-');
+    const outsideManifest = writeFile(outsideSeatDir, 'manifest-r1.json', JSON.stringify({
+      schema: SCHEMA_VERSION,
+      dirs: [],
+      files: [],
+      unexpected: [],
+    }));
+    const seat2Dir = path.join(badRoot, 'seats', 'seat-2');
+    fs.rmSync(seat2Dir, { recursive: true, force: true });
+    if (trySymlink(outsideSeatDir, seat2Dir, 'dir')) {
+      await assert.rejects(
+        () => verifySeat({ runRoot: badRoot, seatId: 'seat-2', round: 1 }),
+        (err) => err.code === 'INVALID_META' && err.exitCode === EXIT_CODES.FAIL,
+      );
+      assert.equal(fs.existsSync(outsideManifest), true);
+    }
+  });
+
+  it('rejects duplicate prepareRound2Run (ALREADY_PREPARED_R2) and rolls back created Round 2 artifacts on mid-loop failure', async () => {
+    const dir = makeTempDir('jw-nongit-r2-rb-');
+    writeFile(dir, 'mod.js', 'export const n = 1;\n');
+
+    const prep = await prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: ['.'] });
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    assert.equal((await verifySeat({ runRoot, seatId: 'seat-1', round: 1 })).payload.status, 'CLEAN');
+    assert.equal((await verifySeat({ runRoot, seatId: 'seat-2', round: 1 })).payload.status, 'CLEAN');
+
+    if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+      const ws2 = path.join(runRoot, prep.payload.seats[1].workspace);
+      fs.chmodSync(ws2, 0o000);
+      try {
+        await assert.rejects(
+          () => prepareRound2Run({ runRoot, seatIds: ['seat-1', 'seat-2'] }),
+          (err) => err.code === 'WORKSPACE_TAMPERED',
+        );
+      } finally {
+        fs.chmodSync(ws2, 0o700);
+      }
+      assert.equal(fs.existsSync(path.join(runRoot, 'seats', 'seat-1', 'out-r2')), false);
+      assert.equal(fs.existsSync(path.join(runRoot, 'seats', 'seat-1', 'manifest-r2.json')), false);
+    }
+
+    const r2Ok = await prepareRound2Run({ runRoot, seatIds: ['seat-1'] });
+    assert.equal(r2Ok.exitCode, EXIT_CODES.OK);
+    await assert.rejects(
+      () => prepareRound2Run({ runRoot, seatIds: ['seat-1'] }),
+      (err) => err.code === 'ALREADY_PREPARED_R2' && err.exitCode === EXIT_CODES.FAIL,
+    );
+  });
+
+  it('disambiguates multi-directory colliding targets end-to-end and truncates skipped samples at NONGIT_MAX_SKIPPED_SAMPLES', async () => {
+    const parent = makeTempDir('jw-nongit-multidir-');
+    const fileA = writeFile(parent, 'dirA/src/mod.js', 'export const a = 1;\n');
+    const fileB = writeFile(parent, 'dirB/src/mod.js', 'export const b = 2;\n');
+    const dirA = path.dirname(fileA);
+    const dirB = path.dirname(fileB);
+
+    const prep = await prepareRun({ mode: 'nongit', seats: 2, targets: [dirA, dirB] });
+    assert.equal(prep.exitCode, EXIT_CODES.OK);
+    trackRunRoot(prep.payload.runRoot);
+    assert.deepEqual(Object.keys(prep.payload.sourceMap).sort(), ['1-src/mod.js', '2-src/mod.js']);
+    assert.equal(prep.payload.sourceMap['1-src/mod.js'], path.resolve(fileA));
+    assert.equal(prep.payload.sourceMap['2-src/mod.js'], path.resolve(fileB));
+
+    const skipDir = makeTempDir('jw-nongit-skipsample-');
+    writeFile(skipDir, 'keep.txt', 'ok\n');
+    const totalSkips = NONGIT_MAX_SKIPPED_SAMPLES + 5;
+    for (let i = 0; i < totalSkips; i += 1) {
+      writeFile(skipDir, `.env.s${String(i).padStart(2, '0')}`, 'SECRET=1\n');
+    }
+    const skipPrep = await prepareRun({ mode: 'nongit', seats: 2, cwd: skipDir, targets: ['.'] });
+    assert.equal(skipPrep.exitCode, EXIT_CODES.OK);
+    trackRunRoot(skipPrep.payload.runRoot);
+    assert.equal(skipPrep.payload.skippedCount, totalSkips);
+    assert.equal(skipPrep.payload.skippedByReason.IGNORED_SECRET, totalSkips);
+    assert.equal(skipPrep.payload.skipped.length, NONGIT_MAX_SKIPPED_SAMPLES);
   });
 });

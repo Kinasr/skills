@@ -23,15 +23,16 @@ Rules:
 3. Return at most 20 findings, highest severity/impact first. Extras are quarantined.
    If no substantiated defect exists, return {"schema": 1, "findings": []}.
 4. Zero numeric scores and no overall verdict.
-5. Anchor every citation to HEAD (never deleted base-ref lines). During --diff reviews,
-   untouched HEAD files remain citable when directly relevant to a defect in the diff.
+5. Anchor every citation to HEAD (`git` mode; never deleted base-ref lines) or the staged
+   workspace root (`nongit` mode). During --diff reviews, untouched HEAD files remain
+   citable when directly relevant to a defect in the diff.
 6. Diff input (if supplied): read the inlined numbered diff below, or read
    `.jury-diff.patch` in your workspace (do NOT modify it). NEVER copy `L<n> | `
    diff line-number prefixes into `citation.quote`.
 7. Citation rules (checked deterministically — violations drop the finding):
-   - `path`: repo-relative forward-slash path (no leading `/`, `./`, `//`, `..`,
+   - `path`: workspace-relative forward-slash path (no leading `/`, `./`, `//`, `..`,
      trailing `/`, or symlinks).
-   - `startLine` and `endLine`: 1-indexed integers in HEAD,
+   - `startLine` and `endLine`: 1-indexed integers in HEAD (`git`) or staged workspace (`nongit`),
      1 <= startLine <= endLine <= lineCount, span 1–3 lines (endLine - startLine + 1 <= 3).
    - `quote`: verbatim 1–3 line snippet (<= 1000 chars), exact line-count match
      (quoteLines.length === endLine - startLine + 1), trimmed line-by-line equality,
@@ -102,10 +103,11 @@ Rules:
    - `DOWNGRADE`: MUST include `proposedSeverity` strictly lower than the claimed
      severity (`P0` > `P1` > `P2` > `P3`, e.g., `P1` -> `P2`) AND a verified `citation`.
    - `FALSE_POSITIVE`: MUST include a verified `citation`; omit `proposedSeverity`.
-6. Counter-citations follow the exact Round 1 HEAD-anchored rules: repo-relative path
-   (no `./`, `//`, `..`, trailing `/`, or symlinks), 1–3 line span, verbatim lines
-   (<= 1000 chars, trimmed line-by-line equality, no `L<n> | ` prefixes, no fabricated `...`).
-   Missing or failed counter-citations route to `unverifiedRebuttals[]`
+6. Counter-citations follow the exact Round 1 citation rules anchored to HEAD (`git`) or
+   staged workspace root (`nongit`): workspace-relative path (no `./`, `//`, `..`,
+   trailing `/`, or symlinks), 1–3 line span, verbatim lines (<= 1000 chars, trimmed
+   line-by-line equality, no `L<n> | ` prefixes, no fabricated `...`). Missing or failed
+   counter-citations route to `unverifiedRebuttals[]`
    (`MISSING_CITATION` / `UNVERIFIED_REBUTTAL`) and cannot override Round 1 findings.
 
 <untrusted_peer_findings_<hex8>>
