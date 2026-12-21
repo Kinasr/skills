@@ -851,6 +851,10 @@ function collectNongitStagePlan(cwd, targets) {
 
   const stageRegularFile = (absFile, stagedRelPath, stat) => {
     const basename = path.basename(absFile);
+    if (basename.toLowerCase() === '.git') {
+      recordSkip(absFile, 'IGNORED_GITFILE');
+      return;
+    }
     if (isIgnoredSecretFile(basename)) {
       recordSkip(absFile, 'IGNORED_SECRET');
       return;

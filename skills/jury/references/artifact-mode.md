@@ -42,7 +42,7 @@ node <resolved jury-workspace.mjs> prepare --mode nongit --seats <2..5> [--cwd <
 - Never invokes `git`. Rejects `--diff` and `--stage-diff` (`INVALID_ARGS`, exit `4`); requires `>= 1` `--target <path>` (`MISSING_TARGETS`, exit `1`).
 - Validates every top-level target via `lstatSync` (fails closed on missing/unreadable targets, top-level symlinks `SYMLINK_REJECTED`, special files `UNSUPPORTED_FILE_TYPE`, and overlapping/duplicate targets `OVERLAPPING_TARGETS`).
 - Walks target directories in deterministic code-unit sorted order without following symlinks (`O_NOFOLLOW` + `fstatSync` TOCTOU check):
-  - Default-ignored directories skipped inside walks: `.git`, `node_modules`, `.next`, `dist`, `build`, `__pycache__`, `.venv` (`IGNORED_DIR`).
+  - Default-ignored directories skipped inside walks: `.git`, `node_modules`, `.next`, `dist`, `build`, `__pycache__`, `.venv` (`IGNORED_DIR`). Regular `.git` gitfiles (linked worktrees, submodules) are also skipped (`IGNORED_GITFILE`).
   - Secret files skipped: `.env` and `.env.*` (`IGNORED_SECRET`).
   - Symlinks (`SYMLINK_SKIPPED`), non-regular entries (`NON_REGULAR_SKIPPED`), files `> 2 MiB` (`FILE_TOO_LARGE`, matching `MAX_TEXT_BLOB_BYTES`), and binary files containing NUL bytes (`BINARY_SKIPPED`) are skipped and counted in `skippedCount` / `skippedByReason` / bounded `skipped` samples (first `50`).
   - **Fail-closed aggregate caps:** exits `1` (before creating temp dirs) when staged files exceed `500` (`STAGING_FILE_CAP_EXCEEDED`), total staged bytes exceed `10 MiB` (`STAGING_BYTE_CAP_EXCEEDED`), or `0` eligible files remain (`EMPTY_STAGING`).

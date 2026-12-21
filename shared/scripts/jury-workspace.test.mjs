@@ -1126,6 +1126,21 @@ describe('jury-workspace: nongit mode', () => {
         (err) => err.code === 'SYMLINK_REJECTED' && err.exitCode === EXIT_CODES.FAIL,
       );
     }
+
+    // Regular .git gitfile (linked worktree / submodule) must be skipped and never staged.
+    const wtDir = makeTempDir('jw-nongit-gitfile-');
+    const gitfilePath = writeFile(wtDir, '.git', 'gitdir: /path/to/live-repo/.git/worktrees/wt\n');
+    writeFile(wtDir, 'code.js', 'export const safe = true;\n');
+    const wtPrep = await prepareRun({ mode: 'nongit', seats: 2, cwd: wtDir, targets: ['.'] });
+    assert.equal(wtPrep.exitCode, EXIT_CODES.OK);
+    trackRunRoot(wtPrep.payload.runRoot);
+    assert.equal(wtPrep.payload.stagedFileCount, 1);
+    assert.equal(wtPrep.payload.skippedByReason.IGNORED_GITFILE, 1);
+    assert.equal(fs.existsSync(path.join(wtPrep.payload.runRoot, wtPrep.payload.seats[0].workspace, '.git')), false);
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, targets: [gitfilePath] }),
+      (err) => err.code === 'EMPTY_STAGING' && err.exitCode === EXIT_CODES.FAIL,
+    );
   });
 
   it('fails closed on >10 MiB byte cap, >500 file cap, and empty staging with zero leftover temp dirs', async () => {
