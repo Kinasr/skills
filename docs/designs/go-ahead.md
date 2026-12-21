@@ -6,6 +6,15 @@
 
 --------------------------------------------------------------------------------
 
+## `#72` Addendum
+
+[`go-ahead-implementer.md`](go-ahead-implementer.md) (`Kinasr/skills#72`) extends this `#56` design with optional `--implementer <delegate|lane:<name>>` and `--implementer-model <model>` dispatch via `shared/references/relay-write.md`, isolated `lane:<name>` expansion, wave-barrier verification, and orchestrator-owned `Author-Model:` trailers. This `#56` record stays historical (`REQUIRED_SKILLS` and Non-Goals reflect `#56` as shipped), with these items superseded by `#72`:
+
+* Preflight sibling-file count increased from `12` to `13` (adding `shared/references/relay-write.md`) at original `#56` lines `82`, `89`, `325`, and `401`.
+* CLI rows (§2) add `--implementer <delegate|lane:<name>>` and `--implementer-model <model>`, and update `--serial` to cover host session or active `--implementer`.
+* Caller Contract handoff (§5) adds optional `implementer`, `implementerModel`, and `implementerOptions` (`Author-Model:` trailers remain the sole provenance source on handoff; no `authorModels[]` field).
+* Deferred `--implementer` / `shared/references/relay-write.md` bullets (Non-Goals line `44`, Alternative F line `277`, and Future Improvements line `305`) are superseded by [`go-ahead-implementer.md`](go-ahead-implementer.md).
+
 ## Overview
 
 `go-ahead` (`skills/go-ahead/SKILL.md`, targeting ~100 lines and staying within the 120-line warning threshold, `disable-model-invocation: true`) replaces the deprecated v0.2.0 wave orchestrator in `Kinasr/skills` and deletes its three files under `skills/go-ahead/references/`. It adds one shared contract, `shared/references/work-unit.md`, and finishes every completed branch through `shared/references/land-loop.md` (shipped in `#55` at `HEAD = 86916dc`, alongside `/debate` from `#57`).

@@ -6,6 +6,17 @@
 
 ---
 
+## `#72` Addendum
+
+[`go-ahead-implementer.md`](go-ahead-implementer.md) (`Kinasr/skills#72`) decouples `host`, `authorFamilies`, and `reviewer` across `/land`, `shared/references/land-loop.md`, and `shared/scripts/check-auto-merge.mjs`. This `#55` record and its implementation plan stay historical, with these items updated by `#72`:
+
+* **Preflight:** `skills/land/SKILL.md` keeps `11` unconditional sibling files and checks `shared/references/relay-write.md` conditionally only when `Caller Contract.implementer` is set (standalone `/land` accepts no `--implementer` / `--implementer-model`).
+* **CLI:** Adds repeatable `--author-model <id>` (unioned with `Author-Model:` git trailers across `<mergeBaseSha>..HEAD`; never overrides or erases commit trailers; invalid/empty/flag-like values exit `4` / `HALTED_GUARD`).
+* **`authorFamilies` diversity rules:** `shared/scripts/check-auto-merge.mjs` is the single classifier (replacing the duplicated 9-family table in `shared/references/land-loop.md`); a fresh-context host subagent acts as a non-fallback reviewer (`sameFamilyFallback = false`, `--auto-merge` eligible) only when `hostFamily` is known, outside `authorFamilies`, and `untraileredCommitCount === 0`.
+* **Phase 2 / Phase 4 rework routing:** Delegated runs route code fixes through `shared/references/relay-write.md` via optional Caller Contract fields (`implementer`, `implementerModel`, `implementerOptions`); direct host edits add `hostFamily` to `authorFamilies` and exit `READY_HANDOFF` if the active `reviewerFamily` enters `authorFamilies`.
+* **Additive `schema: 1` metrics:** Preserves `hostFamily`, `reviewerFamily`, and `checks.modelFamily` while adding `authorFamilies`, `untraileredCommitCount`, `authorModels` (`provenanceSource`: `trailer | cli | host-default`), and bounded `untraileredCommitShas`.
+* **Stale `--exact-base` references:** Original `#55` lines `191` and `235` show `--base <mergeBaseSha> --exact-base`; Phase 5.2 now invokes `--base origin/<baseBranch>` with repeatable `--author-model` when supplied (see [`go-ahead-implementer.md`](go-ahead-implementer.md) Phase 2).
+
 ## Overview
 
 `/land` is a user-invoked skill (`skills/land/SKILL.md`, 65–80 lines, `disable-model-invocation: true`) backed by a shared protocol reference (`shared/references/land-loop.md`) and a zero-dependency Node.js 20+ CLI (`shared/scripts/check-auto-merge.mjs` with unit tests) in `Kinasr/skills`. It finishes delivery on a single final branch—either a standalone feature/bug branch or an assembled `spec/<id>` branch produced by `go-ahead` ([Issue #56](https://github.com/Kinasr/skills/issues/56))—without requiring an issue tracker or naming any planner.

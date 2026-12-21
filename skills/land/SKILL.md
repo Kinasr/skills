@@ -21,6 +21,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
 | `--reviewer <delegate>` | string (optional) | Requests a specific installed delegate; fails closed if missing or unauthenticated. |
 | `--merge-strategy <method>` | `merge` \| `squash` \| `rebase` | Overrides automatic non-interactive merge-strategy selection. |
 | `--declared <path>` | repeatable string (`[]`) | Explicit user-supplied Sensitive Set path (still disqualifies `--auto-merge`). |
+| `--author-model <id>` | repeatable string (`[]`) | Unions supplied model IDs with `Author-Model:` trailers across `<mergeBaseSha>..HEAD` (never overrides or erases commit trailers; untrailered commits still add `--host-model`). Reject empty, whitespace-only, or flag-like values with `HALTED_GUARD`. |
 | `--issue <N>` | positive integer (optional) | Links a numeric GitHub issue on `origin` for `Closes #<N>`, `bug` label lookup, and escalation comments. |
 
 ## Preflight & Plugin-Root Check
@@ -37,7 +38,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
    - `../../shared/scripts/check-bug-repro.mjs`
    - `../../shared/scripts/check-source-without-tests.mjs`
    - `../../shared/scripts/check-auto-merge.mjs`
-2. If any asset is missing or unreadable, halt immediately with `HALTED_GUARD` and instruct the user to reinstall the whole plugin (standalone single-skill installs are unsupported).
+2. If any asset is missing or unreadable, halt immediately with `HALTED_GUARD` and instruct the user to reinstall the whole plugin (standalone single-skill installs are unsupported). When `Caller Contract.implementer` is set, also confirm `../../shared/references/relay-write.md` exists as a regular readable file (halt `HALTED_GUARD` if missing); standalone `/land` omits `implementer`, `implementerModel`, and `implementerOptions` and skips that conditional check.
 3. Confirm you are in a git work tree on a non-base, non-detached branch with a committed `HEAD` and clean working tree. Otherwise halt with `HALTED_GUARD`.
 
 ## Execution
@@ -54,6 +55,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
    - `explicitReviewer`: `--reviewer` value (if provided)
    - `mergeStrategy`: `--merge-strategy` value (if provided)
    - `declaredPaths`: repeatable `--declared` values (never self-authored)
+   - `authorModels`: repeatable `--author-model` values (reject empty, whitespace-only, or flag-like values with `HALTED_GUARD`; standalone `/land` omits `implementer`, `implementerModel`, and `implementerOptions`)
 2. Read and follow `../../shared/references/land-loop.md` from Phase 0 through Phase 5.
 3. Never force-push, never pass `--admin` or `--auto` to `gh pr merge`, and never author a `Test-Removal:` line without explicit justification text supplied by the user.
 
@@ -63,5 +65,6 @@ At exit, print one concise Landing Receipt containing:
 - `outcome` (`MERGED`, `READY_HANDOFF`, `PAUSED_P0_P1`, `HALTED_GUARD`, `HALTED_CI`, `HALTED_MERGE_RACE`, or `SKIPPED_UNSUPPORTED_HOST`)
 - `prUrl`, `baseRef`, `mergeBaseSha`, `finalHeadSha`
 - Guard exit codes (`security-guard`, `gate-hook`, `check-test-removal`, `check-bug-repro`, `check-source-without-tests`)
+- Author provenance (`authorModels[]` with `provenanceSource: trailer | cli | host-default`, `authorFamilies`, `untraileredCommitCount`, and bounded `untraileredCommitShas` when non-zero)
 - Review passes table (`pass`, `modelId`, `family`, `fallback`, `reviewedSha`, `P0/P1/P2/P3`)
 - CI summary, `check-auto-merge.mjs` `{ eligible, reasons }`, `P2/P3` follow-up issue recommendations, and the next user action
