@@ -55,7 +55,7 @@ Pick one chain per feature and stay on it until the feature lands; never mix the
 
 ## Local Uninstall Checklist
 
-1. Back up, then remove the names `setup-flow`, `triage`, `to-tickets`, `handoff`, `autopilot`, `implement`, `backlog-audit`, `go-ahead` from `~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`.
+1. Back up, then remove the names `setup-flow`, `triage`, `to-tickets`, `handoff`, `autopilot`, `implement`, `backlog-audit`, `tdd`, `go-ahead` from `~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`.
 2. `claude plugin uninstall kinasr-skills@kinasr-skills`, and remove the agy plugin install (or delete `~/.gemini/config/plugins/kinasr-skills/`). Reinstall from the `0.7.0` release.
 3. Update the local Matt clone: `git -C ~/projects/mattpocock-skills pull --ff-only` on `main`.
 4. Check that each of those names now resolves only to Matt's copy (or to nothing).
@@ -102,6 +102,51 @@ Supported installs are **whole-plugin installs only** (`agy plugin install`, `cl
 ### Manual Upgrades
 
 Before copying an updated release into `~/.gemini/config/plugins/kinasr-skills/` (or `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`), **delete the existing plugin directory first** so obsolete files do not remain behind, and follow the [Local Uninstall Checklist](#local-uninstall-checklist) if upgrading from `v0.6.0` or earlier. Versioned plugin caches prune older release directories on upgrade, so users with cooperative `pre-push` shims (`kinasr.securityGuardPath` or `kinasr.gateHookPath`) should re-run `install-hook` from the upgraded plugin path.
+
+---
+
+## Environment Doctor & Repo Migration Prompt
+
+Paste this prompt into an AI coding agent inside any repository to audit your machine and the current repo for `kinasr-skills` `v0.7.0` readiness and `v0.6.0` -> `v0.7.0` migration remnants. It runs strictly read-only first and waits for your explicit approval before changing any files or GitHub labels.
+
+```text
+Audit this machine (user scope) and the current repository (project scope) for `kinasr-skills` v0.7.0 readiness and migration from v0.6.0.
+
+Rules:
+- Run READ-ONLY checks first. Do NOT edit files, run git write commands, or mutate GitHub labels/issues until I explicitly approve a migration plan.
+- Print one Markdown status table with columns: Scope (`User` | `Repo`) | Check | Status (`OK` | `Warn (Optional)` | `Missing (Required)` | `N/A`) | Details / Action.
+
+1. User-scale (Environment Doctor):
+   - Required:
+     - `Node.js >= 20` (`node -v`) and `Git >= 2.31` (`git --version`).
+     - Authenticated `gh` CLI (`gh auth status`; note local-plan `go-ahead`, offline `/jury`, and `/hill-climb` can still run without it, while GitHub issue/PR workflows and `/land` require it).
+     - Whole-plugin `Kinasr/skills` (`>= 0.7.0`) installed with all 5 skills (`go-ahead`, `land`, `debate`, `jury`, `hill-climb`) and a sibling `shared/` directory. Also scan `~/.claude/skills`, `~/.agents/skills`, and `~/.gemini/config/skills` for leftover/shadowed v0.6.0 skill copies (`setup-flow`, `triage`, `to-tickets`, `handoff`, `autopilot`, `implement`, `backlog-audit`, `tdd`, or standalone `go-ahead`) and report any found as `Warn (Optional)` with a cleanup hint.
+     - `amElnagdy/delegate-skills`: `delegate-setup` skill + global fleet config at `$XDG_CONFIG_HOME/delegate-skills/config.json` (or `~/.config/delegate-skills/config.json`), plus at least one installed `*-delegate` CLI with working auth (`claude auth status` [note: inside a restricted macOS sandbox, `loggedIn: false` may be a Keychain false negative—verify outside the sandbox or confirm with the user], `codex login status` [writes to stderr], `agy models`, or `opencode auth list` [exits 0 even when logged out; check for an active stored entry]).
+   - Optional (`Warn (Optional)` if missing, with install hint):
+     - A planner kit: `mattpocock/skills` (https://github.com/mattpocock/skills) or `EGM` (note: pick one planning chain per feature and never mix mid-feature).
+     - `amElnagdy/design-hillclimb` (https://github.com/amElnagdy/design-hillclimb) for UI iteration.
+
+2. Project-scale (Current Repo Setup & Legacy Migration):
+   - Legacy remnants (flag if present):
+     - `.agents/work-tracking.md` (and whether `.agents/` is otherwise empty).
+     - Old `## Work Tracking` block in `AGENTS.md`.
+     - Legacy GitHub labels (`ready:direct`, `ready:lite`, `ready:design`) — mark `N/A` if there is no GitHub `origin` remote or `gh` is unauthenticated; use paginated queries.
+     - Stale local git hook configs (`kinasr.securityGuardPath` / `kinasr.gateHookPath`) pointing to missing or outdated plugin cache paths.
+   - Current repo setup:
+     - `AGENTS.md` present at the repo root.
+     - `CLAUDE.md` is a regular plain-text file (not a symlink) containing `@AGENTS.md`. If `CLAUDE.md` is a symlink or contains custom rules, flag merging unique rules into `AGENTS.md` and replacing `CLAUDE.md` with `@AGENTS.md`.
+     - `docs/agents/` (`issue-tracker.md`, `triage-labels.md`, `domain.md`) — required when using `mattpocock/skills`; mark `N/A` or `Warn (Optional)` otherwise.
+     - Optional `CODING_STANDARDS.md` at the repo root (hint: copy from `kinasr-skills`'s `shared/templates/CODING_STANDARDS.md`).
+
+3. Migration Plan & Approval Gate:
+   - If any legacy remnants or gaps exist, propose a concrete step-by-step migration plan and STOP to wait for my explicit approval (letting me opt in/out of individual steps):
+     1. GitHub labels (only for a GitHub repo using Matt triage; follow this order to avoid HTTP 422 name collisions):
+        - Rename `ready:direct` -> `ready-for-agent` ("Fully specified, ready for an AFK agent") and `ready:lite` -> `ready-for-human` ("Requires human implementation"), creating either label only if its legacy counterpart is absent.
+        - Ensure `needs-triage` ("Maintainer needs to evaluate this issue"), `needs-info` ("Waiting on reporter for more information"), and `wontfix` ("Will not be actioned") exist.
+        - Only AFTER `ready-for-human` exists, fetch all open issues with `ready:design` (paginated), add `ready-for-human` to those open issues only (never touch closed issues), verify every open `ready:design` issue carries `ready-for-human`, then delete `ready:design`.
+     2. Repo files: remove `.agents/work-tracking.md` (and empty `.agents/`), replace any legacy `## Work Tracking` block in `AGENTS.md`, migrate/seed `docs/agents/` (when using `mattpocock/skills`), ensure plain-text `CLAUDE.md` contains `@AGENTS.md` (no symlinks), and optionally copy `CODING_STANDARDS.md` or re-run `install-hook` for stale hook paths.
+     3. Wait for my explicit approval before making any edit or GitHub mutation.
+```
 
 ---
 
@@ -326,7 +371,7 @@ Automated CI runs both commands across `ubuntu-latest`, `macos-latest`, and `win
 
 ## Release History
 
-- **v0.7.0:** Removed the 7 superseded skills and their design records to adopt `mattpocock/skills` upstream, marked `go-ahead` deprecated pending [#56](https://github.com/Kinasr/skills/issues/56), shrank validator checks to `go-ahead`, and added the uninstall checklist, `@AGENTS.md` recipe, and both planning chains.
+- **v0.7.0:** Removed the 8 superseded skills (`setup-flow`, `triage`, `to-tickets`, `handoff`, `autopilot`, `implement`, `backlog-audit`, `tdd`) to adopt `mattpocock/skills` upstream ([#51](https://github.com/Kinasr/skills/issues/51)), shrank the repo validator to planner-agnostic structural checks ([#52](https://github.com/Kinasr/skills/issues/52)), shipped Security Guard ([#53](https://github.com/Kinasr/skills/issues/53)), Test Guards ([#54](https://github.com/Kinasr/skills/issues/54)), `/land` ([#55](https://github.com/Kinasr/skills/issues/55), [#69](https://github.com/Kinasr/skills/issues/69)), slim `go-ahead` with `--implementer` delegate dispatch ([#56](https://github.com/Kinasr/skills/issues/56), [#72](https://github.com/Kinasr/skills/issues/72)), `/debate` ([#57](https://github.com/Kinasr/skills/issues/57)), `/jury` with non-git staging ([#44](https://github.com/Kinasr/skills/issues/44), [#71](https://github.com/Kinasr/skills/issues/71)), and `/hill-climb` ([#45](https://github.com/Kinasr/skills/issues/45), [#73](https://github.com/Kinasr/skills/issues/73)), migrated this repo onto `mattpocock/skills` docs/labels ([#59](https://github.com/Kinasr/skills/issues/59)), and added the uninstall checklist, `@AGENTS.md` recipe, planning chains, and Environment Doctor & Repo Migration prompt.
 
 ---
 
