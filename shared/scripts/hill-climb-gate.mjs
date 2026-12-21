@@ -2843,7 +2843,33 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
     let delta = null;
     let metricMatchCount = 0;
     let diffSummary = '-';
+    let setupFingerprintChecked = false;
     const resultFlags = [];
+
+    const refreshSetupIgnoredFingerprint = () => {
+      if (
+        !setupFingerprintChecked ||
+        !Array.isArray(state.setupIgnoredPaths) ||
+        state.setupIgnoredPaths.length === 0
+      ) {
+        return true;
+      }
+      try {
+        state.setupIgnoredFingerprint = computeIgnoredPathsFingerprint(
+          state.worktreePath,
+          state.setupIgnoredPaths,
+        );
+        return true;
+      } catch (err) {
+        if (err instanceof InterruptedError || activeRun?.interrupted) {
+          throw err;
+        }
+        return finishHalt(
+          'REVERT_FAILED',
+          `Failed to refresh setup-ignored fingerprint: ${err.message}`,
+        );
+      }
+    };
 
     const finishHalt = (haltCode, message, tail = '', extraFields = {}) => {
       state.status = 'HALTED';
@@ -2918,6 +2944,10 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
           `${revert.message} (during rejection of ${reasonCode})`,
           `${tail}\n${revert.tail}`.trim(),
         );
+      }
+      const refreshed = refreshSetupIgnoredFingerprint();
+      if (refreshed !== true) {
+        return refreshed;
       }
       state.counters.loop += 1;
       state.counters.noImproveCount += 1;
@@ -3040,10 +3070,21 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
       Array.isArray(state.setupIgnoredPaths) &&
       state.setupIgnoredPaths.length > 0
     ) {
-      const currentSetupFp = computeIgnoredPathsFingerprint(
-        state.worktreePath,
-        state.setupIgnoredPaths,
-      );
+      let currentSetupFp;
+      try {
+        currentSetupFp = computeIgnoredPathsFingerprint(
+          state.worktreePath,
+          state.setupIgnoredPaths,
+        );
+      } catch (err) {
+        if (err instanceof InterruptedError || activeRun?.interrupted) {
+          throw err;
+        }
+        return finishHalt(
+          'REVERT_FAILED',
+          `Failed to verify setup-ignored paths fingerprint: ${err.message}`,
+        );
+      }
       if (currentSetupFp !== state.setupIgnoredFingerprint) {
         return finishHalt(
           'REVERT_FAILED',
@@ -3051,6 +3092,7 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
           '',
         );
       }
+      setupFingerprintChecked = true;
     }
 
     // Stage 3: Ephemeral commit-tree + check-test-removal.mjs.
@@ -3148,11 +3190,22 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
 
     // Remove non-setup gitignored paths before running guardrail/parity/benchmark commands.
     throwIfInterrupted(activeRun);
-    const cleanIgnoredRes = cleanNonSetupIgnoredPaths(
-      state.worktreePath,
-      state.setupIgnoredPaths,
-      cleanEnv,
-    );
+    let cleanIgnoredRes;
+    try {
+      cleanIgnoredRes = cleanNonSetupIgnoredPaths(
+        state.worktreePath,
+        state.setupIgnoredPaths,
+        cleanEnv,
+      );
+    } catch (err) {
+      if (err instanceof InterruptedError || activeRun?.interrupted) {
+        throw err;
+      }
+      return finishHalt(
+        'REVERT_FAILED',
+        `Failed to clean non-setup ignored paths: ${err.message}`,
+      );
+    }
     if (!cleanIgnoredRes.ok) {
       return finishHalt('REVERT_FAILED', cleanIgnoredRes.message, cleanIgnoredRes.tail);
     }
@@ -3331,6 +3384,10 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
       resultFlags.push('IMPLAUSIBLE_JUMP');
     }
 
+    const acceptRefreshed = refreshSetupIgnoredFingerprint();
+    if (acceptRefreshed !== true) {
+      return acceptRefreshed;
+    }
     state.bestSha = newBestSha;
     state.best = { median: candMedian, sigma: candSigma };
     state.counters.acceptedLoops += 1;

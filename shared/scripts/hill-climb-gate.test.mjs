@@ -1123,6 +1123,44 @@ describe('integration: 7-stage eval-loop, guards, commits, timeouts, and teardow
     assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0);
   });
 
+  it('refreshes setupIgnoredFingerprint after legitimate guardrail writes so Loop 2 continues', async () => {
+    const repo = createRepo();
+    const setupCmd =
+      'node -e "const fs=require(\'fs\');fs.mkdirSync(\'packages/app/node_modules\',{recursive:true});fs.writeFileSync(\'packages/app/node_modules/keep.js\',\'init\')"';
+    const guardrailCmd =
+      'node -e "const fs=require(\'fs\');const s=fs.readFileSync(\'src/app.mjs\',\'utf8\');if(s.includes(\'CACHE1\'))fs.writeFileSync(\'packages/app/node_modules/cache.txt\',\'v1\');if(s.includes(\'CACHE2\'))fs.writeFileSync(\'packages/app/node_modules/cache.txt\',\'v2\');"';
+    const init = await initFastRun(repo, 'setup-ignored-refresh', [
+      '--setup-cmd',
+      setupCmd,
+      '--guardrail-cmd',
+      guardrailCmd,
+    ]);
+    assert.equal(init.exitCode, 0, init.stdout);
+    const wt = init.json.worktreePath;
+
+    // Loop 1 (rejected regression) writes cache inside setupIgnoredPaths via guardrail.
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'src', 'app.mjs'), 'export const value = 120; // CACHE1\n');
+    const ev1 = await execGate(['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'loop1 cache write'], { cwd: repo.root });
+    assert.equal(ev1.exitCode, 1, ev1.stdout);
+    assert.equal(ev1.json.verdict, 'REGRESSION');
+
+    // Loop 2 (accepted win) also writes cache inside setupIgnoredPaths via guardrail.
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'src', 'app.mjs'), 'export const value = 80; // CACHE2\n');
+    const ev2 = await execGate(['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'loop2 cache write'], { cwd: repo.root });
+    assert.equal(ev2.exitCode, 0, ev2.stdout);
+    assert.equal(ev2.json.verdict, 'ACCEPTED');
+
+    // Loop 3 still catches a direct candidate mutation to setupIgnoredPaths.
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'packages', 'app', 'node_modules', 'keep.js'), 'tampered-after-refresh');
+    const ev3 = await execGate(['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'direct tamper'], { cwd: repo.root });
+    assert.equal(ev3.exitCode, 4, ev3.stdout);
+    assert.equal(ev3.json.haltCode, 'REVERT_FAILED');
+    assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0);
+  });
+
   it('halts on security-guard exit 1 for undeclared workflow edit', async () => {
     const repo = createRepo();
     const init = await initFastRun(repo, 'sg-exit1');
