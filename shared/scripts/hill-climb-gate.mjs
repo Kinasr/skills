@@ -12,14 +12,12 @@ import {
   GuardError,
   HEX_OID_REGEX,
   buildJsonEnvelope,
-  checkGitVersion,
   cmpStr,
   emitErrorResult,
   emitResult,
   isMainModule,
   normalizeRepoPath,
   parseArgs,
-  resolveRepoContext,
   runGit,
   sanitizeLogLines,
   sanitizeSingleLine,
@@ -49,11 +47,13 @@ const MAX_RECENT_ATTEMPTS = 10;
 const MAX_RECENT_ATTEMPTS_BYTES = 4096;
 const MAX_RECENT_HYPOTHESIS_CHARS = 200;
 const MAX_OUTPUT_TAIL_BYTES = 256 * 1024;
+const MAX_METRIC_LINE_BYTES = 64 * 1024;
 const MAX_JSON_STDOUT_BYTES = 16 * 1024 * 1024;
 const MAX_LOG_TAIL_LINES_HC = 199;
 const MAX_LOG_TAIL_BYTES_HC = 16369;
 const CLOSE_GRACE_AFTER_TIMEOUT_MS = 1000;
 const HASH_CHUNK_BYTES = 64 * 1024;
+const GIT_CLEAN_CHUNK_SIZE = 100;
 
 const BUILD_OUTPUT_BASENAMES = new Set(['dist', 'build', 'target', '.next', 'out']);
 const WINDOWS_RESERVED_NAME_REGEX = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
@@ -72,6 +72,9 @@ const PEM_KEY_LABEL = '(?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?';
 const PEM_BLOCK_REGEX = new RegExp(
   `${PEM_BEGIN_TOKEN}${PEM_KEY_LABEL}-----[\\s\\S]*?(?:${PEM_END_TOKEN}${PEM_KEY_LABEL}-----|$)`,
   'g',
+);
+const PEM_DANGLING_END_REGEX = new RegExp(
+  `^[\\s\\S]*?${PEM_END_TOKEN}${PEM_KEY_LABEL}-----`,
 );
 
 const PREFIX_SECRET_RULES = Object.freeze(
@@ -203,6 +206,30 @@ Init options:
 
 const liveChildren = new Set();
 
+class InterruptedError extends Error {
+  constructor(signal = null) {
+    super(`Interrupted by signal${signal ? ` ${signal}` : ''}.`);
+    this.name = 'InterruptedError';
+    this.code = 'INTERRUPTED';
+    this.signal = signal;
+  }
+}
+
+function throwIfInterrupted(activeRun) {
+  if (activeRun?.interrupted) {
+    throw new InterruptedError(activeRun.signal);
+  }
+}
+
+function entryExists(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch (err) {
+    return err?.code !== 'ENOENT';
+  }
+}
+
 function foldCase(p) {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
@@ -224,6 +251,11 @@ function redactSecrets(rawText) {
   let out = String(rawText);
   const pemRe = new RegExp(PEM_BLOCK_REGEX.source, PEM_BLOCK_REGEX.flags);
   out = out.replace(pemRe, (match) => `${PEM_BEGIN_TOKEN}... PRIVATE KEY-----(len=${match.length})`);
+  const danglingRe = new RegExp(PEM_DANGLING_END_REGEX.source, PEM_DANGLING_END_REGEX.flags);
+  out = out.replace(
+    danglingRe,
+    (match) => `${PEM_BEGIN_TOKEN}... PRIVATE KEY-----(len=${match.length})`,
+  );
   for (const rule of PREFIX_SECRET_RULES) {
     const re = new RegExp(rule.source, rule.flags);
     out = out.replace(re, (full, g1) => {
@@ -521,27 +553,39 @@ export function normalizeSlug(rawSlug, benchCmd) {
   const isExplicit = rawSlug !== undefined && rawSlug !== null;
   const candidate = isExplicit ? String(rawSlug) : deriveSlugSource(benchCmd);
   const trimmedCandidate = candidate.trim();
+  const fallbackSlug = () => `run-${formatCompactTimestamp()}`;
 
+  let slug;
   if (trimmedCandidate.length === 0) {
-    throw new GuardError('INVALID_SLUG', 'Slug must not be empty.');
-  }
-  if (WINDOWS_RESERVED_NAME_REGEX.test(trimmedCandidate)) {
-    throw new GuardError('INVALID_SLUG', `Slug "${trimmedCandidate}" is a reserved Windows device name.`);
-  }
+    if (isExplicit) {
+      throw new GuardError('INVALID_SLUG', 'Slug must not be empty.');
+    }
+    slug = fallbackSlug();
+  } else if (WINDOWS_RESERVED_NAME_REGEX.test(trimmedCandidate)) {
+    if (isExplicit) {
+      throw new GuardError('INVALID_SLUG', `Slug "${trimmedCandidate}" is a reserved Windows device name.`);
+    }
+    slug = fallbackSlug();
+  } else {
+    slug = trimmedCandidate
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, MAX_SLUG_LENGTH)
+      .replace(/-+$/g, '');
 
-  const slug = trimmedCandidate
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, MAX_SLUG_LENGTH)
-    .replace(/-+$/g, '');
-
-  if (slug.length === 0) {
-    throw new GuardError('INVALID_SLUG', `Slug "${trimmedCandidate}" yields an empty branch name.`);
-  }
-  if (WINDOWS_RESERVED_NAME_REGEX.test(slug)) {
-    throw new GuardError('INVALID_SLUG', `Slug "${slug}" is a reserved Windows device name.`);
+    if (slug.length === 0) {
+      if (isExplicit) {
+        throw new GuardError('INVALID_SLUG', `Slug "${trimmedCandidate}" yields an empty branch name.`);
+      }
+      slug = fallbackSlug();
+    } else if (WINDOWS_RESERVED_NAME_REGEX.test(slug)) {
+      if (isExplicit) {
+        throw new GuardError('INVALID_SLUG', `Slug "${slug}" is a reserved Windows device name.`);
+      }
+      slug = fallbackSlug();
+    }
   }
 
   const branchName = `${BRANCH_PREFIX}${slug}`;
@@ -655,7 +699,7 @@ function inspectPathChain(realWorktree, relPath) {
   return { kind: 'missing', stat: null, fullPath: realWorktree };
 }
 
-export function buildFreezeManifest(worktreePath, roots = []) {
+export function buildFreezeManifest(worktreePath, roots = [], { hashFiles = true } = {}) {
   if (!Array.isArray(roots)) {
     throw new GuardError('INVALID_FREEZE_PATH', 'Freeze roots must be an array.');
   }
@@ -714,7 +758,7 @@ export function buildFreezeManifest(worktreePath, roots = []) {
       entriesMap.set(rel, {
         kind: 'file',
         executable: process.platform === 'win32' ? null : (info.stat.mode & 0o111) !== 0,
-        sha256: hashFileSha256Sync(info.fullPath),
+        sha256: hashFiles ? hashFileSha256Sync(info.fullPath) : null,
       });
     }
   }
@@ -956,6 +1000,16 @@ function readState(logDir) {
       `Unsupported or malformed state.json at "${statePath}" (expected schemaVersion: ${SCHEMA_VERSION}).`,
     );
   }
+  if (typeof parsed.logDir === 'string' && parsed.logDir.length > 0) {
+    const expectedCanon = foldCase(canonicalizePathWithAncestor(logDir));
+    const stateCanon = foldCase(canonicalizePathWithAncestor(parsed.logDir));
+    if (stateCanon !== expectedCanon) {
+      throw new GuardError(
+        'STATE_INVALID',
+        `state.json logDir ("${parsed.logDir}") does not match --log-dir ("${logDir}").`,
+      );
+    }
+  }
   return parsed;
 }
 
@@ -1108,13 +1162,17 @@ function buildTailText(state, maxBytes = MAX_OUTPUT_TAIL_BYTES) {
   return merged.subarray(start).toString('utf8');
 }
 
-function runShellCommand(cmd, { cwd, env, timeoutMs, parseMetrics = false }) {
+function runShellCommand(cmd, { cwd, env, timeoutMs, parseMetrics = false, activeRun = null }) {
   const startedAt = Date.now();
-  return new Promise((resolve) => {
+  if (activeRun?.interrupted) {
+    return Promise.reject(new InterruptedError(activeRun.signal));
+  }
+  return new Promise((resolve, reject) => {
     const tailState = { chunks: [], totalBytes: 0 };
     const stderrTail = { chunks: [], totalBytes: 0 };
     const decoder = parseMetrics ? new StringDecoder('utf8') : null;
     let lineCarry = '';
+    let discardingOversizedLine = false;
     let metricMatchCount = 0;
     let lastMetricValue = null;
     let invalidMetricRaw = null;
@@ -1138,20 +1196,62 @@ function runShellCommand(cmd, { cwd, env, timeoutMs, parseMetrics = false }) {
       lastMetricValue = parsed.value;
     };
 
+    const recordOversizedMetricLine = (segment) => {
+      const cap = Math.max(0, MAX_METRIC_LINE_BYTES - lineCarry.length);
+      const preview = stripAnsi(lineCarry + segment.slice(0, cap)).replace(/\r/g, '');
+      if (preview.startsWith('METRIC=') && invalidMetricRaw === null) {
+        invalidMetricRaw = preview;
+      }
+      lineCarry = '';
+    };
+
     const feedStdoutForMetrics = (buf) => {
       const text = decoder.write(buf);
       if (!text) return;
-      lineCarry += text;
-      let nlIdx;
-      while ((nlIdx = lineCarry.indexOf('\n')) !== -1) {
-        handleMetricLine(lineCarry.slice(0, nlIdx));
-        lineCarry = lineCarry.slice(nlIdx + 1);
+      let offset = 0;
+      while (offset < text.length) {
+        const nlIdx = text.indexOf('\n', offset);
+        if (nlIdx === -1) {
+          const chunk = text.slice(offset);
+          if (!discardingOversizedLine) {
+            if (lineCarry.length + chunk.length > MAX_METRIC_LINE_BYTES) {
+              recordOversizedMetricLine(chunk);
+              discardingOversizedLine = true;
+            } else {
+              lineCarry += chunk;
+            }
+          }
+          break;
+        }
+        const segment = text.slice(offset, nlIdx);
+        offset = nlIdx + 1;
+        if (discardingOversizedLine) {
+          discardingOversizedLine = false;
+          lineCarry = '';
+          continue;
+        }
+        if (lineCarry.length + segment.length > MAX_METRIC_LINE_BYTES) {
+          recordOversizedMetricLine(segment);
+          continue;
+        }
+        handleMetricLine(lineCarry + segment);
+        lineCarry = '';
       }
     };
 
     const flushStdoutMetrics = () => {
       if (!decoder) return;
-      lineCarry += decoder.end();
+      const endText = decoder.end();
+      if (discardingOversizedLine) {
+        discardingOversizedLine = false;
+        lineCarry = '';
+        return;
+      }
+      if (lineCarry.length + endText.length > MAX_METRIC_LINE_BYTES) {
+        recordOversizedMetricLine(endText);
+        return;
+      }
+      lineCarry += endText;
       if (lineCarry.length > 0) {
         handleMetricLine(lineCarry);
         lineCarry = '';
@@ -1170,6 +1270,10 @@ function runShellCommand(cmd, { cwd, env, timeoutMs, parseMetrics = false }) {
         graceTimer = null;
       }
       if (child) liveChildren.delete(child);
+      if (activeRun?.interrupted) {
+        reject(new InterruptedError(activeRun.signal));
+        return;
+      }
       if (parseMetrics) flushStdoutMetrics();
 
       const durationMs = Math.max(0, Date.now() - startedAt);
@@ -1260,8 +1364,11 @@ function runShellCommand(cmd, { cwd, env, timeoutMs, parseMetrics = false }) {
   });
 }
 
-function runNodeScript(scriptPath, args, { cwd, env, timeoutMs }) {
-  return new Promise((resolve) => {
+function runNodeScript(scriptPath, args, { cwd, env, timeoutMs, activeRun = null }) {
+  if (activeRun?.interrupted) {
+    return Promise.reject(new InterruptedError(activeRun.signal));
+  }
+  return new Promise((resolve, reject) => {
     const outChunks = [];
     let outBytes = 0;
     let outOverflow = false;
@@ -1280,6 +1387,10 @@ function runNodeScript(scriptPath, args, { cwd, env, timeoutMs }) {
       if (timeoutTimer) clearTimeout(timeoutTimer);
       if (graceTimer) clearTimeout(graceTimer);
       if (child) liveChildren.delete(child);
+      if (activeRun?.interrupted) {
+        reject(new InterruptedError(activeRun.signal));
+        return;
+      }
       resolve({
         exitCode: code,
         signal,
@@ -1499,7 +1610,181 @@ function performSelectiveRevert(state, env) {
   return { ok: true };
 }
 
+function resolveCleanRepoContext(cwd, env) {
+  const absCwd = path.resolve(cwd);
+  let stat;
+  try {
+    stat = fs.statSync(absCwd);
+  } catch {
+    throw new GuardError('NOT_A_GIT_REPO', `Directory does not exist: ${absCwd}`);
+  }
+  if (!stat.isDirectory()) {
+    throw new GuardError('NOT_A_GIT_REPO', `Path is not a directory: ${absCwd}`);
+  }
+
+  const verRes = spawnSync('git', ['--version'], {
+    cwd: absCwd,
+    env,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (verRes.error) {
+    if (verRes.error.code === 'ENOBUFS') {
+      throw new GuardError('GIT_OUTPUT_TOO_LARGE', 'Git --version output exceeded buffer limit.');
+    }
+    if (verRes.error.code === 'ENOENT') {
+      throw new GuardError('GIT_NOT_FOUND', 'Git executable was not found on PATH.');
+    }
+    throw new GuardError('GIT_EXEC_ERROR', `Failed to run git --version: ${verRes.error.message}`);
+  }
+  if (verRes.status !== 0) {
+    throw new GuardError('GIT_VERSION_UNSUPPORTED', `git --version exited with code ${verRes.status}.`);
+  }
+  const verOut = verRes.stdout || '';
+  const match = /git version (\d+)\.(\d+)/.exec(verOut);
+  if (!match) {
+    throw new GuardError(
+      'GIT_VERSION_UNSUPPORTED',
+      `Unable to parse git version from "${verOut.trim()}".`,
+    );
+  }
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  if (major < 2 || (major === 2 && minor < 31)) {
+    throw new GuardError(
+      'GIT_VERSION_UNSUPPORTED',
+      `Git ${major}.${minor} is unsupported; require Git >= 2.31.`,
+    );
+  }
+
+  const bareRes = runGit(['rev-parse', '--is-bare-repository'], {
+    cwd: absCwd,
+    env,
+    allowedExitCodes: [0, 128],
+  });
+  if (bareRes.status !== 0) {
+    throw new GuardError('NOT_A_GIT_REPO', `Not a Git repository: ${absCwd}`);
+  }
+  if (stripTrailingLineEnd(bareRes.stdout).trim() === 'true') {
+    throw new GuardError('BARE_REPO_UNSUPPORTED', `Bare repositories are not supported: ${absCwd}`);
+  }
+
+  const topRes = runGit(['rev-parse', '--show-toplevel'], {
+    cwd: absCwd,
+    env,
+    allowedExitCodes: [0, 128],
+  });
+  const topRaw = stripTrailingLineEnd(topRes.stdout);
+  if (topRes.status !== 0 || !topRaw) {
+    throw new GuardError('NOT_A_GIT_REPO', `Not inside a Git work tree: ${absCwd}`);
+  }
+
+  const gitDirRes = runGit(['rev-parse', '--git-dir'], { cwd: absCwd, env });
+  const gitCommonRes = runGit(['rev-parse', '--git-common-dir'], { cwd: absCwd, env });
+  return {
+    repoRoot: realpathNative(path.resolve(absCwd, topRaw)),
+    gitDir: realpathNative(path.resolve(absCwd, stripTrailingLineEnd(gitDirRes.stdout))),
+    gitCommonDir: realpathNative(path.resolve(absCwd, stripTrailingLineEnd(gitCommonRes.stdout))),
+  };
+}
+
+function computeIgnoredPathsFingerprint(worktreePath, relPaths) {
+  if (!Array.isArray(relPaths) || relPaths.length === 0) return null;
+  const hash = crypto.createHash('sha256');
+  const sortedRoots = [...new Set(relPaths)].sort(cmpStr);
+
+  const visit = (fullPath, entryRel) => {
+    let stat;
+    try {
+      stat = fs.lstatSync(fullPath);
+    } catch (err) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        hash.update(`MISSING\0${entryRel}\0`);
+        return;
+      }
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      hash.update(`SYMLINK\0${entryRel}\0${fs.readlinkSync(fullPath)}\0`);
+      return;
+    }
+    if (stat.isDirectory()) {
+      hash.update(`DIR\0${entryRel}\0`);
+      const children = fs.readdirSync(fullPath).sort(cmpStr);
+      for (const child of children) {
+        visit(path.join(fullPath, child), `${entryRel}/${child}`);
+      }
+      return;
+    }
+    if (stat.isFile()) {
+      const execFlag = process.platform === 'win32' ? '' : String((stat.mode & 0o111) !== 0);
+      hash.update(`FILE\0${entryRel}\0${execFlag}\0${hashFileSha256Sync(fullPath)}\0`);
+      return;
+    }
+    hash.update(`SPECIAL\0${entryRel}\0`);
+  };
+
+  for (const rawRel of sortedRoots) {
+    const trimmed = normalizeSlash(rawRel).replace(/\/+$/, '');
+    if (!trimmed) continue;
+    visit(path.join(worktreePath, trimmed), trimmed);
+  }
+  return hash.digest('hex');
+}
+
+function cleanNonSetupIgnoredPaths(worktreePath, setupIgnoredPaths, env) {
+  const setupSet = new Set(setupIgnoredPaths ?? []);
+  const targets = [...listIgnoredPaths(worktreePath, env)]
+    .filter((rel) => !setupSet.has(rel))
+    .sort(cmpStr);
+  if (targets.length === 0) {
+    return { ok: true, cleaned: [] };
+  }
+  for (let i = 0; i < targets.length; i += GIT_CLEAN_CHUNK_SIZE) {
+    const chunk = targets.slice(i, i + GIT_CLEAN_CHUNK_SIZE);
+    const res = runGitAllowAny(['clean', '-ffdX', '--', ...chunk], {
+      cwd: worktreePath,
+      env,
+    });
+    if (res.error || res.signal || res.status !== 0) {
+      return {
+        ok: false,
+        message: `git clean -ffdX failed for non-setup ignored paths: ${(res.stderr || res.error?.message || '').trim()}`,
+        tail: `${res.stdout}${res.stderr}`,
+      };
+    }
+  }
+  return { ok: true, cleaned: targets };
+}
+
+function captureWorktreeTreeSha(worktreePath, bestSha, baseEnv) {
+  const tmpDir = fs.mkdtempSync(path.join(realpathNative(os.tmpdir()), 'hc-idx-'));
+  if (process.platform !== 'win32') {
+    fs.chmodSync(tmpDir, 0o700);
+  }
+  try {
+    const idxEnv = buildCleanChildEnv(baseEnv, { GIT_INDEX_FILE: path.join(tmpDir, 'index') });
+    runGit(['read-tree', bestSha], { cwd: worktreePath, env: idxEnv });
+    runGit(['add', '-A'], { cwd: worktreePath, env: idxEnv });
+    return stripTrailingLineEnd(
+      runGit(['write-tree'], { cwd: worktreePath, env: idxEnv }).stdout,
+    ).trim();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  }
+}
+
+function resolveExistingLogDir(flags, cwd) {
+  if (typeof flags['log-dir'] !== 'string' || flags['log-dir'].trim().length === 0) {
+    throw new GuardError('INVALID_ARGS', 'Required flag --log-dir <path> is missing.');
+  }
+  return canonicalizePathWithAncestor(path.resolve(cwd, flags['log-dir']));
+}
+
 function resolveDefaultLogDir(repoHash, slug, env) {
+  let base;
   if (process.platform === 'win32') {
     const localAppData = env.LOCALAPPDATA;
     if (typeof localAppData !== 'string' || localAppData.trim().length === 0) {
@@ -1508,12 +1793,32 @@ function resolveDefaultLogDir(repoHash, slug, env) {
         'Environment variable LOCALAPPDATA is not set; pass --log-dir explicitly.',
       );
     }
-    return path.join(localAppData, 'kinasr-hill-climb', `${repoHash}-${slug}`);
+    base = localAppData;
+  } else {
+    const xdg = env.XDG_CACHE_HOME;
+    base = typeof xdg === 'string' && xdg.trim().length > 0 ? xdg : path.join(os.homedir(), '.cache');
   }
-  const xdg = env.XDG_CACHE_HOME;
-  const base =
-    typeof xdg === 'string' && xdg.trim().length > 0 ? xdg : path.join(os.homedir(), '.cache');
-  return path.join(base, 'kinasr-hill-climb', `${repoHash}-${slug}`);
+  const cacheRoot = path.join(base, 'kinasr-hill-climb');
+  const primary = path.join(cacheRoot, `${repoHash}-${slug}`);
+  const hasArtifacts =
+    entryExists(path.join(primary, STATE_FILENAME)) ||
+    entryExists(path.join(primary, LOCK_FILENAME)) ||
+    entryExists(path.join(primary, LOG_FILENAME));
+  if (!hasArtifacts) {
+    return primary;
+  }
+  const stamp = formatCompactTimestamp();
+  for (let i = 0; i < 16; i += 1) {
+    const suffix = crypto.randomBytes(3).toString('hex');
+    const candidate = path.join(cacheRoot, `${repoHash}-${slug}-${stamp}-${suffix}`);
+    if (!entryExists(candidate)) {
+      return candidate;
+    }
+  }
+  throw new GuardError(
+    'STATE_EXISTS',
+    `Unable to allocate a unique default log directory under "${cacheRoot}". Pass --log-dir explicitly.`,
+  );
 }
 
 function parseFiniteNumberFlag(raw, name, { min = -Infinity } = {}) {
@@ -1713,11 +2018,11 @@ function buildRecentAttempts(history) {
   return slice;
 }
 
-async function runSecurityGuardSnapshot(worktreePath, env, timeoutMs) {
+async function runSecurityGuardSnapshot(worktreePath, env, timeoutMs, activeRun = null) {
   const res = await runNodeScript(
     SECURITY_GUARD_SCRIPT,
     ['snapshot', '--mode', 'write', '--json', '--cwd', worktreePath],
-    { cwd: worktreePath, env, timeoutMs },
+    { cwd: worktreePath, env, timeoutMs, activeRun },
   );
   if (res.spawnError || res.timedOut || res.outOverflow || res.exitCode !== 0) {
     throw new GuardError(
@@ -1750,6 +2055,7 @@ async function runSecurityGuardVerify({
   declaredPaths,
   env,
   timeoutMs,
+  activeRun = null,
 }) {
   const args = [
     'verify',
@@ -1764,7 +2070,7 @@ async function runSecurityGuardVerify({
     args.push('--declared', p);
   }
   args.push('--cwd', worktreePath, '--json');
-  return runNodeScript(SECURITY_GUARD_SCRIPT, args, { cwd: worktreePath, env, timeoutMs });
+  return runNodeScript(SECURITY_GUARD_SCRIPT, args, { cwd: worktreePath, env, timeoutMs, activeRun });
 }
 
 function buildWorktreeTempPath(wtParent) {
@@ -1787,24 +2093,52 @@ function removeWrapperDirSafe(wrapperDir, forbiddenRoots) {
   }
 }
 
+function quotePowerShellLiteral(value) {
+  return `'${String(value).replace(/'/g, "''")}'`;
+}
+
+function quotePosixShellLiteral(value) {
+  return `'${String(value).replace(/'/g, `'\\''`)}'`;
+}
+
 function makeManualCleanupCommands(repoRoot, worktreePath) {
   if (process.platform === 'win32') {
     return [
-      `Remove-Item -Recurse -Force "${worktreePath}"`,
-      `git -C "${repoRoot}" worktree prune`,
+      `Remove-Item -LiteralPath ${quotePowerShellLiteral(worktreePath)} -Recurse -Force`,
+      `git -C ${quotePowerShellLiteral(repoRoot)} worktree prune`,
     ];
   }
   return [
-    `rm -rf "${worktreePath}"`,
-    `git -C "${repoRoot}" worktree prune`,
+    `rm -rf ${quotePosixShellLiteral(worktreePath)}`,
+    `git -C ${quotePosixShellLiteral(repoRoot)} worktree prune`,
   ];
+}
+
+function makeManualBranchDeleteCommand(repoRoot, branch) {
+  if (process.platform === 'win32') {
+    return `git -C ${quotePowerShellLiteral(repoRoot)} branch -D ${quotePowerShellLiteral(branch)}`;
+  }
+  return `git -C ${quotePosixShellLiteral(repoRoot)} branch -D ${quotePosixShellLiteral(branch)}`;
+}
+
+function isSafeWorktreeRemovalTarget(state) {
+  if (!state?.worktreePath || typeof state.worktreePath !== 'string') return false;
+  if (path.basename(state.worktreePath) !== 'wt') return false;
+  if (!path.basename(path.dirname(state.worktreePath)).startsWith(WORKTREE_DIR_PREFIX)) return false;
+  try {
+    const stat = fs.lstatSync(state.worktreePath);
+    if (stat.isSymbolicLink()) return false;
+  } catch {
+    return false;
+  }
+  return true;
 }
 
 function writeAndEmit(payload, stdout, stderr) {
   emitResult(payload, { json: true, stdout, stderr });
 }
 
-async function runBenchBatch(config, worktreePath, env, { isLoop0 }) {
+async function runBenchBatch(config, worktreePath, env, { isLoop0, activeRun = null }) {
   const warnings = [];
   for (let w = 0; w < config.warmup; w += 1) {
     const res = await runShellCommand(config.benchCmd, {
@@ -1812,6 +2146,7 @@ async function runBenchBatch(config, worktreePath, env, { isLoop0 }) {
       env,
       timeoutMs: config.cmdTimeoutMs,
       parseMetrics: false,
+      activeRun,
     });
     if (res.spawnError || res.timedOut || res.signal || res.exitCode !== 0) {
       const code = isLoop0 ? 'LOOP0_FAILED' : res.timedOut ? 'BENCH_TIMEOUT' : 'WARMUP_FAILED';
@@ -1837,6 +2172,7 @@ async function runBenchBatch(config, worktreePath, env, { isLoop0 }) {
       env,
       timeoutMs: config.cmdTimeoutMs,
       parseMetrics: true,
+      activeRun,
     });
     if (res.invalidMetricRaw !== null) {
       return {
@@ -1944,8 +2280,7 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
   );
 
   const cleanEnv = buildCleanChildEnv(env);
-  const ctx = resolveRepoContext(cwd);
-  checkGitVersion(ctx.repoRoot);
+  const ctx = resolveCleanRepoContext(cwd, cleanEnv);
 
   const headRes = runGitAllowAny(['rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}'], {
     cwd: ctx.repoRoot,
@@ -1996,7 +2331,7 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
 
   // Validate freeze paths before creating a worktree when no setup command can produce them.
   if (setupCmd === null && freezeRoots.length > 0) {
-    buildFreezeManifest(ctx.repoRoot, freezeRoots);
+    buildFreezeManifest(ctx.repoRoot, freezeRoots, { hashFiles: false });
   }
 
   // Reject pre-existing state.json or symlinked state/log before mutating directories.
@@ -2069,6 +2404,7 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
         cmdTimeoutMs,
       },
       setupIgnoredPaths: [],
+      setupIgnoredFingerprint: null,
       freezeManifest: { roots: [], entries: {} },
       baseline: { samples: [], median: 0, mad: 0, sigma: 0, sigmaMethod: 'mad', wallMs: 0 },
       best: { median: 0, sigma: 0 },
@@ -2078,6 +2414,7 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
     };
     writeStateAtomic(logDir, state);
 
+    throwIfInterrupted(activeRun);
     const wtAddRes = runGitAllowAny(['worktree', 'add', '-b', branch, worktreePath, baseSha], {
       cwd: ctx.repoRoot,
       env: cleanEnv,
@@ -2098,8 +2435,61 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
     worktreePath = state.worktreePath;
     writeStateAtomic(logDir, state);
 
+    let setupIgnoredPaths = [];
+    let freezeManifest = { roots: [], entries: {} };
+    let warnings = [];
+
+    const haltInit = (haltCode, message, tail = '', tailTitle = null, extraFields = {}) => {
+      state.status = 'HALTED';
+      state.stopReason = 'HALTED';
+      state.haltCode = haltCode;
+      writeStateAtomic(logDir, state);
+      appendExperimentLog(
+        logDir,
+        formatLogRow({
+          loop: 0,
+          hypothesis: 'baseline',
+          diffSummary: '-',
+          verdict: 'HALTED',
+          reasonCode: haltCode,
+          bestToCand: '-',
+          sigma: null,
+          flags: [],
+          wallMs: 0,
+          commit: baseSha,
+        }),
+        tailTitle,
+        tail,
+      );
+      const payload = buildJsonEnvelope({
+        check: CHECK_NAME,
+        status: 'HALTED',
+        summary: `${haltCode}: ${message}`,
+        base: baseSha,
+        head: baseSha,
+        findings: [{ code: haltCode, path: null, message }],
+        error: { code: haltCode, message },
+        extra: {
+          logDir,
+          worktreePath,
+          branch,
+          baseSha,
+          baseline: null,
+          setupIgnoredPaths,
+          freezeCount: Object.keys(freezeManifest.entries).length,
+          warnings,
+          status: 'HALTED',
+          stopReason: 'HALTED',
+          haltCode,
+          ...extraFields,
+        },
+      });
+      writeAndEmit(payload, stdout, stderr);
+      return EXIT_CODES.ERROR;
+    };
+
     const preIgnored = listIgnoredPaths(worktreePath, cleanEnv);
-    snapshotPath = await runSecurityGuardSnapshot(worktreePath, cleanEnv, cmdTimeoutMs);
+    snapshotPath = await runSecurityGuardSnapshot(worktreePath, cleanEnv, cmdTimeoutMs, activeRun);
     activeRun.snapshotPath = snapshotPath;
 
     let setupFailure = null;
@@ -2108,6 +2498,7 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
         cwd: worktreePath,
         env: cleanEnv,
         timeoutMs: cmdTimeoutMs,
+        activeRun,
       });
       if (setupRes.spawnError || setupRes.timedOut || setupRes.signal || setupRes.exitCode !== 0) {
         setupFailure = {
@@ -2126,160 +2517,43 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
       declaredPaths: state.config.declaredPaths,
       env: cleanEnv,
       timeoutMs: cmdTimeoutMs,
+      activeRun,
     });
     deleteSnapshotParentDir(snapshotPath);
     snapshotPath = null;
     activeRun.snapshotPath = null;
 
     if (verifyRes.spawnError || verifyRes.timedOut || verifyRes.outOverflow || verifyRes.exitCode !== 0) {
-      state.status = 'HALTED';
-      state.stopReason = 'HALTED';
-      state.haltCode = 'SECURITY_GUARD';
-      writeStateAtomic(logDir, state);
       const guardTail = `${verifyRes.stdout}\n${verifyRes.stderr}`.trim();
-      appendExperimentLog(
-        logDir,
-        formatLogRow({
-          loop: 0,
-          hypothesis: 'baseline',
-          diffSummary: '-',
-          verdict: 'HALTED',
-          reasonCode: 'SECURITY_GUARD',
-          bestToCand: '-',
-          sigma: null,
-          flags: [],
-          wallMs: 0,
-          commit: baseSha,
-        }),
-        'Loop 0 (SECURITY_GUARD) Output Tail',
+      return haltInit(
+        'SECURITY_GUARD',
+        `security-guard.mjs verify failed during init (exit ${verifyRes.exitCode}).`,
         guardTail,
+        'Loop 0 (SECURITY_GUARD) Output Tail',
+        { guardExitCode: verifyRes.exitCode },
       );
-      const errMsg = `security-guard.mjs verify failed during init (exit ${verifyRes.exitCode}).`;
-      const payload = buildJsonEnvelope({
-        check: CHECK_NAME,
-        status: 'HALTED',
-        summary: `SECURITY_GUARD: ${errMsg}`,
-        base: baseSha,
-        head: baseSha,
-        findings: [{ code: 'SECURITY_GUARD', path: null, message: errMsg }],
-        error: { code: 'SECURITY_GUARD', message: errMsg },
-        extra: {
-          logDir,
-          worktreePath,
-          branch,
-          baseSha,
-          baseline: null,
-          setupIgnoredPaths: [],
-          freezeCount: 0,
-          warnings: [],
-          status: 'HALTED',
-          stopReason: 'HALTED',
-          haltCode: 'SECURITY_GUARD',
-          guardExitCode: verifyRes.exitCode,
-        },
-      });
-      writeAndEmit(payload, stdout, stderr);
-      return EXIT_CODES.ERROR;
     }
 
     if (setupFailure) {
-      state.status = 'HALTED';
-      state.stopReason = 'HALTED';
-      state.haltCode = 'LOOP0_FAILED';
-      writeStateAtomic(logDir, state);
-      appendExperimentLog(
-        logDir,
-        formatLogRow({
-          loop: 0,
-          hypothesis: 'baseline',
-          diffSummary: '-',
-          verdict: 'HALTED',
-          reasonCode: 'LOOP0_FAILED',
-          bestToCand: '-',
-          sigma: null,
-          flags: [],
-          wallMs: 0,
-          commit: baseSha,
-        }),
-        'Loop 0 (SETUP_FAILED) Output Tail',
+      return haltInit(
+        'LOOP0_FAILED',
+        setupFailure.message,
         setupFailure.tail,
+        'Loop 0 (SETUP_FAILED) Output Tail',
       );
-      const payload = buildJsonEnvelope({
-        check: CHECK_NAME,
-        status: 'HALTED',
-        summary: `LOOP0_FAILED: ${setupFailure.message}`,
-        base: baseSha,
-        head: baseSha,
-        findings: [{ code: 'LOOP0_FAILED', path: null, message: setupFailure.message }],
-        error: { code: 'LOOP0_FAILED', message: setupFailure.message },
-        extra: {
-          logDir,
-          worktreePath,
-          branch,
-          baseSha,
-          baseline: null,
-          setupIgnoredPaths: [],
-          freezeCount: 0,
-          warnings: [],
-          status: 'HALTED',
-          stopReason: 'HALTED',
-          haltCode: 'LOOP0_FAILED',
-        },
-      });
-      writeAndEmit(payload, stdout, stderr);
-      return EXIT_CODES.ERROR;
     }
 
+    throwIfInterrupted(activeRun);
     if (!isWorktreeClean(worktreePath, cleanEnv)) {
-      state.status = 'HALTED';
-      state.stopReason = 'HALTED';
-      state.haltCode = 'SETUP_DIRTY_TREE';
-      writeStateAtomic(logDir, state);
-      const msg = '--setup-cmd left tracked or untracked changes in the worktree.';
-      appendExperimentLog(
-        logDir,
-        formatLogRow({
-          loop: 0,
-          hypothesis: 'baseline',
-          diffSummary: '-',
-          verdict: 'HALTED',
-          reasonCode: 'SETUP_DIRTY_TREE',
-          bestToCand: '-',
-          sigma: null,
-          flags: [],
-          wallMs: 0,
-          commit: baseSha,
-        }),
+      return haltInit(
+        'SETUP_DIRTY_TREE',
+        '--setup-cmd left tracked or untracked changes in the worktree.',
       );
-      const payload = buildJsonEnvelope({
-        check: CHECK_NAME,
-        status: 'HALTED',
-        summary: `SETUP_DIRTY_TREE: ${msg}`,
-        base: baseSha,
-        head: baseSha,
-        findings: [{ code: 'SETUP_DIRTY_TREE', path: null, message: msg }],
-        error: { code: 'SETUP_DIRTY_TREE', message: msg },
-        extra: {
-          logDir,
-          worktreePath,
-          branch,
-          baseSha,
-          baseline: null,
-          setupIgnoredPaths: [],
-          freezeCount: 0,
-          warnings: [],
-          status: 'HALTED',
-          stopReason: 'HALTED',
-          haltCode: 'SETUP_DIRTY_TREE',
-        },
-      });
-      writeAndEmit(payload, stdout, stderr);
-      return EXIT_CODES.ERROR;
     }
 
     const postIgnored = listIgnoredPaths(worktreePath, cleanEnv);
-    const setupIgnoredPaths = [...postIgnored].filter((p) => !preIgnored.has(p)).sort(cmpStr);
-    const warnings = [];
+    setupIgnoredPaths = [...postIgnored].filter((p) => !preIgnored.has(p)).sort(cmpStr);
+    warnings = [];
     for (const rel of setupIgnoredPaths) {
       const trimmed = rel.endsWith('/') ? rel.slice(0, -1) : rel;
       const base = path.posix.basename(trimmed);
@@ -2291,63 +2565,19 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
     }
     state.setupIgnoredPaths = setupIgnoredPaths;
 
-    const freezeManifest = buildFreezeManifest(worktreePath, freezeRoots);
+    freezeManifest = buildFreezeManifest(worktreePath, freezeRoots);
     state.freezeManifest = freezeManifest;
     writeStateAtomic(logDir, state);
 
-    const haltLoop0 = (message, tail) => {
-      const fullMsg = `${message}${setupHint}`;
-      state.status = 'HALTED';
-      state.stopReason = 'HALTED';
-      state.haltCode = 'LOOP0_FAILED';
-      writeStateAtomic(logDir, state);
-      appendExperimentLog(
-        logDir,
-        formatLogRow({
-          loop: 0,
-          hypothesis: 'baseline',
-          diffSummary: '-',
-          verdict: 'HALTED',
-          reasonCode: 'LOOP0_FAILED',
-          bestToCand: '-',
-          sigma: null,
-          flags: [],
-          wallMs: 0,
-          commit: baseSha,
-        }),
-        'Loop 0 (LOOP0_FAILED) Output Tail',
-        tail,
-      );
-      const payload = buildJsonEnvelope({
-        check: CHECK_NAME,
-        status: 'HALTED',
-        summary: `LOOP0_FAILED: ${fullMsg}`,
-        base: baseSha,
-        head: baseSha,
-        findings: [{ code: 'LOOP0_FAILED', path: null, message: fullMsg }],
-        error: { code: 'LOOP0_FAILED', message: fullMsg },
-        extra: {
-          logDir,
-          worktreePath,
-          branch,
-          baseSha,
-          baseline: null,
-          setupIgnoredPaths,
-          freezeCount: Object.keys(freezeManifest.entries).length,
-          warnings,
-          status: 'HALTED',
-          stopReason: 'HALTED',
-          haltCode: 'LOOP0_FAILED',
-        },
-      });
-      writeAndEmit(payload, stdout, stderr);
-      return EXIT_CODES.ERROR;
-    };
+    const haltLoop0 = (message, tail) =>
+      haltInit('LOOP0_FAILED', `${message}${setupHint}`, tail, 'Loop 0 (LOOP0_FAILED) Output Tail');
 
+    throwIfInterrupted(activeRun);
     const guardRes = await runShellCommand(guardrailCmd, {
       cwd: worktreePath,
       env: cleanEnv,
       timeoutMs: cmdTimeoutMs,
+      activeRun,
     });
     if (guardRes.spawnError || guardRes.timedOut || guardRes.signal || guardRes.exitCode !== 0) {
       return haltLoop0(
@@ -2359,10 +2589,12 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
     }
 
     if (parityCmd !== null) {
+      throwIfInterrupted(activeRun);
       const parityRes = await runShellCommand(parityCmd, {
         cwd: worktreePath,
         env: cleanEnv,
         timeoutMs: cmdTimeoutMs,
+        activeRun,
       });
       if (parityRes.spawnError || parityRes.timedOut || parityRes.signal || parityRes.exitCode !== 0) {
         return haltLoop0(
@@ -2374,11 +2606,18 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
       }
     }
 
-    const benchRes = await runBenchBatch(state.config, worktreePath, cleanEnv, { isLoop0: true });
+    throwIfInterrupted(activeRun);
+    const benchRes = await runBenchBatch(state.config, worktreePath, cleanEnv, {
+      isLoop0: true,
+      activeRun,
+    });
     warnings.push(...benchRes.warnings);
     if (!benchRes.ok) {
       return haltLoop0(`Loop 0 benchmark failed: ${benchRes.message}`, benchRes.tail);
     }
+
+    throwIfInterrupted(activeRun);
+    state.setupIgnoredFingerprint = computeIgnoredPathsFingerprint(worktreePath, setupIgnoredPaths);
 
     const baseline = {
       samples: benchRes.samples,
@@ -2447,6 +2686,9 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
     writeAndEmit(payload, stdout, stderr);
     return EXIT_CODES.OK;
   } catch (err) {
+    if (err instanceof InterruptedError || activeRun.interrupted) {
+      throw err;
+    }
     if (state && worktreePath && state.status === 'INITIALIZING') {
       try {
         state.status = 'HALTED';
@@ -2466,10 +2708,7 @@ async function handleInit(flags, { stdout, stderr, env, cwd, activeRun }) {
 }
 
 async function handleBeginLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
-  if (typeof flags['log-dir'] !== 'string' || flags['log-dir'].trim().length === 0) {
-    throw new GuardError('INVALID_ARGS', 'Required flag --log-dir <path> is missing.');
-  }
-  const logDir = path.resolve(cwd, flags['log-dir']);
+  const logDir = resolveExistingLogDir(flags, cwd);
   const releaseLock = acquireLock(logDir, 'begin-loop');
   activeRun.logDir = logDir;
   let snapshotPath = null;
@@ -2514,12 +2753,21 @@ async function handleBeginLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
       );
     }
 
+    throwIfInterrupted(activeRun);
     snapshotPath = await runSecurityGuardSnapshot(
       state.worktreePath,
       cleanEnv,
       state.config.cmdTimeoutMs,
+      activeRun,
     );
     activeRun.snapshotPath = snapshotPath;
+
+    if (activeRun.interrupted) {
+      deleteSnapshotParentDir(snapshotPath);
+      snapshotPath = null;
+      activeRun.snapshotPath = null;
+      throw new InterruptedError(activeRun.signal);
+    }
 
     const nextLoop = state.counters.loop + 1;
     state.activeLoop = {
@@ -2561,15 +2809,11 @@ async function handleBeginLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
 }
 
 async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
-  if (typeof flags['log-dir'] !== 'string' || flags['log-dir'].trim().length === 0) {
-    throw new GuardError('INVALID_ARGS', 'Required flag --log-dir <path> is missing.');
-  }
   const rawHypothesis = flags.hypothesis;
   if (typeof rawHypothesis !== 'string' || rawHypothesis.trim().length === 0) {
     throw new GuardError('INVALID_ARGS', 'Required flag --hypothesis "<text>" must be non-empty.');
   }
-
-  const logDir = path.resolve(cwd, flags['log-dir']);
+  const logDir = resolveExistingLogDir(flags, cwd);
   const releaseLock = acquireLock(logDir, 'eval-loop');
   activeRun.logDir = logDir;
   let snapshotPath = null;
@@ -2599,7 +2843,33 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
     let delta = null;
     let metricMatchCount = 0;
     let diffSummary = '-';
+    let setupFingerprintChecked = false;
     const resultFlags = [];
+
+    const refreshSetupIgnoredFingerprint = () => {
+      if (
+        !setupFingerprintChecked ||
+        !Array.isArray(state.setupIgnoredPaths) ||
+        state.setupIgnoredPaths.length === 0
+      ) {
+        return true;
+      }
+      try {
+        state.setupIgnoredFingerprint = computeIgnoredPathsFingerprint(
+          state.worktreePath,
+          state.setupIgnoredPaths,
+        );
+        return true;
+      } catch (err) {
+        if (err instanceof InterruptedError || activeRun?.interrupted) {
+          throw err;
+        }
+        return finishHalt(
+          'REVERT_FAILED',
+          `Failed to refresh setup-ignored fingerprint: ${err.message}`,
+        );
+      }
+    };
 
     const finishHalt = (haltCode, message, tail = '', extraFields = {}) => {
       state.status = 'HALTED';
@@ -2674,6 +2944,10 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
           `${revert.message} (during rejection of ${reasonCode})`,
           `${tail}\n${revert.tail}`.trim(),
         );
+      }
+      const refreshed = refreshSetupIgnoredFingerprint();
+      if (refreshed !== true) {
+        return refreshed;
       }
       state.counters.loop += 1;
       state.counters.noImproveCount += 1;
@@ -2767,6 +3041,7 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
       declaredPaths: state.config.declaredPaths,
       env: cleanEnv,
       timeoutMs: state.config.cmdTimeoutMs,
+      activeRun,
     });
     if (sgRes.spawnError || sgRes.timedOut || sgRes.outOverflow || sgRes.exitCode !== 0) {
       const tail = `${sgRes.stdout}\n${sgRes.stderr}`.trim();
@@ -2789,23 +3064,49 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
       );
     }
 
+    // Check setup-created ignored paths for in-place mutations before NO_OP short-circuit.
+    if (
+      state.setupIgnoredFingerprint &&
+      Array.isArray(state.setupIgnoredPaths) &&
+      state.setupIgnoredPaths.length > 0
+    ) {
+      let currentSetupFp;
+      try {
+        currentSetupFp = computeIgnoredPathsFingerprint(
+          state.worktreePath,
+          state.setupIgnoredPaths,
+        );
+      } catch (err) {
+        if (err instanceof InterruptedError || activeRun?.interrupted) {
+          throw err;
+        }
+        return finishHalt(
+          'REVERT_FAILED',
+          `Failed to verify setup-ignored paths fingerprint: ${err.message}`,
+        );
+      }
+      if (currentSetupFp !== state.setupIgnoredFingerprint) {
+        return finishHalt(
+          'REVERT_FAILED',
+          'Setup-created ignored paths were modified in place; cannot safely revert or evaluate.',
+          '',
+        );
+      }
+      setupFingerprintChecked = true;
+    }
+
     // Stage 3: Ephemeral commit-tree + check-test-removal.mjs.
+    throwIfInterrupted(activeRun);
     let candTreeSha = null;
     const tmpStage3 = fs.mkdtempSync(path.join(realpathNative(os.tmpdir()), 'hc-idx-'));
     if (process.platform !== 'win32') {
       fs.chmodSync(tmpStage3, 0o700);
     }
     try {
-      const tmpIndexFile = path.join(tmpStage3, 'index');
       const emptyPrBodyFile = path.resolve(tmpStage3, 'empty-pr-body.txt');
       fs.writeFileSync(emptyPrBodyFile, '', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
 
-      const idxEnv = buildCleanChildEnv(env, { GIT_INDEX_FILE: tmpIndexFile });
-      runGit(['read-tree', state.bestSha], { cwd: state.worktreePath, env: idxEnv });
-      runGit(['add', '-A'], { cwd: state.worktreePath, env: idxEnv });
-      candTreeSha = stripTrailingLineEnd(
-        runGit(['write-tree'], { cwd: state.worktreePath, env: idxEnv }).stdout,
-      ).trim();
+      candTreeSha = captureWorktreeTreeSha(state.worktreePath, state.bestSha, env);
 
       const bestTreeSha = stripTrailingLineEnd(
         runGit(['rev-parse', '--verify', `${state.bestSha}^{tree}`], {
@@ -2849,7 +3150,7 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
           state.worktreePath,
           '--json',
         ],
-        { cwd: state.worktreePath, env: cleanEnv, timeoutMs: state.config.cmdTimeoutMs },
+        { cwd: state.worktreePath, env: cleanEnv, timeoutMs: state.config.cmdTimeoutMs, activeRun },
       );
 
       let ctrParsed = null;
@@ -2878,15 +3179,44 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
           `${ctrRes.stdout}\n${ctrRes.stderr}`.trim(),
         );
       }
+    } catch (err) {
+      if (err instanceof InterruptedError || activeRun?.interrupted) {
+        throw err;
+      }
+      return finishHalt('REVERT_FAILED', `Stage 3 git evaluation failed: ${err.message}`);
     } finally {
       fs.rmSync(tmpStage3, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     }
 
+    // Remove non-setup gitignored paths before running guardrail/parity/benchmark commands.
+    throwIfInterrupted(activeRun);
+    let cleanIgnoredRes;
+    try {
+      cleanIgnoredRes = cleanNonSetupIgnoredPaths(
+        state.worktreePath,
+        state.setupIgnoredPaths,
+        cleanEnv,
+      );
+    } catch (err) {
+      if (err instanceof InterruptedError || activeRun?.interrupted) {
+        throw err;
+      }
+      return finishHalt(
+        'REVERT_FAILED',
+        `Failed to clean non-setup ignored paths: ${err.message}`,
+      );
+    }
+    if (!cleanIgnoredRes.ok) {
+      return finishHalt('REVERT_FAILED', cleanIgnoredRes.message, cleanIgnoredRes.tail);
+    }
+
     // Stage 4: --guardrail-cmd.
+    throwIfInterrupted(activeRun);
     const guardRes = await runShellCommand(state.config.guardrailCmd, {
       cwd: state.worktreePath,
       env: cleanEnv,
       timeoutMs: state.config.cmdTimeoutMs,
+      activeRun,
     });
     if (guardRes.spawnError || guardRes.timedOut || guardRes.signal || guardRes.exitCode !== 0) {
       return rejectCandidate(
@@ -2901,10 +3231,12 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
 
     // Stage 5: Optional --parity-cmd.
     if (state.config.parityCmd !== null) {
+      throwIfInterrupted(activeRun);
       const parityRes = await runShellCommand(state.config.parityCmd, {
         cwd: state.worktreePath,
         env: cleanEnv,
         timeoutMs: state.config.cmdTimeoutMs,
+        activeRun,
       });
       if (parityRes.spawnError || parityRes.timedOut || parityRes.signal || parityRes.exitCode !== 0) {
         return rejectCandidate(
@@ -2919,8 +3251,10 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
     }
 
     // Stage 6: --bench-cmd screening (single-batch).
+    throwIfInterrupted(activeRun);
     const benchRes = await runBenchBatch(state.config, state.worktreePath, cleanEnv, {
       isLoop0: false,
+      activeRun,
     });
     metricMatchCount = benchRes.metricMatchCount ?? 0;
     if (metricMatchCount > 1) {
@@ -2955,6 +3289,7 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
     }
 
     // Stage 7: Direct winning commit without --no-verify.
+    throwIfInterrupted(activeRun);
     const preCommitHeadCheck = assertBranchAndHead(
       state.worktreePath,
       state.bestSha,
@@ -2976,32 +3311,27 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
     }
 
     // Pre-commit working-tree equality check via temp GIT_INDEX_FILE.
-    const tmpStage7 = fs.mkdtempSync(path.join(realpathNative(os.tmpdir()), 'hc-idx-'));
-    if (process.platform !== 'win32') {
-      fs.chmodSync(tmpStage7, 0o700);
-    }
     let postBenchTreeSha;
+    let commitEnv;
     try {
-      const idxEnv = buildCleanChildEnv(env, { GIT_INDEX_FILE: path.join(tmpStage7, 'index') });
-      runGit(['read-tree', state.bestSha], { cwd: state.worktreePath, env: idxEnv });
-      runGit(['add', '-A'], { cwd: state.worktreePath, env: idxEnv });
-      postBenchTreeSha = stripTrailingLineEnd(
-        runGit(['write-tree'], { cwd: state.worktreePath, env: idxEnv }).stdout,
-      ).trim();
-    } finally {
-      fs.rmSync(tmpStage7, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-    }
-    if (postBenchTreeSha !== candTreeSha) {
-      return rejectCandidate(
-        'GUARDRAIL_FAILED',
-        'POST_BENCH_TREE_MUTATED',
-        'Working tree changed during guardrail, parity, or benchmark execution.',
-      );
+      postBenchTreeSha = captureWorktreeTreeSha(state.worktreePath, state.bestSha, env);
+      if (postBenchTreeSha !== candTreeSha) {
+        return rejectCandidate(
+          'GUARDRAIL_FAILED',
+          'POST_BENCH_TREE_MUTATED',
+          'Working tree changed during guardrail, parity, or benchmark execution.',
+        );
+      }
+      runGit(['add', '-A'], { cwd: state.worktreePath, env: cleanEnv });
+      commitEnv = getCommitIdentityEnv(state.worktreePath, env);
+    } catch (err) {
+      if (err instanceof InterruptedError || activeRun?.interrupted) {
+        throw err;
+      }
+      return finishHalt('REVERT_FAILED', `Stage 7 git commit preparation failed: ${err.message}`);
     }
 
-    runGit(['add', '-A'], { cwd: state.worktreePath, env: cleanEnv });
     const commitMsg = `hill-climb(loop-${loopNum}): ${sanitizeCommitHypothesis(rawHypothesis)}`;
-    const commitEnv = getCommitIdentityEnv(state.worktreePath, env);
     const commitRes = runGitAllowAny(['commit', '-m', commitMsg], {
       cwd: state.worktreePath,
       env: commitEnv,
@@ -3015,26 +3345,34 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
       );
     }
 
-    const headTreeSha = stripTrailingLineEnd(
-      runGit(['rev-parse', '--verify', 'HEAD^{tree}'], {
-        cwd: state.worktreePath,
-        env: cleanEnv,
-      }).stdout,
-    ).trim();
-    if (headTreeSha !== candTreeSha) {
-      return rejectCandidate(
-        'GUARDRAIL_FAILED',
-        'COMMIT_HOOK_MUTATED',
-        'Commit hook modified the committed tree relative to the benchmarked tree.',
-      );
+    let headTreeSha;
+    let newBestSha;
+    try {
+      headTreeSha = stripTrailingLineEnd(
+        runGit(['rev-parse', '--verify', 'HEAD^{tree}'], {
+          cwd: state.worktreePath,
+          env: cleanEnv,
+        }).stdout,
+      ).trim();
+      if (headTreeSha !== candTreeSha) {
+        return rejectCandidate(
+          'GUARDRAIL_FAILED',
+          'COMMIT_HOOK_MUTATED',
+          'Commit hook modified the committed tree relative to the benchmarked tree.',
+        );
+      }
+      newBestSha = stripTrailingLineEnd(
+        runGit(['rev-parse', '--verify', 'HEAD'], {
+          cwd: state.worktreePath,
+          env: cleanEnv,
+        }).stdout,
+      ).trim();
+    } catch (err) {
+      if (err instanceof InterruptedError || activeRun?.interrupted) {
+        throw err;
+      }
+      return finishHalt('REVERT_FAILED', `Stage 7 post-commit verification failed: ${err.message}`);
     }
-
-    const newBestSha = stripTrailingLineEnd(
-      runGit(['rev-parse', '--verify', 'HEAD'], {
-        cwd: state.worktreePath,
-        env: cleanEnv,
-      }).stdout,
-    ).trim();
 
     const prevBestMedian = state.best.median;
     if (
@@ -3046,6 +3384,10 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
       resultFlags.push('IMPLAUSIBLE_JUMP');
     }
 
+    const acceptRefreshed = refreshSetupIgnoredFingerprint();
+    if (acceptRefreshed !== true) {
+      return acceptRefreshed;
+    }
     state.bestSha = newBestSha;
     state.best = { median: candMedian, sigma: candSigma };
     state.counters.acceptedLoops += 1;
@@ -3127,13 +3469,14 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
   }
 }
 
-async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceStopReason = null }) {
-  if (typeof flags['log-dir'] !== 'string' || flags['log-dir'].trim().length === 0) {
-    throw new GuardError('INVALID_ARGS', 'Required flag --log-dir <path> is missing.');
-  }
-  const logDir = path.resolve(cwd, flags['log-dir']);
+async function handleFinish(
+  flags,
+  { stdout, stderr, env, cwd, activeRun, forceStopReason = null, interruptedExit = false },
+) {
+  const logDir = resolveExistingLogDir(flags, cwd);
   const releaseLock = acquireLock(logDir, 'finish');
   activeRun.logDir = logDir;
+  const isInterrupted = forceStopReason === 'INTERRUPTED' || interruptedExit;
 
   try {
     const state = readState(logDir);
@@ -3145,13 +3488,55 @@ async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceS
       state.activeLoop = null;
     }
 
-    if (forceStopReason && state.stopReason !== 'TARGET_MET' && state.stopReason !== 'PATIENCE_EXHAUSTED' && state.stopReason !== 'MAX_LOOPS') {
+    if (
+      forceStopReason &&
+      state.stopReason !== 'TARGET_MET' &&
+      state.stopReason !== 'PATIENCE_EXHAUSTED' &&
+      state.stopReason !== 'MAX_LOOPS'
+    ) {
       state.stopReason = forceStopReason;
-    } else if (flags.abort && state.status !== 'STOPPED' && state.status !== 'HALTED' && state.status !== 'CLEANUP_INCOMPLETE') {
+    } else if (
+      flags.abort &&
+      state.status !== 'STOPPED' &&
+      state.status !== 'HALTED' &&
+      state.status !== 'CLEANUP_INCOMPLETE'
+    ) {
       state.stopReason = 'ABORTED';
     } else if (state.stopReason === null) {
       state.stopReason = 'ABORTED';
     }
+
+    const emitIncomplete = (message, manualCommands, nextStep, cleanupPath = state.worktreePath) => {
+      state.status = 'CLEANUP_INCOMPLETE';
+      state.haltCode = 'CLEANUP_INCOMPLETE';
+      writeStateAtomic(logDir, state);
+      const extra = {
+        status: 'CLEANUP_INCOMPLETE',
+        stopReason: state.stopReason,
+        haltCode: state.haltCode,
+        acceptedLoops: state.counters.acceptedLoops,
+        branch: state.branch,
+        branchDeleted: false,
+        logPath,
+        declaredPaths: state.config.declaredPaths ?? [],
+        cleanupPath,
+        manualCommands,
+        nextStep,
+        ...(isInterrupted ? { interrupted: true, signal: activeRun.signal } : {}),
+      };
+      const payload = buildJsonEnvelope({
+        check: CHECK_NAME,
+        status: 'CLEANUP_INCOMPLETE',
+        summary: `CLEANUP_INCOMPLETE: ${message}`,
+        base: state.baseSha,
+        head: state.bestSha,
+        findings: [{ code: 'CLEANUP_INCOMPLETE', path: cleanupPath, message }],
+        error: { code: 'CLEANUP_INCOMPLETE', message },
+        extra,
+      });
+      writeAndEmit(payload, stdout, stderr);
+      return EXIT_CODES.ERROR;
+    };
 
     // Validate containment and non-symlink before attempting removal.
     assertOutsidePath(state.worktreePath, [state.repoRoot, state.gitCommonDir, state.logDir], 'worktreePath');
@@ -3165,34 +3550,11 @@ async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceS
     }
 
     if (wtStat && wtStat.isSymbolicLink()) {
-      state.status = 'CLEANUP_INCOMPLETE';
-      state.haltCode = 'CLEANUP_INCOMPLETE';
-      writeStateAtomic(logDir, state);
-      const manualCommands = makeManualCleanupCommands(state.repoRoot, state.worktreePath);
-      const msg = `Refusing to remove symlinked worktree path "${state.worktreePath}".`;
-      const payload = buildJsonEnvelope({
-        check: CHECK_NAME,
-        status: 'CLEANUP_INCOMPLETE',
-        summary: `CLEANUP_INCOMPLETE: ${msg}`,
-        base: state.baseSha,
-        head: state.bestSha,
-        findings: [{ code: 'CLEANUP_INCOMPLETE', path: state.worktreePath, message: msg }],
-        error: { code: 'CLEANUP_INCOMPLETE', message: msg },
-        extra: {
-          status: 'CLEANUP_INCOMPLETE',
-          stopReason: state.stopReason,
-          acceptedLoops: state.counters.acceptedLoops,
-          branch: state.branch,
-          branchDeleted: false,
-          logPath,
-          declaredPaths: state.config.declaredPaths ?? [],
-          cleanupPath: state.worktreePath,
-          manualCommands,
-          nextStep: 'Inspect and remove the symlinked path manually, then re-run finish.',
-        },
-      });
-      writeAndEmit(payload, stdout, stderr);
-      return EXIT_CODES.ERROR;
+      return emitIncomplete(
+        `Refusing to remove symlinked worktree path "${state.worktreePath}".`,
+        makeManualCleanupCommands(state.repoRoot, state.worktreePath),
+        'Inspect and remove the symlinked path manually, then re-run finish.',
+      );
     }
 
     if (wtStat) {
@@ -3200,14 +3562,8 @@ async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceS
         cwd: state.repoRoot,
         env: cleanEnv,
       });
-      let stillThere = false;
-      try {
-        fs.lstatSync(state.worktreePath);
-        stillThere = true;
-      } catch (err) {
-        if (err?.code !== 'ENOENT') stillThere = true;
-      }
-      if (stillThere) {
+      const stillThere = entryExists(state.worktreePath);
+      if (stillThere && isSafeWorktreeRemovalTarget(state)) {
         try {
           fs.rmSync(state.worktreePath, {
             recursive: true,
@@ -3221,43 +3577,12 @@ async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceS
       }
     }
 
-    let wtStillPresent = false;
-    try {
-      fs.lstatSync(state.worktreePath);
-      wtStillPresent = true;
-    } catch (err) {
-      if (err?.code !== 'ENOENT') wtStillPresent = true;
-    }
-
-    if (wtStillPresent) {
-      state.status = 'CLEANUP_INCOMPLETE';
-      state.haltCode = 'CLEANUP_INCOMPLETE';
-      writeStateAtomic(logDir, state);
-      const manualCommands = makeManualCleanupCommands(state.repoRoot, state.worktreePath);
-      const msg = `Worktree could not be removed at "${state.worktreePath}".`;
-      const payload = buildJsonEnvelope({
-        check: CHECK_NAME,
-        status: 'CLEANUP_INCOMPLETE',
-        summary: `CLEANUP_INCOMPLETE: ${msg}`,
-        base: state.baseSha,
-        head: state.bestSha,
-        findings: [{ code: 'CLEANUP_INCOMPLETE', path: state.worktreePath, message: msg }],
-        error: { code: 'CLEANUP_INCOMPLETE', message: msg },
-        extra: {
-          status: 'CLEANUP_INCOMPLETE',
-          stopReason: state.stopReason,
-          acceptedLoops: state.counters.acceptedLoops,
-          branch: state.branch,
-          branchDeleted: false,
-          logPath,
-          declaredPaths: state.config.declaredPaths ?? [],
-          cleanupPath: state.worktreePath,
-          manualCommands,
-          nextStep: 'Run the manual cleanup commands, then re-run finish.',
-        },
-      });
-      writeAndEmit(payload, stdout, stderr);
-      return EXIT_CODES.ERROR;
+    if (entryExists(state.worktreePath)) {
+      return emitIncomplete(
+        `Worktree could not be removed at "${state.worktreePath}".`,
+        makeManualCleanupCommands(state.repoRoot, state.worktreePath),
+        'Run the manual cleanup commands, then re-run finish.',
+      );
     }
 
     // Only prune and remove wrapper dir once worktreePath is absent.
@@ -3268,10 +3593,15 @@ async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceS
     ]);
     runGitAllowAny(['worktree', 'prune'], { cwd: state.repoRoot, env: cleanEnv });
 
-    if (state.haltCode === 'CLEANUP_INCOMPLETE') {
+    if (state.stopReason === 'HALTED') {
+      state.status = 'HALTED';
+      if (state.haltCode === 'CLEANUP_INCOMPLETE') {
+        state.haltCode = null;
+      }
+    } else {
+      state.status = 'STOPPED';
       state.haltCode = null;
     }
-    state.status = state.stopReason === 'HALTED' ? 'HALTED' : 'STOPPED';
 
     const refCheck = runGitAllowAny(['show-ref', '--verify', '--quiet', `refs/heads/${state.branch}`], {
       cwd: state.repoRoot,
@@ -3287,9 +3617,16 @@ async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceS
           cwd: state.repoRoot,
           env: cleanEnv,
         });
-        if (delRes.status === 0) {
-          branchDeleted = true;
+        if (delRes.error || delRes.signal || delRes.status !== 0) {
+          const detail = (delRes.stderr || delRes.error?.message || '').trim();
+          return emitIncomplete(
+            `Failed to delete branch "${state.branch}"${detail ? `: ${detail}` : '.'}`,
+            [makeManualBranchDeleteCommand(state.repoRoot, state.branch)],
+            `Delete branch "${state.branch}" manually (ensure it is not checked out), then re-run finish.`,
+            null,
+          );
         }
+        branchDeleted = true;
       }
       nextStep = `No winning loops. Review experiment log: ${logPath}`;
     } else {
@@ -3303,19 +3640,32 @@ async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceS
 
     writeStateAtomic(logDir, state);
 
+    const summary =
+      state.counters.acceptedLoops === 0
+        ? `Finished with 0 accepted loops; branch ${branchDeleted ? 'deleted' : 'absent'}.`
+        : `Finished with ${state.counters.acceptedLoops} accepted loop(s) on ${state.branch}.`;
+
     const payload = buildJsonEnvelope({
       check: CHECK_NAME,
       status: state.status,
-      summary:
-        state.counters.acceptedLoops === 0
-          ? `Finished with 0 accepted loops; branch ${branchDeleted ? 'deleted' : 'absent'}.`
-          : `Finished with ${state.counters.acceptedLoops} accepted loop(s) on ${state.branch}.`,
+      summary: isInterrupted
+        ? `Interrupted${activeRun.signal ? ` (${activeRun.signal})` : ''}; ${summary}`
+        : summary,
       base: state.baseSha,
       head: state.bestSha,
       findings: [],
+      ...(isInterrupted
+        ? {
+            error: {
+              code: 'INTERRUPTED',
+              message: `Run interrupted${activeRun.signal ? ` by ${activeRun.signal}` : ''}; inline finish completed.`,
+            },
+          }
+        : {}),
       extra: {
         status: state.status,
         stopReason: state.stopReason,
+        haltCode: state.haltCode,
         acceptedLoops: state.counters.acceptedLoops,
         branch: state.branch,
         branchDeleted,
@@ -3324,20 +3674,18 @@ async function handleFinish(flags, { stdout, stderr, env, cwd, activeRun, forceS
         cleanupPath: null,
         manualCommands: [],
         nextStep,
+        ...(isInterrupted ? { interrupted: true, signal: activeRun.signal } : {}),
       },
     });
     writeAndEmit(payload, stdout, stderr);
-    return EXIT_CODES.OK;
+    return isInterrupted ? EXIT_CODES.ERROR : EXIT_CODES.OK;
   } finally {
     releaseLock();
   }
 }
 
 function handleStatus(flags, { stdout, stderr, cwd }) {
-  if (typeof flags['log-dir'] !== 'string' || flags['log-dir'].trim().length === 0) {
-    throw new GuardError('INVALID_ARGS', 'Required flag --log-dir <path> is missing.');
-  }
-  const logDir = path.resolve(cwd, flags['log-dir']);
+  const logDir = resolveExistingLogDir(flags, cwd);
   const state = readState(logDir);
   const logPath = path.join(state.logDir, LOG_FILENAME);
   const payload = buildJsonEnvelope({
@@ -3391,8 +3739,34 @@ export async function runCli(
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
 
+  let parsed = null;
+  const finishInterrupted = async () => {
+    const canFinishInline =
+      parsed?.subcommand !== 'finish' &&
+      activeRun.logDir &&
+      entryExists(path.join(activeRun.logDir, STATE_FILENAME));
+    if (canFinishInline) {
+      try {
+        return await handleFinish(
+          { 'log-dir': activeRun.logDir, abort: false },
+          { stdout, stderr, env, cwd, activeRun, forceStopReason: 'INTERRUPTED', interruptedExit: true },
+        );
+      } catch {
+        // Fall through to emitErrorResult so one JSON envelope is emitted.
+      }
+    }
+    return emitErrorResult(
+      CHECK_NAME,
+      new GuardError(
+        'INTERRUPTED',
+        `Run interrupted${activeRun.signal ? ` by ${activeRun.signal}` : ''}.`,
+      ),
+      { json: true, stdout, stderr, extra: { interrupted: true, signal: activeRun.signal } },
+    );
+  };
+
   try {
-    const parsed = preValidateAndParseSubcommandArgs(argv);
+    parsed = preValidateAndParseSubcommandArgs(argv);
     if (parsed.help) {
       stdout.write(USAGE);
       return EXIT_CODES.OK;
@@ -3420,23 +3794,16 @@ export async function runCli(
         throw new GuardError('INVALID_ARGS', `Unknown subcommand "${parsed.subcommand}".`);
     }
 
-    if (activeRun.interrupted && parsed.subcommand !== 'finish' && activeRun.logDir) {
-      return await handleFinish(
-        { 'log-dir': activeRun.logDir, abort: false },
-        { ...io, forceStopReason: 'INTERRUPTED' },
-      );
+    if (activeRun.interrupted) {
+      if (parsed.subcommand === 'finish') {
+        return EXIT_CODES.ERROR;
+      }
+      return await finishInterrupted();
     }
     return code;
   } catch (err) {
-    if (activeRun.interrupted && activeRun.logDir) {
-      try {
-        return await handleFinish(
-          { 'log-dir': activeRun.logDir, abort: false },
-          { stdout, stderr, env, cwd, activeRun, forceStopReason: 'INTERRUPTED' },
-        );
-      } catch {
-        // Fall through to emitErrorResult.
-      }
+    if (err instanceof InterruptedError || activeRun.interrupted) {
+      return await finishInterrupted();
     }
     return emitErrorResult(CHECK_NAME, err, { json: true, stdout, stderr });
   } finally {
