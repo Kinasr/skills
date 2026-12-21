@@ -875,7 +875,7 @@ describe('Author-Model trailers, repeatable --author-model, and diversity rules'
     assert.deepEqual(res.payload.reasons.map((r) => r.code), ['SAME_MODEL_FAMILY']);
   });
 
-  it('fails 2-provider when one commit is untrailered, caps untraileredCommitShas at 20, and fails untrailered without --host-model', async () => {
+  it('fails 2-provider diversity when one commit is untrailered', async () => {
     const { dir } = initRepo();
     writeFile(dir, 'src/a.txt', 'a\n');
     commitAll(dir, 'feat: delegated\n\nAuthor-Model: openai/o3');
@@ -893,6 +893,14 @@ describe('Author-Model trailers, repeatable --author-model, and diversity rules'
     assert.deepEqual(failTwoProv.payload.metrics.untraileredCommitShas, [untraileredSha]);
     assert.deepEqual(failTwoProv.payload.metrics.authorFamilies, ['anthropic', 'openai']);
     assert.deepEqual(failTwoProv.payload.reasons.map((r) => r.code), ['SAME_MODEL_FAMILY']);
+  });
+
+  it('fails INDETERMINATE_MODEL_FAMILY when an untrailered commit has no --host-model', async () => {
+    const { dir } = initRepo();
+    writeFile(dir, 'src/a.txt', 'a\n');
+    commitAll(dir, 'feat: delegated\n\nAuthor-Model: openai/o3');
+    writeFile(dir, 'src/b.txt', 'b\n');
+    const untraileredSha = commitAll(dir, 'fix: host edit without trailer');
 
     const noHostRes = await runCheckAutoMerge({
       base: 'main',
@@ -902,14 +910,16 @@ describe('Author-Model trailers, repeatable --author-model, and diversity rules'
     });
     assert.equal(noHostRes.exitCode, EXIT_CODES.FAIL);
     assert.equal(noHostRes.payload.metrics.untraileredCommitCount, 1);
+    assert.deepEqual(noHostRes.payload.metrics.untraileredCommitShas, [untraileredSha]);
     assert.deepEqual(noHostRes.payload.reasons.map((r) => r.code), ['INDETERMINATE_MODEL_FAMILY']);
+  });
 
-    // Verify untraileredCommitShas is capped at 20 entries.
+  it('caps untraileredCommitShas at the first 20 SHAs in git log order', async () => {
     const manyDir = initRepo().dir;
-    writeFile(manyDir, 'src/c.txt', '0\n');
+    const expectedShasNewestFirst = [];
     for (let i = 1; i <= 22; i += 1) {
       writeFile(manyDir, 'src/c.txt', `${i}\n`);
-      commitAll(manyDir, `chore: untrailered ${i}`);
+      expectedShasNewestFirst.unshift(commitAll(manyDir, `chore: untrailered ${i}`));
     }
     const manyRes = await runCheckAutoMerge({
       base: 'main',
@@ -919,7 +929,10 @@ describe('Author-Model trailers, repeatable --author-model, and diversity rules'
     });
     assert.equal(manyRes.exitCode, EXIT_CODES.OK);
     assert.equal(manyRes.payload.metrics.untraileredCommitCount, 22);
-    assert.equal(manyRes.payload.metrics.untraileredCommitShas.length, 20);
+    assert.deepEqual(
+      manyRes.payload.metrics.untraileredCommitShas,
+      expectedShasNewestFirst.slice(0, 20),
+    );
   });
 
   it('handles blank trailers, mixed valid+blank trailers, control chars, and simultaneous INDETERMINATE + SAME_MODEL_FAMILY', async () => {

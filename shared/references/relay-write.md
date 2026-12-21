@@ -42,7 +42,7 @@ Never forward `--lane <name>` to `relay.mjs` (project `.delegate/config.json` me
 **Pre/post `shared/scripts/security-guard.mjs` snapshots & lifetime:**
 
 - Capture `snapshot --mode write --cwd <target>` before dispatch and run `verify --mode write --snapshot <snap> --base <base> [--declared <p>...] --cwd <target> --json` after.
-- Targets: single unit uses `<repoRoot>` (`--base <baseSha>`); `--serial` uses `<repoRoot>` (`--base <unitBaseSha>`); parallel uses realpathed `<worktreePath>` (`--base <unitBaseSha>`).
+- Targets: single unit uses `<repoRoot>` (`--base <baseSha>`); `--serial` uses `<repoRoot>` (`--base <unitBaseSha>`); parallel uses realpathed `<worktreePath>` (`--base <unitBaseSha>`); `shared/references/land-loop.md` Phase 2/4.5 rework uses `<repoRoot>` (`--base <mergeBaseSha>`, capturing pre-dispatch `HEAD` and `headSymref` before dispatch).
 - Omit `--delete-snapshot` until final post-commit / conflict-retry verification; delete each unit's snapshot directory in `finally` at unit end.
 - Never run `shared/scripts/gate-hook.mjs` inside `os.tmpdir()` worktrees (run only per wave on `spec/<id>` and once in `shared/references/land-loop.md` Phase 0).
 
