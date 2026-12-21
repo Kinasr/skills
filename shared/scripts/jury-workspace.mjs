@@ -1719,12 +1719,14 @@ export async function verifySeat({
       throw new GuardError('INVALID_META', `Seat "${seat.seatId}" manifest must be a regular non-symlink file.`, EXIT_CODES.FAIL);
     }
     let realManifest;
+    let realRootNative;
     try {
       realManifest = realpathNative(absManifest);
+      realRootNative = realpathNative(realRoot);
     } catch (err) {
       throw new GuardError('INVALID_META', `Seat "${seat.seatId}" manifest cannot be resolved: ${err?.code ?? err?.message}`, EXIT_CODES.FAIL);
     }
-    if (!isInsideOrEqual(realManifest, realRoot) || foldCase(realManifest) === foldCase(realRoot)) {
+    if (!isInsideOrEqual(realManifest, realRootNative) || foldCase(realManifest) === foldCase(realRootNative)) {
       throw new GuardError('INVALID_META', `Seat "${seat.seatId}" manifest path escapes run root.`, EXIT_CODES.FAIL);
     }
 
