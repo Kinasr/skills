@@ -56,7 +56,7 @@ Pick one chain per feature and stay on it until the feature lands; never mix the
 ## Local Uninstall Checklist
 
 1. Back up, then remove any `kinasr-skills` copies of `setup-flow`, `triage`, `to-tickets`, `handoff`, `autopilot`, `implement`, `backlog-audit`, and `go-ahead` from `~/.claude/skills`, `~/.agents/skills`, and `~/.gemini/config/skills` (leave upstream `mattpocock/skills` copies intact).
-2. `claude plugin uninstall kinasr-skills@kinasr-skills`, and remove the agy plugin install (or delete `~/.gemini/config/plugins/kinasr-skills/`). Reinstall from the `0.7.0` release.
+2. `claude plugin uninstall kinasr-skills@kinasr-skills`, and remove the agy plugin install (or delete `~/.gemini/config/plugins/kinasr-skills/`). Reinstall from the latest release.
 3. Update the local Matt clone: `git -C ~/projects/mattpocock-skills pull --ff-only` on `main`.
 4. Check that each of those names now resolves only to Matt's copy (or to nothing).
 
@@ -372,7 +372,7 @@ Automated CI runs both commands across `ubuntu-latest`, `macos-latest`, and `win
 
 ## Release History
 
-- **Unreleased:** `/land` checks the diff against acceptance criteria during its cross-model review, and `/go-ahead` hands its approved criteria to it ([#80](https://github.com/Kinasr/skills/issues/80)).
+- **v0.7.1:** `/land` checks the diff against acceptance criteria during its cross-model review, and `/go-ahead` hands its approved criteria to it ([#80](https://github.com/Kinasr/skills/issues/80)).
 - **v0.7.0:** Removed the 7 superseded skills (`setup-flow`, `triage`, `to-tickets`, `handoff`, `autopilot`, `implement`, `backlog-audit`) to adopt `mattpocock/skills` upstream ([#51](https://github.com/Kinasr/skills/issues/51)), shrank the repo validator to planner-agnostic structural checks ([#52](https://github.com/Kinasr/skills/issues/52)), shipped Security Guard ([#53](https://github.com/Kinasr/skills/issues/53)), Test Guards replacing prose `tdd` rules ([#54](https://github.com/Kinasr/skills/issues/54)), `/land` ([#55](https://github.com/Kinasr/skills/issues/55), [#69](https://github.com/Kinasr/skills/issues/69)), slim `go-ahead` with `--implementer` delegate dispatch ([#56](https://github.com/Kinasr/skills/issues/56), [#72](https://github.com/Kinasr/skills/issues/72)), `/debate` ([#57](https://github.com/Kinasr/skills/issues/57)), `/jury` with non-git staging ([#44](https://github.com/Kinasr/skills/issues/44), [#71](https://github.com/Kinasr/skills/issues/71)), and `/hill-climb` ([#45](https://github.com/Kinasr/skills/issues/45), [#73](https://github.com/Kinasr/skills/issues/73)), migrated this repo onto `mattpocock/skills` docs/labels ([#59](https://github.com/Kinasr/skills/issues/59)), and added the uninstall checklist, `@AGENTS.md` recipe, planning chains, and Environment Doctor & Repo Migration prompt.
 
 ---
