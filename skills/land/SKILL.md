@@ -22,7 +22,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
 | `--merge-strategy <method>` | `merge` \| `squash` \| `rebase` | Overrides automatic non-interactive merge-strategy selection. |
 | `--declared <path>` | repeatable string (`[]`) | Explicit user-supplied Sensitive Set path (still disqualifies `--auto-merge`). |
 | `--author-model <id>` | repeatable string (`[]`) | Unions supplied model IDs with `Author-Model:` trailers across `<mergeBaseSha>..HEAD` (never overrides or erases commit trailers; untrailered commits still add `--host-model`). Reject empty, whitespace-only, or flag-like values with `HALTED_GUARD`. |
-| `--issue <N>` | positive integer (optional) | Links a numeric GitHub issue on `origin` for `Closes #<N>`, `bug` label lookup, and escalation comments. |
+| `--issue <N>` | positive integer (optional) | Links a numeric GitHub issue on `origin` for `Closes #<N>`, `bug` label lookup, escalation comments, and acceptance criteria read from an explicit section of the issue body (confirmed once before review). |
 
 ## Preflight & Plugin-Root Check
 
@@ -48,6 +48,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
    - `baseBranch`: `--base` value (if provided)
    - `closeRefs`: `["Closes #<N>"]` when `--issue <N>` is supplied, else `[]`
    - `issueNumber`: validated positive integer from `--issue` (reject cross-repo `owner/repo#N`)
+   - `criteriaFromIssue`: `true` when `--issue <N>` is supplied, else `false` (standalone `/land` never sets `acceptanceCriteria[]` itself)
    - `draftMode`: `"skip-draft"` if `--skip-draft`, else `"draft"`
    - `autoMergeRequested`: boolean from `--auto-merge`
    - `bugMode`: `"force"` if `--bug`, else `"auto"`
@@ -67,4 +68,5 @@ At exit, print one concise Landing Receipt containing:
 - Guard exit codes (`security-guard`, `gate-hook`, `check-test-removal`, `check-bug-repro`, `check-source-without-tests`)
 - Author provenance (`authorModels[]` with `provenanceSource: trailer | cli | host-default`, `authorFamilies`, `untraileredCommitCount`, and bounded `untraileredCommitShas` when non-zero)
 - Review passes table (`pass`, `modelId`, `family`, `fallback`, `reviewedSha`, `P0/P1/P2/P3`)
+- Acceptance criteria when supplied or requested (`criteriaStatus`, `met` / `unmet` / `unverifiable` counts, and each `unmet` or `unverifiable` item)
 - CI summary, `check-auto-merge.mjs` `{ eligible, reasons }`, `P2/P3` follow-up issue recommendations, and the next user action

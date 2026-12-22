@@ -17,6 +17,17 @@
 * **Additive `schema: 1` metrics:** Preserves `hostFamily`, `reviewerFamily`, and `checks.modelFamily` while adding `authorFamilies`, `untraileredCommitCount`, `authorModels` (`provenanceSource`: `trailer | cli | host-default`), and bounded `untraileredCommitShas`.
 * **Stale `--exact-base` references:** Original `#55` lines `191` and `235` show `--base <mergeBaseSha> --exact-base`; Phase 5.2 now invokes `--base origin/<baseBranch>` with repeatable `--author-model` when supplied (see [`go-ahead-implementer.md`](go-ahead-implementer.md) Phase 2).
 
+## `#80` Addendum
+
+`Kinasr/skills#80` adds optional acceptance-criteria verification to the existing review passes. This `#55` record stays historical, with these items updated by `#80`:
+
+* **Caller Contract (§3.1):** Adds `acceptanceCriteria[]` (`{ unitId, criteria[] }[]`) and `criteriaFromIssue` (`true` only for standalone `/land --issue <N>`). With neither, landing is unchanged.
+* **Standalone sourcing:** `/land --issue <N>` reads criteria only from an explicit `Acceptance Criteria` section and asks for one confirmation, because an `unmet` criterion can trigger code edits and standalone `/land` has no approval gate. There is no `--plan` or `--criteria` flag; `/go-ahead` already covers plan files.
+* **Verdict (§3.4):** Adds `criteriaReport[]`, required only when criteria are supplied, with exactly one `met` / `unmet` / `unverifiable` entry per criterion. `findings[]` alone cannot express `met` or `unverifiable`. Each `unmet` entry needs a matching `P1`, so the fix loop, escalation, and pass limits are unchanged.
+* **Auto-merge:** Any `unverifiable` criterion ends an `--auto-merge` run as `READY_HANDOFF`. The host enforces this in Phase 5.1; `shared/scripts/check-auto-merge.mjs` is unchanged because it reads only repository state and model IDs.
+* **CI-fix confirmatory review:** Rechecks the same criteria before pushing.
+* **PR output:** Results go in the single consolidated PR comment, not the PR body, so criteria text cannot supply a `Test-Removal:` line to `shared/scripts/check-test-removal.mjs`.
+
 ## Overview
 
 `/land` is a user-invoked skill (`skills/land/SKILL.md`, 65–80 lines, `disable-model-invocation: true`) backed by a shared protocol reference (`shared/references/land-loop.md`) and a zero-dependency Node.js 20+ CLI (`shared/scripts/check-auto-merge.mjs` with unit tests) in `Kinasr/skills`. It finishes delivery on a single final branch—either a standalone feature/bug branch or an assembled `spec/<id>` branch produced by `go-ahead` ([Issue #56](https://github.com/Kinasr/skills/issues/56))—without requiring an issue tracker or naming any planner.
