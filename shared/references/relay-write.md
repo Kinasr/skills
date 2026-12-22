@@ -1,6 +1,6 @@
 # Write-Mode Relay Execution & Post-Run Verification
 
-Shared contract for single-invocation write dispatch across the four allowed delegates (`claude` / `claude-delegate`, `codex` / `codex-delegate`, `agy` / `agy-delegate`, `opencode` / `opencode-delegate`). This four-delegate allowlist stays local to this file so `shared/references/delegate-discovery.md` remains unchanged.
+Shared contract for single-invocation write dispatch across the four allowed delegates (`claude` / `claude-delegate`, `codex` / `codex-delegate`, `agy` / `agy-delegate`, `opencode` / `opencode-delegate`). `shared/references/delegate-discovery.md` §5 decides whether a delegate is used at all; this file covers how to run it.
 
 **Documented contract source:** Installed v0.5.0 `delegate-setup` (`delegate-setup/scripts/config.mjs`, `delegate-setup/scripts/lane.mjs`, `delegate-setup/scripts/implementers.mjs`) and `claude-delegate/scripts/relay.mjs`, `codex-delegate/scripts/relay.mjs`, `agy-delegate/scripts/relay.mjs`, and `opencode-delegate/scripts/relay.mjs`. For config loading, fail-closed errors, auth probes, and `model` logging caveats, follow `shared/references/delegate-discovery.md` §1–§2 (plus §3–§4) instead of duplicating them here.
 
@@ -16,6 +16,8 @@ Each delegate uses its own resume flag/ID, artifact path, and write-mode constra
 | `opencode-delegate` | `--session <result.sessionId>` | `eventsPath` | Fresh run without `--model` exits `2`; 2.x uses `provider/model#variant` and rejects combining `--variant` with `#variant` (drop lane `variant` when `--implementer-model` contains `#`) `[⏳ ACK]`; always re-pass `--model` on resume (omitting it yields `model: null`) `[⏳ ACK]`; `--auto` is enabled by default in the `build` agent; emits `status: "stalled"`. |
 
 ## 2. Isolated `lane:<name>` Expansion (Before Branching)
+
+Applies to `--implementer lane:<name>`, to a lane named by an implementer preference, and to the default `implementer` lane once `shared/references/delegate-discovery.md` §5 finds it present. Read-only reviewer and debater lanes follow §5 there instead.
 
 Never forward `--lane <name>` to `relay.mjs` (project `.delegate/config.json` merges and linked `os.tmpdir()` worktrees break trust lookup). Validate `<name>` against `/^[A-Za-z0-9][A-Za-z0-9._-]*$/` and resolve once:
 
@@ -46,11 +48,11 @@ Never forward `--lane <name>` to `relay.mjs` (project `.delegate/config.json` me
 - Omit `--delete-snapshot` until final post-commit / conflict-retry verification; delete each unit's snapshot directory in `finally` at unit end.
 - Never run `shared/scripts/gate-hook.mjs` inside `os.tmpdir()` worktrees (run only per wave on `spec/<id>` and once in `shared/references/land-loop.md` Phase 0).
 
-**`model: null` inference rules:**
+**`model: null` inference rules** (conditions in `shared/references/delegate-discovery.md` §4):
 
-- `claude-delegate` with `result.json` `model: null` -> infer `claude-default` only when `ANTHROPIC_BASE_URL`, `ANTHROPIC_MODEL`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`, and `ANTHROPIC_DEFAULT_*_MODEL` are unset or empty/whitespace-only; else fail Row 4 (`HALTED_GUARD`).
-- `codex-delegate` with `result.json` `model: null` -> infer `codex-default` only when `OPENAI_BASE_URL` and `OPENAI_MODEL` are unset or empty/whitespace-only; else fail Row 4 (`HALTED_GUARD`).
-- `agy-delegate` and `opencode-delegate` -> halt at Phase 2 if no explicit or lane-resolved model exists; if runtime `result.json` still returns `model: null`, fail Row 4 (`HALTED_GUARD`).
+- `claude-delegate` with `result.json` `model: null` -> infer `claude-default` when allowed; else fail Row 4 (`HALTED_GUARD`).
+- `codex-delegate` with `result.json` `model: null` -> infer `codex-default` when allowed; else fail Row 4 (`HALTED_GUARD`).
+- `agy-delegate` and `opencode-delegate` -> halt at Phase 2 if no explicit, preferred, or lane-resolved model exists; if runtime `result.json` still returns `model: null`, fail Row 4 (`HALTED_GUARD`).
 
 ## 4. Ordered, Mutually Exclusive Terminal Dispositions
 

@@ -18,7 +18,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
 | `--bug` | boolean (`false`) | Forces `check-bug-repro.mjs` (`bugMode: "force"`). |
 | `--base <branch>` | string (auto) | Overrides `origin/HEAD` or the local default branch. |
 | `--gate <cmd>` | string (optional) | Passed as `--cmd` to `gate-hook.mjs run`. |
-| `--reviewer <delegate>` | string (optional) | Requests a specific installed delegate; fails closed if missing or unauthenticated. |
+| `--reviewer <delegate>` | string (optional) | Requests a specific installed delegate; fails closed if missing or unauthenticated. When omitted, the reviewer follows `../../shared/references/delegate-discovery.md` §5. |
 | `--merge-strategy <method>` | `merge` \| `squash` \| `rebase` | Overrides automatic non-interactive merge-strategy selection. |
 | `--declared <path>` | repeatable string (`[]`) | Explicit user-supplied Sensitive Set path (still disqualifies `--auto-merge`). |
 | `--author-model <id>` | repeatable string (`[]`) | Unions supplied model IDs with `Author-Model:` trailers across `<mergeBaseSha>..HEAD` (never overrides or erases commit trailers; untrailered commits still add `--host-model`). Reject empty, whitespace-only, or flag-like values with `HALTED_GUARD`. |
@@ -67,6 +67,7 @@ At exit, print one concise Landing Receipt containing:
 - `prUrl`, `baseRef`, `mergeBaseSha`, `finalHeadSha`
 - Guard exit codes (`security-guard`, `gate-hook`, `check-test-removal`, `check-bug-repro`, `check-source-without-tests`)
 - Author provenance (`authorModels[]` with `provenanceSource: trailer | cli | host-default`, `authorFamilies`, `untraileredCommitCount`, and bounded `untraileredCommitShas` when non-zero)
+- Reviewer `reviewerSource` (`explicit`, `preference`, `lane`, or `host`), `reviewerLane` when a lane was used, and skipped lanes with reasons
 - Review passes table (`pass`, `modelId`, `family`, `fallback`, `reviewedSha`, `P0/P1/P2/P3`)
 - Acceptance criteria when supplied or requested (`criteriaStatus`, `met` / `unmet` / `unverifiable` counts, and each `unmet` or `unverifiable` item)
 - CI summary, `check-auto-merge.mjs` `{ eligible, reasons }`, `P2/P3` follow-up issue recommendations, and the next user action

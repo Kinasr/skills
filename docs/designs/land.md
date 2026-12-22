@@ -28,6 +28,17 @@
 * **CI-fix confirmatory review:** Rechecks the same criteria before pushing.
 * **PR output:** Results go in the single consolidated PR comment, not the PR body, so criteria text cannot supply a `Test-Removal:` line to `shared/scripts/check-test-removal.mjs`.
 
+## `#83` Addendum
+
+`Kinasr/skills#83` gives the reviewer a fixed selection order, defined once in [delegate-discovery.md](../../shared/references/delegate-discovery.md) §5 and shared with `/debate` and `/go-ahead`. This `#55` record stays historical, with these items updated by `#83`:
+
+* **Reviewer order:** `--reviewer`, then a written reviewer preference, then the `review` and `debate` lanes, then a fresh-context host subagent with a warning. A delegate that is only installed is never picked automatically, because it could send the diff to a provider the user did not choose.
+* **Written preference:** Repository instruction files are read from `<mergeBaseSha>`, so the branch under review cannot choose its own reviewer. A same-family preference is followed and disclosed.
+* **Same-family fallback (§3.4):** No longer requires that zero different-family delegates are installed. Any reviewer whose family is unknown or in `authorFamilies` sets `sameFamilyFallback = true`, which still disables `--auto-merge` and ends as `READY_HANDOFF`.
+* **Host subagents:** A host without fresh-context subagents halts only when the host subagent is the chosen reviewer.
+* **Phase 1 order:** `authorFamilies` is now derived before the reviewer is chosen, because lanes are checked against it.
+* **Landing Receipt:** Adds `reviewerSource`, `reviewerLane`, and skipped lanes with reasons.
+
 ## Overview
 
 `/land` is a user-invoked skill (`skills/land/SKILL.md`, 65–80 lines, `disable-model-invocation: true`) backed by a shared protocol reference (`shared/references/land-loop.md`) and a zero-dependency Node.js 20+ CLI (`shared/scripts/check-auto-merge.mjs` with unit tests) in `Kinasr/skills`. It finishes delivery on a single final branch—either a standalone feature/bug branch or an assembled `spec/<id>` branch produced by `go-ahead` ([Issue #56](https://github.com/Kinasr/skills/issues/56))—without requiring an issue tracker or naming any planner.
