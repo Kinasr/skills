@@ -30,7 +30,7 @@ Halt explicitly and surface the exact error — **never** silently substitute a 
 - `projectPresent !== false` (a parent `.delegate/config.json` leaked into the load).
 - `lanes` is empty when a configured fleet lane is required.
 
-Role selection in §5, and listing choices for the user in `/jury` and `/hill-climb`, never require a lane: there, an absent `delegate-setup` skill or an empty `lanes` map means "no lanes", while every other failure above still halts.
+Role selection in §5, and choosing seats or an editor in `/jury` (with or without `--judges`) and `/hill-climb`, do not require a lane unless the user named one: there, an absent `delegate-setup` skill or an empty `lanes` map means "no lanes", while every other failure above still halts.
 
 ## 3. Discover Installed `*-delegate` Skills & Verify Auth
 
