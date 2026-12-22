@@ -6,6 +6,14 @@
 
 --------------------------------------------------------------------------------
 
+## `#83` Addendum
+
+`Kinasr/skills#83` lets a written implementer preference or the default `implementer` lane choose the delegate when `--implementer` is omitted. This `#72` record stays historical, with these items updated by `#83`:
+
+* **Default:** Host-native execution applies only when no flag, preference, or `implementer` lane is found. The order lives in [delegate-discovery.md](../../shared/references/delegate-discovery.md) §5, which `#72` had left unchanged.
+* **Same rules for every source:** A delegate chosen by preference or lane gets the same Approval Gate checks, `shared/references/relay-write.md` dispatch rules, and `Author-Model:` trailers as one passed with `--implementer`. The `implementer` lane still rejects `readOnly: true`.
+* **`model: null` inference:** The `claude-default` / `codex-default` conditions moved to `delegate-discovery.md` §4 so read-only roles use them too. `relay-write.md` keeps the halt behavior.
+
 ## Overview
 
 This design adds optional `--implementer <delegate|lane:<name>>` and `--implementer-model <model>` flags to `/go-ahead` so an external CLI delegate (`claude-delegate`, `codex-delegate`, `agy-delegate`, or `opencode-delegate`) can execute work units through a new Markdown-only shared protocol (`shared/references/relay-write.md`). Host-native execution remains the default when `--implementer` is omitted.

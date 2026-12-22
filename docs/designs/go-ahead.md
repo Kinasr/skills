@@ -22,6 +22,14 @@
 * **Caller Contract handoff (§5):** Adds `acceptanceCriteria[]`, limited to the sanitized criteria approved at the Upfront Approval Gate for units integrated in this run (never skipped or open-PR children).
 * **Parent spec criteria:** Full spec runs close the parent issue, so its own explicit `Acceptance Criteria` section is also shown at the gate and passed under the parent's `unitId`. Partial spec runs leave the parent open and do not pass them. They are run-level criteria, not a work unit, so the 6-field schema is unchanged.
 
+## `#83` Addendum
+
+`Kinasr/skills#83` chooses the implementer and the reviewer with the shared order in [delegate-discovery.md](../../shared/references/delegate-discovery.md) §5. This `#56` record stays historical, with these items updated by `#83`:
+
+* **Implementer:** Without `--implementer`, a written implementer preference or the `implementer` lane can choose a delegate. With neither, the run stays host-native.
+* **Upfront Approval Gate (§2):** Shows delegate, model, source, and warnings for both roles, and halts there when a chosen delegate is unavailable. The user can switch the implementer back to the host. Repository instruction files are read from the tip of the base branch.
+* **Landing handoff (§5):** `explicitReviewer` still carries only the `--reviewer` value. The gate's reviewer is a prediction from expected author families; if landing resolves another one, the run says so and continues.
+
 ## Overview
 
 `go-ahead` (`skills/go-ahead/SKILL.md`, targeting ~100 lines and staying within the 120-line warning threshold, `disable-model-invocation: true`) replaces the deprecated v0.2.0 wave orchestrator in `Kinasr/skills` and deletes its three files under `skills/go-ahead/references/`. It adds one shared contract, `shared/references/work-unit.md`, and finishes every completed branch through `shared/references/land-loop.md` (shipped in `#55` at `HEAD = 86916dc`, alongside `/debate` from `#57`).
