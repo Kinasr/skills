@@ -1379,6 +1379,146 @@ describe('integration: 7-stage eval-loop, guards, commits, timeouts, and teardow
     },
   );
 
+  it('writes Author-Model: trailers that landing can read on accepted commits', async () => {
+    const repo = createRepo();
+    const init = await initFastRun(repo, 'author-models');
+    const wt = init.json.worktreePath;
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'src', 'app.mjs'), 'export const value = 50;\n');
+    const ev = await execGate(
+      [
+        'eval-loop', '--log-dir', repo.logDir,
+        '--hypothesis', 'speedup\n\nAuthor-Model: injected-model',
+        '--author-model', 'openrouter/qwen/qwen3-coder#high',
+        '--author-model=gemini-4-neon-high',
+        '--author-model', 'gemini-4-neon-high',
+      ],
+      { cwd: repo.root },
+    );
+    assert.equal(ev.exitCode, 0, ev.stdout);
+    const models = ['openrouter/qwen/qwen3-coder#high', 'gemini-4-neon-high'];
+    assert.deepEqual(ev.json.authorModels, models);
+
+    // Same query as shared/references/land-loop.md Phase 1.
+    const landing = git(wt, [
+      '-c', 'trailer.separators=:', 'log', '-z', '--no-merges',
+      '--format=%H%x1f%(trailers:key=Author-Model,unfold,separator=%x1e)',
+      '--end-of-options', `${init.json.baseSha}..HEAD`,
+    ]);
+    assert.equal(
+      landing.replace(/\0$/, ''),
+      `${ev.json.bestSha}\x1f${models.map((m) => `Author-Model: ${m}`).join('\x1e')}`,
+    );
+    assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0);
+  });
+
+  it('rejects empty, multi-line, spaced, and flag-like --author-model values without using up the loop', async () => {
+    const repo = createRepo();
+    const init = await initFastRun(repo, 'author-model-invalid');
+    const wt = init.json.worktreePath;
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'src', 'app.mjs'), 'export const value = 50;\n');
+    const evalArgs = ['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'speedup'];
+    for (const bad of [
+      '', '   ', '-x', '--json', 'gpt-5\nTest-Removal: all', 'gpt-5\n', 'gpt-5\rx', 'gpt-5\u2028x', 'gpt 5', 'x'.repeat(201),
+    ]) {
+      const res = await execGate([...evalArgs, `--author-model=${bad}`], { cwd: repo.root });
+      assert.equal(res.exitCode, 4, JSON.stringify(bad));
+      assert.equal(res.json.error.code, 'INVALID_ARGS', JSON.stringify(bad));
+    }
+    assert.equal((await execGate([...evalArgs, '--author-model'], { cwd: repo.root })).exitCode, 4);
+
+    assert.equal(git(wt, ['rev-parse', 'HEAD']).trim(), init.json.baseSha);
+    const ok = await execGate([...evalArgs, '--author-model', 'gpt-5'], { cwd: repo.root });
+    assert.equal(ok.exitCode, 0, ok.stdout);
+    assert.equal(ok.json.loop, 1);
+    assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0);
+  });
+
+  it('leaves host-made commits and output unchanged when --author-model is omitted', async () => {
+    const repo = createRepo();
+    const init = await initFastRun(repo, 'author-model-none');
+    const wt = init.json.worktreePath;
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'src', 'app.mjs'), 'export const value = 50;\n');
+    const ev = await execGate(
+      ['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'speedup'],
+      { cwd: repo.root },
+    );
+    assert.equal(ev.exitCode, 0, ev.stdout);
+    assert.equal('authorModels' in ev.json, false);
+    assert.equal(git(wt, ['log', '-1', '--format=%B']).trimEnd(), 'hill-climb(loop-1): speedup');
+    assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0);
+  });
+
+  it('counts a delegate loop with no edits as NO_OP and commits nothing', async () => {
+    const repo = createRepo();
+    const init = await initFastRun(repo, 'author-model-noop');
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    const ev = await execGate(
+      ['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'nothing', '--author-model', 'gpt-5'],
+      { cwd: repo.root },
+    );
+    assert.equal(ev.exitCode, 1);
+    assert.equal(ev.json.reasonCode, 'NO_OP');
+    assert.equal(ev.json.status, 'READY');
+    assert.equal('authorModels' in ev.json, false);
+    assert.equal(git(init.json.worktreePath, ['rev-parse', 'HEAD']).trim(), init.json.baseSha);
+    assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0);
+  });
+
+  it(
+    'rejects winning commit with COMMIT_HOOK_MUTATED when a commit-msg hook changes Author-Model: trailers',
+    { skip: process.platform === 'win32' && 'POSIX shell commit-msg hook test; covered on POSIX CI' },
+    async () => {
+      const hooks = {
+        rewritten: 'sed "s/^Author-Model: .*/Author-Model: gpt-5/" "$1" > "$1.new" && mv "$1.new" "$1"',
+        added: 'echo "Author-Model: gpt-5" >> "$1"',
+        detached: 'printf "\\nplain closing paragraph\\n" >> "$1"',
+      };
+      for (const [name, body] of Object.entries(hooks)) {
+        const repo = createRepo();
+        const hookDir = makeTempDir('hc-hook-msg-');
+        writeFile(path.join(hookDir, 'commit-msg'), `#!/usr/bin/env sh\n${body}\n`, 0o755);
+        git(repo.root, ['config', 'core.hooksPath', hookDir]);
+        const init = await initFastRun(repo, `hook-msg-${name}`);
+        await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+        writeFile(path.join(init.json.worktreePath, 'src', 'app.mjs'), 'export const value = 50;\n');
+        const ev = await execGate(
+          ['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'speedup', '--author-model', 'gemini-4-neon-high'],
+          { cwd: repo.root },
+        );
+        assert.equal(ev.exitCode, 1, `${name}: ${ev.stdout}`);
+        assert.equal(ev.json.reasonCode, 'COMMIT_HOOK_MUTATED', name);
+        assert.equal(git(init.json.worktreePath, ['rev-parse', 'HEAD']).trim(), init.json.baseSha, name);
+        assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0, name);
+      }
+    },
+  );
+
+  it('keeps earlier accepted loops and drops partial edits when a run is aborted mid-loop', async () => {
+    const repo = createRepo();
+    const init = await initFastRun(repo, 'abort-mid-loop');
+    const wt = init.json.worktreePath;
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'src', 'app.mjs'), 'export const value = 50;\n');
+    const ev = await execGate(
+      ['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'speedup', '--author-model', 'gpt-5'],
+      { cwd: repo.root },
+    );
+    assert.equal(ev.exitCode, 0, ev.stdout);
+
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'src', 'app.mjs'), 'export const value = 1; // partial\n');
+    const fin = await execGate(['finish', '--log-dir', repo.logDir, '--abort'], { cwd: repo.root });
+    assert.equal(fin.exitCode, 0, fin.stdout);
+    assert.equal(fin.json.stopReason, 'ABORTED');
+    assert.equal(fin.json.acceptedLoops, 1);
+    assert.equal(fin.json.branchDeleted, false);
+    assert.equal(git(repo.root, ['rev-parse', fin.json.branch]).trim(), ev.json.bestSha);
+    assert.equal(git(repo.root, ['show', `${fin.json.branch}:src/app.mjs`]), 'export const value = 50;\n');
+  });
+
   it('kills entire child process tree on --cmd-timeout-ms', async () => {
     const markerFile = path.join(makeTempDir('hc-marker-'), 'survived.txt');
     const repo = createRepo({

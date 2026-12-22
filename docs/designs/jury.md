@@ -6,6 +6,17 @@
 
 ---
 
+## `#84` Addendum
+
+`Kinasr/skills#84` makes the user choose the whole panel on every run. This `#44` record stays historical, with these items updated by `#84`:
+
+* **Seat assembly (§3.3):** Without `--judges`, `/jury` asks how many judges (`2`-`5`) and the runner, model, and effort of each one. There is no default count. Auto-discovery of a default panel and automatic host-subagent fill-in are removed, because they could spend money or send content to a provider the user did not choose.
+* **`--judges`:** Counts as the user's answer, so the panel is not asked again. Only a model that is missing and that the CLI cannot run without is asked for.
+* **No defaults from configuration:** Lanes are shortcuts the user can pick, never a preselection. Written preferences and the shared selection order in [delegate-discovery.md](../../shared/references/delegate-discovery.md) §5 do not apply. Lane options such as `readOnly: true` follow the read-only lane rules there.
+* **Repeated CLIs:** Several seats may use the same CLI with different models. Shared or unknown families are flagged before approval with the existing diversity badges.
+* **Host subagents (CUJ 3):** A choice for any number of seats instead of a fallback. Their serial, read-only, and disclosure rules are unchanged.
+* **Halts:** The run stops before any workspace exists when the host cannot ask, fewer than `2` seats can be formed, or a chosen CLI is missing or logged out. Nothing is substituted.
+
 ## Overview
 
 `/jury` is a user-invoked, tracker-optional, planner-agnostic skill (`skills/jury/SKILL.md`, `<= 120` lines, `disable-model-invocation: true`, plus `artifact-mode.md` and `judge-schema.md`) backed by two Node.js 20+ CLI helpers with zero external (npm) dependencies (`shared/scripts/verify-citations.mjs` and `shared/scripts/jury-workspace.mjs`, with cross-OS unit tests) in `Kinasr/skills`. It dispatches `2` to `5` independent fresh-context judges (default `3`) in parallel to review a committed git artifact or stress-test a raw idea, returning findings grounded in deterministic citation verification and transparent agreement counts—with zero numeric scores and no host merit ruling.
