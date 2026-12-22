@@ -30,7 +30,7 @@ Halt explicitly and surface the exact error — **never** silently substitute a 
 - `projectPresent !== false` (a parent `.delegate/config.json` leaked into the load).
 - `lanes` is empty when a configured fleet lane is required.
 
-Role selection in §5 never requires a lane: there, an absent `delegate-setup` skill or an empty `lanes` map means "no lanes", while every other failure above still halts.
+Role selection in §5, and choosing seats or an editor in `/jury` (with or without `--judges`) and `/hill-climb`, do not require a lane unless the user named one: there, an absent `delegate-setup` skill or an empty `lanes` map means "no lanes", while every other failure above still halts.
 
 ## 3. Discover Installed `*-delegate` Skills & Verify Auth
 
@@ -56,7 +56,7 @@ Model inference when no model was requested (`model: null`), used for every role
 
 ## 5. Choose One Delegate for a Role
 
-This is the only definition of the selection order. `/land`, `/go-ahead`, and `/debate` apply it for the roles below. `/jury` and `/hill-climb` do not use it.
+This is the only definition of the selection order. `/land`, `/go-ahead`, and `/debate` apply it for the roles below. `/jury` and `/hill-climb` do not use it: they ask the user on every run.
 
 | Role | 1. Flag | 2. Written preference | 3. Lanes, in order | 4. Otherwise |
 | --- | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ Load the config with §1 and §2. If no `delegate-setup` directory exists in any
 - **Reviewer and debater lanes** qualify only when their model family is known and is not an author family. If a lane is absent or does not qualify, report the lane and the reason, then try the next one. When the author's own family is unknown, a lane with a known family qualifies, but disclose that a cross-model review cannot be confirmed.
 - **The `implementer` lane** may use any family, including the host's. When it is present, resolve it with `shared/references/relay-write.md` §2, exactly like `--implementer lane:implementer`.
 
-**Options on a reviewer or debater lane.** These runs are always `relay.mjs --read-only`, so the write-mode lane rules do not apply:
+**Options on a reviewer or debater lane.** These runs are always `relay.mjs --read-only`, so the write-mode lane rules do not apply. A lane the user chose for a `/jury` seat follows the same option rules:
 
 - Pass the lane's `model`, `effort`, `variant`, and `timeout` as explicit flags. Never forward `--lane`.
 - Accept `readOnly: true`, `sandbox: "read-only"`, and `agent: "plan"`, and do not forward them, because `--read-only` already covers them. Do not forward `sandbox: "workspace-write"` either.

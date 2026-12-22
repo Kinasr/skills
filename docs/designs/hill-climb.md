@@ -6,6 +6,19 @@
 
 --------------------------------------------------------------------------------
 
+## `#84` Addendum
+
+`Kinasr/skills#84` lets the user choose who makes the edits. This `#45` record stays historical, with these items updated by `#84`:
+
+* **Editor choice (§3):** The Pre-Loop Approval Gate asks on every run, before `init`, whether the host agent or exactly one delegate edits for the whole run. Lanes are shortcuts only, and no lane, written preference, or installed CLI is preselected. The run halts if the host cannot ask or the chosen CLI is unavailable.
+* **Allowed delegates:** The four in [relay-write.md](../../shared/references/relay-write.md), with a model whose family is known or can be inferred. The gate shows the maximum number of sessions, which is `--max-loops`.
+* **Delegate loops:** Each loop is a fresh session inside the isolated worktree. Its brief never contains the log directory or the snapshot path, and its summary becomes the loop's hypothesis as untrusted text.
+* **Differences from the write-mode relay contract:** `eval-loop`'s own snapshot and `HEAD` checks are the security check, and a completed session with no edits is a non-winning `NO_OP` loop instead of a halt.
+* **Failed sessions:** Partial edits are never evaluated and the host does not take over. The orchestrator verifies the loop's snapshot, then runs `finish --abort`, which keeps earlier accepted loops.
+* **`eval-loop --author-model <id>` (§2, §6 Stage 7):** Optional and repeatable. Accepted commits get one `Author-Model:` trailer per distinct value, and the JSON output adds `authorModels`. Values must be single-line model IDs without spaces, or `eval-loop` exits `4` with `INVALID_ARGS` and the loop stays active. After committing, the script reads the trailers back with landing's separator setting; if a hook changed them, the candidate is rejected as `COMMIT_HOOK_MUTATED` and reverted. Without the flag, commits and output are unchanged.
+* **Why trailers matter:** Without them, landing credits untrailered commits to the host's family and could pick a reviewer from the family that wrote the code.
+* **Unchanged:** Benchmark, guardrail, freeze, revert, and statistics rules are the same for every editor.
+
 ## Overview
 
 `/hill-climb` (`skills/hill-climb/SKILL.md`, `<= 120` lines, `disable-model-invocation: true` [explicit manual invocation only], `license: MIT`) adds a tracker-optional, planner-agnostic skill (assuming no specific planning chain per `AGENTS.md` and `PLANNER_TERMS`) for "known goal, unknown path" optimization against an objective numeric metric (code, query, test, or CI latency; bundle size; memory footprint; or evaluation score). In v1 it ships **Quantitative Mode only** and defers **UI Mode** to v1.1 because cross-CLI image-attachment transport is not yet verified for the repo's `*-delegate` skills (sibling CLI relay wrappers for cross-model delegation).

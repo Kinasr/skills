@@ -63,6 +63,8 @@ const STRICT_NUMBER_REGEX = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const NON_NEG_INT_REGEX = /^\d+$/;
 const POS_INT_REGEX = /^[1-9]\d*$/;
 const TEST_REMOVAL_LINE_REGEX = /^[ \t]{0,3}Test-Removal:[ \t]*(.+)$/i;
+// Single-line model IDs only, so a value can never add another line or trailer to a commit message.
+const AUTHOR_MODEL_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/@#+[\]-]{0,199}$/;
 const CLOSING_KEYWORD_REGEX =
   /\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)(\s*:?\s+)(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#(\d+)\b/gi;
 
@@ -158,7 +160,7 @@ const SUBCOMMAND_SCHEMAS = Object.freeze({
   'eval-loop': Object.freeze({
     booleanFlags: ['help', 'json'],
     valueFlags: ['log-dir', 'hypothesis'],
-    repeatableFlags: [],
+    repeatableFlags: ['author-model'],
   }),
   finish: Object.freeze({
     booleanFlags: ['help', 'json', 'abort'],
@@ -177,7 +179,7 @@ const ALL_KNOWN_INIT_ONLY = new Set([...INIT_ONLY_VALUE_FLAGS, ...INIT_ONLY_REPE
 const USAGE = `Usage:
   node shared/scripts/hill-climb-gate.mjs init --direction min|max --bench-cmd <cmd> --guardrail-cmd <cmd> [options]
   node shared/scripts/hill-climb-gate.mjs begin-loop --log-dir <path> [--json]
-  node shared/scripts/hill-climb-gate.mjs eval-loop --log-dir <path> --hypothesis <text> [--json]
+  node shared/scripts/hill-climb-gate.mjs eval-loop --log-dir <path> --hypothesis <text> [--author-model <id>...] [--json]
   node shared/scripts/hill-climb-gate.mjs finish --log-dir <path> [--abort] [--json]
   node shared/scripts/hill-climb-gate.mjs status --log-dir <path> [--json]
 
@@ -202,6 +204,10 @@ Init options:
   --worktree-dir <path>      Optional parent directory for the linked worktree
   --json                     Emit schema: 1 JSON envelope (default)
   --help, -h                 Show this help text
+
+Eval-loop options:
+  --hypothesis <text>        What the candidate edit tries (required)
+  --author-model <id>        Repeatable model ID written as an Author-Model: trailer on an accepted commit
 `;
 
 const liveChildren = new Set();
@@ -282,6 +288,35 @@ function sanitizeCommitHypothesis(text) {
   joined = joined.replace(CLOSING_KEYWORD_REGEX, '$1 ref-$3');
   joined = sanitizeSingleLine(joined).trim();
   return joined.length > 0 ? joined : '(hypothesis redacted)';
+}
+
+function parseAuthorModels(values) {
+  for (const value of values) {
+    if (!AUTHOR_MODEL_REGEX.test(value)) {
+      throw new GuardError(
+        'INVALID_ARGS',
+        `Invalid value for --author-model: "${sanitizeSingleLine(value)}". Expected a single-line model ID without spaces, not starting with "-".`,
+      );
+    }
+  }
+  return [...new Set(values)];
+}
+
+// Reads trailers the way landing does, so a passing check means landing sees the same authors.
+function readAuthorModelTrailers(worktreePath, env) {
+  const { stdout } = runGit(
+    [
+      '-c',
+      'trailer.separators=:',
+      'log',
+      '-1',
+      '--format=%(trailers:key=Author-Model,valueonly,unfold,separator=%x1e)',
+      'HEAD',
+    ],
+    { cwd: worktreePath, env },
+  );
+  const raw = stripTrailingLineEnd(stdout);
+  return raw === '' ? [] : raw.split('\x1e');
 }
 
 function formatBoundedLogTail(rawText) {
@@ -2813,6 +2848,7 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
   if (typeof rawHypothesis !== 'string' || rawHypothesis.trim().length === 0) {
     throw new GuardError('INVALID_ARGS', 'Required flag --hypothesis "<text>" must be non-empty.');
   }
+  const authorModels = parseAuthorModels(flags['author-model']);
   const logDir = resolveExistingLogDir(flags, cwd);
   const releaseLock = acquireLock(logDir, 'eval-loop');
   activeRun.logDir = logDir;
@@ -3332,7 +3368,11 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
     }
 
     const commitMsg = `hill-climb(loop-${loopNum}): ${sanitizeCommitHypothesis(rawHypothesis)}`;
-    const commitRes = runGitAllowAny(['commit', '-m', commitMsg], {
+    const commitArgs = ['commit', '-m', commitMsg];
+    if (authorModels.length > 0) {
+      commitArgs.push('-m', authorModels.map((model) => `Author-Model: ${model}`).join('\n'));
+    }
+    const commitRes = runGitAllowAny(commitArgs, {
       cwd: state.worktreePath,
       env: commitEnv,
     });
@@ -3360,6 +3400,16 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
           'COMMIT_HOOK_MUTATED',
           'Commit hook modified the committed tree relative to the benchmarked tree.',
         );
+      }
+      if (authorModels.length > 0) {
+        const committedModels = readAuthorModelTrailers(state.worktreePath, cleanEnv);
+        if (JSON.stringify(committedModels) !== JSON.stringify(authorModels)) {
+          return rejectCandidate(
+            'GUARDRAIL_FAILED',
+            'COMMIT_HOOK_MUTATED',
+            'Commit hook changed the Author-Model: trailers of the winning commit.',
+          );
+        }
       }
       newBestSha = stripTrailingLineEnd(
         runGit(['rev-parse', '--verify', 'HEAD'], {
@@ -3447,6 +3497,7 @@ async function handleEvalLoop(flags, { stdout, stderr, env, cwd, activeRun }) {
         loop: loopNum,
         verdict: 'ACCEPTED',
         reasonCode,
+        ...(authorModels.length > 0 ? { authorModels } : {}),
         bestSha: newBestSha,
         bestMedian: candMedian,
         candMedian,

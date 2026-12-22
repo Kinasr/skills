@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # `/jury` — Cross-Model Review Panel
 
-User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fresh-context judges (default `3`). Supports **Artifact Mode** (`git` standalone ephemeral clones or `nongit` `0700` staged copies + deterministic citation verification) and **Proposal Mode** (`--proposal`, empty temp dirs, "Strongest Case Against"). Every review is **text/code-only — no UI screenshots**, with zero numeric scores and no host chairperson verdict.
+User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fresh-context judges that the user chooses on every run. Supports **Artifact Mode** (`git` standalone ephemeral clones or `nongit` `0700` staged copies + deterministic citation verification) and **Proposal Mode** (`--proposal`, empty temp dirs, "Strongest Case Against"). Every review is **text/code-only — no UI screenshots**, with zero numeric scores and no host chairperson verdict.
 
 ## CLI Inputs & Flags
 
@@ -17,7 +17,7 @@ User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fr
 | `--diff [base]` | optional flag | Artifact Mode (`git`) branch diff. When `base` is omitted, resolve `origin/HEAD` -> `main` -> `master` here before calling `prepare --diff <resolvedBase>`. Empty diff reports `EMPTY_DIFF` (no clones). Fails closed outside git or on dirty trees; untouched `HEAD` files remain citable. |
 | `--nongit` | boolean (`false`) | Force `nongit` Artifact Mode staging for `[targets...]` (copies eligible text files into `0700` temp workspaces without requiring `.git`). Rejects `--diff` and `--proposal`. |
 | `--proposal` | boolean (`false`) | Proposal Mode. Ignores git status, skips `verify-citations.mjs`, and **rejects** `--diff`, `--nongit`, `--cross-examine`, and `[targets...]` with a usage error. |
-| `--judges <name>` | repeatable string | Lane name (`delegate-setup`) or installed `*-delegate` CLI name only (no comma lists, no colon `<delegate>:<model-alias>` syntax). Fails closed if `< 2`, `> 5`, missing, or unauthenticated (no padding). |
+| `--judges <name>` | repeatable string | Lane name (`delegate-setup`) or installed `*-delegate` CLI name only (no comma lists, no colon `<delegate>:<model-alias>` syntax). When omitted, the user is asked for the panel. Fails closed if `< 2`, `> 5`, missing, or unauthenticated (no padding). |
 | `--cross-examine` | boolean (`false`) | Artifact Mode only. Opt-in Round 2 cross-examination over real-ID peer Round 1 findings (`<= 30`). |
 | `--focus <text>` | optional string | Pre-fills or narrows review focus in the Pre-Dispatch Gate. |
 | `--timeout <sec>` | int `30..1800` (`180`) | Per-seat wall-clock timeout enforced by host process-group kill. |
@@ -47,21 +47,27 @@ User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fr
 
 1. Follow `../../shared/references/delegate-discovery.md` (empty `mkdtempSync` `--cwd`, assert `projectPresent === false`, delete temp dir in `finally`; fail closed on config, `DELEGATE_ORCHESTRATOR`, or auth errors). Note the requested-vs-resolved model caveat for `result.json`.
 2. Classify seats with `../../shared/scripts/jury-workspace.mjs` `classify-panel --model <id> ... --json` (9 canonical families: `anthropic`, `google`, `openai`, `meta`, `mistral`, `deepseek`, `qwen`, `xai`, `cohere`; `--model ""` maps to `null` / `INDETERMINATE_MODEL_FAMILY`). Run pre-run (requested models) and post-run (`result.json` `model`, `--model ""` when absent).
-3. **Seat assembly (`2..5` seats, default `3`, `seat-1`..`seat-N`):**
-   - **Explicit `--judges`:** Resolve each repeatable token (`delegate-setup` lane -> installed `*-delegate` CLI) and verify availability/auth fail-closed.
-   - **Auto-discovery:** Group authenticated delegates by confirmed family (max 1 seat per confirmed family first). If `> 3` families exist, sort `(confirmedFamily ASC, delegateName ASC)` and pick the first `3`. If `2` confirmed families exist across `3` delegates, stop at **`2` seats**. If `< 2` confirmed families exist and `>= 2` delegates are authenticated, pick **`2` seats** with correlation disclosure.
-   - **Host-subagent fill-in:** Only when `--judges` is omitted and `< 2` authenticated delegates exist. If the host supports fresh-context read-only subagents, fill up to **`2` total seats** running in a **separate non-overlapping serial phase**: in `git` mode on clean `<repoRoot>` (no clone; wrapped per seat in `../../shared/scripts/security-guard.mjs` `--mode read-only`; any `guardExitCode === 2` halts the entire panel immediately; warn on `.env`/gitignored visibility, missing `relay.mjs` tripwires, and no concurrent edits); in `nongit` mode inside its own `0700` staged workspace copy verified via `jury-workspace.mjs verify` (never touching live target dirs or `.env`). Otherwise fail closed with `delegate-setup` instructions.
-4. **Diversity badges (all 4 forms):** `Cross-family: K confirmed families` (append `+ M indeterminate` when `M > 0`); `Same-family: correlated (<family>)`; `Same-family: correlated (<family>) + M indeterminate`; `Indeterminate: potentially correlated`.
+3. **Seat assembly (`2..5` seats, `seat-1`..`seat-N`):** the user chooses every seat, on every run.
+   - **With `--judges`:** the flags are the user's answer, so do not ask for the panel again. Resolve each token (`delegate-setup` lane -> installed `*-delegate` CLI) and use exactly those seats. A lane uses its own model and effort; a bare delegate uses its CLI default. Ask only for a model that is missing and that the CLI cannot run without (`opencode-delegate`).
+   - **Without `--judges`:** ask how many judges (`2`-`5`, no default) and, for each seat, the runner, its model, and its effort (or variant). List these choices without preselecting or recommending any:
+     - Installed and authenticated delegates, with the models each CLI lists (for example `agy models`) and their families.
+     - Configured lanes, as shortcuts that fill in the delegate, model, and effort.
+     - Fresh-context read-only host subagents, when the host supports them, for any number of seats. Offer a model for them only when the host can set one.
+   - The user may leave model and effort at the CLI's default when it has one. Never invent a model ID; when a CLI lists none, let the user type one. Several seats may use the same CLI with different models.
+   - Never build, pad, or change a panel yourself, and never apply a written preference, a lane, or the selection order in `../../shared/references/delegate-discovery.md` §5 as a default. For a lane the user chose, follow only §5's "Options on a reviewer or debater lane".
+   - Halt before `prepare` when the host cannot ask the user, when fewer than `2` seats can be formed (point to `delegate-setup`), or when a chosen CLI is missing or logged out. Never substitute another one.
+   - **Host-subagent seats** run in a **separate non-overlapping serial phase**: in `git` mode on clean `<repoRoot>` (no clone; wrapped per seat in `../../shared/scripts/security-guard.mjs` `--mode read-only`; any `guardExitCode === 2` halts the entire panel immediately; warn on `.env`/gitignored visibility, missing `relay.mjs` tripwires, and no concurrent edits); in `nongit` mode inside its own `0700` staged workspace copy verified via `jury-workspace.mjs verify` (never touching live target dirs or `.env`).
+4. **Diversity badges (all 4 forms):** `Cross-family: K confirmed families` (append `+ M indeterminate` when `M > 0`); `Same-family: correlated (<family>)`; `Same-family: correlated (<family>) + M indeterminate`; `Indeterminate: potentially correlated`. Warn before approval when seats share a family or a family is unknown.
 5. **Concurrency cap:** At most `<= 2` concurrent in-flight seats per `(confirmedFamily ?? delegateName)`.
 
 ## Single Combined Pre-Dispatch Gate
 
-Before calling `prepare` or dispatching any judge, print one approval table and wait for `go`/`yes` (or edits):
+Before calling `prepare` or dispatching any judge, ask for any missing panel choices (see Seat Discovery), then print one approval table and wait for `go`/`yes` (or edits). This is the only approval:
 
 | Field | Disclosure |
 | --- | --- |
 | **Mode, Scope & Media** | Artifact (`git`: `--diff <base>..HEAD` or target list; `nongit`: target list + staging caps `<= 500` files / `<= 10 MiB` per seat; exact staged/skipped counts emitted by `prepare` and reported in Executive Summary) or Proposal (Idea Brief); **text/code-only — no UI screenshots** |
-| **Panel Seats & Diversity** | `seatId`, runner (`*-delegate` / `host-subagent`), lane/delegate, confirmed family, diversity badge, plus `.env`/gitignored, missing-tripwire, and no-concurrent-edits warning if any `git` host-subagent seat is present |
+| **Panel Seats & Diversity** | `seatId`, runner (`*-delegate` / `host-subagent`), lane/delegate, requested model and effort (or "CLI default"), confirmed family, diversity badge and any shared or unknown family warning, plus `.env`/gitignored, missing-tripwire, and no-concurrent-edits warning if any `git` host-subagent seat is present |
 | **Review Focus & Non-Goals** | Artifact defaults (bugs/edge cases, security/safety, architecture/YAGNI, maintainability/tests) or Proposal defaults (flaws, hidden assumptions, risks, simpler alternatives), plus `--focus` override |
 | **Session, Timeout & Disk** | `N` sessions (up to `2N` with `--cross-examine`), `--timeout <sec>`, and `N × repo` (`git`) or `N × <= 10 MiB` (`nongit`) temporary disk note (no personal subscription labels) |
 | **Output Path** | Inline chat (default) or validated `--out <dir>` (full report still printed inline) |

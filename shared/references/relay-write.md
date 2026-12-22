@@ -1,6 +1,6 @@
 # Write-Mode Relay Execution & Post-Run Verification
 
-Shared contract for single-invocation write dispatch across the four allowed delegates (`claude` / `claude-delegate`, `codex` / `codex-delegate`, `agy` / `agy-delegate`, `opencode` / `opencode-delegate`). `shared/references/delegate-discovery.md` §5 decides whether a delegate is used at all; this file covers how to run it.
+Shared contract for single-invocation write dispatch across the four allowed delegates (`claude` / `claude-delegate`, `codex` / `codex-delegate`, `agy` / `agy-delegate`, `opencode` / `opencode-delegate`). `shared/references/delegate-discovery.md` §5 decides whether a delegate is used at all; this file covers how to run it. `/hill-climb` asks the user instead, and its `SKILL.md` lists where its loops differ from §3 and §4.
 
 **Documented contract source:** Installed v0.5.0 `delegate-setup` (`delegate-setup/scripts/config.mjs`, `delegate-setup/scripts/lane.mjs`, `delegate-setup/scripts/implementers.mjs`) and `claude-delegate/scripts/relay.mjs`, `codex-delegate/scripts/relay.mjs`, `agy-delegate/scripts/relay.mjs`, and `opencode-delegate/scripts/relay.mjs`. For config loading, fail-closed errors, auth probes, and `model` logging caveats, follow `shared/references/delegate-discovery.md` §1–§2 (plus §3–§4) instead of duplicating them here.
 
@@ -17,7 +17,7 @@ Each delegate uses its own resume flag/ID, artifact path, and write-mode constra
 
 ## 2. Isolated `lane:<name>` Expansion (Before Branching)
 
-Applies to `--implementer lane:<name>`, to a lane named by an implementer preference, and to the default `implementer` lane once `shared/references/delegate-discovery.md` §5 finds it present. Read-only reviewer and debater lanes follow §5 there instead.
+Applies to `--implementer lane:<name>`, to a lane the user chose as the `/hill-climb` editor, to a lane named by an implementer preference, and to the default `implementer` lane once `shared/references/delegate-discovery.md` §5 finds it present. Read-only reviewer and debater lanes follow §5 there instead.
 
 Never forward `--lane <name>` to `relay.mjs` (project `.delegate/config.json` merges and linked `os.tmpdir()` worktrees break trust lookup). Validate `<name>` against `/^[A-Za-z0-9][A-Za-z0-9._-]*$/` and resolve once:
 
