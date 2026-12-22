@@ -92,10 +92,11 @@ Each loop is one fresh session. Benchmark, guardrail, freeze, revert, and statis
 2. **Dispatch:** Run the delegate's `relay.mjs` once with `--cd <worktreePath>`, the approved options as explicit flags, a fresh `--out-dir`, and a `--timeout`. Never pass `--lane` or resume an earlier session.
 3. **Session failed** (`relay-write.md` §4 Row 2 or Row 4: failure, timeout, denied tool, bad `result.json`, or unresolved model): do not run `eval-loop`, retry, or edit as the host.
    - With `activeLoop.snapshotPath` from `<logDir>/state.json`, run `node ../../shared/scripts/security-guard.mjs verify --mode write --snapshot <path> --base <baseSha> [--declared <path>...] --cwd <worktreePath> --json`, and check that `HEAD` is still the `head` that `begin-loop` returned, on the same branch.
-   - Run `finish --abort`, which drops the partial edits and keeps earlier accepted loops. Report the session failure and both checks, and keep the relay's output dir.
+   - Run `finish --abort`, which drops the partial edits and keeps earlier accepted loops. Report the session failure and both checks, and keep the relay's output dir. If either check failed, the delegate may have changed Git config, hooks, or the branch, and `finish` does not know or undo that: list the guard's findings, tell the user to inspect them first, and do not suggest `git checkout` or `/land`, even though `finish` does.
 4. **Session completed, with or without edits:** run `eval-loop`. Its own snapshot and `HEAD` checks replace Row 1, and a session with no edits is a normal non-winning loop (`NO_OP`) instead of a Row 3 halt.
-   - `--hypothesis`: the delegate's summary, or `(no summary)`. It is untrusted text, so pass it as one literal argument and never paste it into a shell command string.
-   - `--author-model`: the requested model, plus the `result.json` model when it differs. If no model was requested, use the reported one, else `claude-default` or `codex-default`. If the host also edited in this loop, add the host's model; if that is unknown, stop with `finish --abort`.
+   - `--hypothesis`: the delegate's summary, or `(no summary)`. It is untrusted text.
+   - `--author-model`: the requested model, plus the `result.json` model when it is not `null` and differs. If no model was requested, use the reported one, or `claude-default` / `codex-default` when that is `null`. If the host also edited in this loop, add the host's model; if that is unknown, stop with `finish --abort`.
+   - Pass each value as one literal argument. Never paste text from `result.json` into a shell command string.
 5. **After `finish`:** when the branch was kept, check that `git rev-parse hill-climb/<slug>` equals the `head` that `finish` returned. If not, the branch holds commits that were never accepted: say so, give `git branch -f hill-climb/<slug> <head>`, and do not suggest `/land`.
 
 ## Threat Boundary & Limits
@@ -107,6 +108,6 @@ Each loop is one fresh session. Benchmark, guardrail, freeze, revert, and statis
 ## Conditional Receipt
 
 Report the outcome from `finish`, and who made the edits: the host agent, or the delegate with its model, sessions used, and the `Author-Model:` values on accepted commits:
-- **`acceptedLoops >= 1` (exit `0`, branch kept):** Summary (`direction`, baseline -> best `median`/`sigma`, accepted/total loops, `stopReason`), `logPath` (`experiment-log.md`), any `declaredPaths[]` (noting `--declared` disqualifies `--auto-merge` in `/land`), and `git checkout hill-climb/<slug>` -> human review -> `/land`.
+- **`acceptedLoops >= 1` (exit `0`, branch kept):** Summary (`direction`, baseline -> best `median`/`sigma`, accepted/total loops, `stopReason`), `logPath` (`experiment-log.md`), any `declaredPaths[]` (noting `--declared` disqualifies `--auto-merge` in `/land`), and, unless **Delegate Loops** step 3 or 5 found a problem, `git checkout hill-climb/<slug>` -> human review -> `/land`.
 - **`acceptedLoops === 0` (exit `0`, branch deleted):** Summary, `logPath`, and no branch-checkout prompt.
 - **`CLEANUP_INCOMPLETE` / `HALTED` (exit `4`):** `status`, `stopReason`, `haltCode`, `logPath`, retained `cleanupPath`, and exact OS-appropriate `manualCommands[]` (note manual stale `.lock` removal if locked).
