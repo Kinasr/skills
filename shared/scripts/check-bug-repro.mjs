@@ -41,6 +41,20 @@ const PLACEHOLDER_NPM_TEST_REGEX =
 const WIN_CMD_NOT_FOUND_REGEX = /is not recognized as an internal or external command/i;
 const GLOB_CHAR_REGEX = /[*?[\]]/;
 
+const NON_CODE_ALLOWLIST_PATTERNS = Object.freeze([
+  /\.(?:md|markdown|mdx|txt|rst|adoc)$/i,
+  /\.(?:css|scss|sass|less|styl)$/i,
+  /\.(?:svg|png|jpe?g|gif|webp|avif|ico|bmp|pdf|woff2?|ttf|otf|eot)$/i,
+  /\.(?:ya?ml|toml|json|lock|snap)$/i,
+  /(?:^|\/)(?:go\.sum|\.gitignore|\.gitattributes|\.editorconfig|LICENSE(?:\.[A-Za-z0-9_-]+)?)$/i,
+]);
+
+function isNonCodePath(repoPath) {
+  const normalized = String(repoPath).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (normalized.length === 0) return false;
+  return NON_CODE_ALLOWLIST_PATTERNS.some((re) => re.test(normalized));
+}
+
 const USAGE = `Usage: node shared/scripts/check-bug-repro.mjs --base <ref> [options]
 
 Verifies repro-first discipline for bug fixes by running tests on HEAD (must pass)
@@ -53,7 +67,7 @@ Options:
   --exact-base          Compare directly against --base instead of merge-base
   --cwd <dir>           Working directory inside repository (default: cwd)
   --ticket-type <type>  Ticket type; non-empty value != "bug" skips with exit 0
-  --force               Require test changes even when no source or test files changed
+  --force               Require test changes even when only non-code files changed
   --test-cmd <cmd>      Custom test command (reads TEST_FILES / TEST_FILES_JSON env)
   --extra-path <path>   Extra tracked regular file to overlay on base (repeatable)
   --timeout-ms <ms>     Per-step timeout in ms (default: config or 300000)
@@ -1025,12 +1039,14 @@ export async function runCheckBugRepro({
   }
   const testFiles = [...testFileSet].sort(cmpStr);
 
+  const allNonCode = changes.length > 0 && changes.every((entry) => isNonCodePath(entry.path));
+
   if (testFiles.length === 0) {
-    if (!force && sourceFileCount === 0 && changedTestFileCount === 0) {
+    if (!force && sourceFileCount === 0 && changedTestFileCount === 0 && allNonCode) {
       const payload = buildJsonEnvelope({
         check: CHECK_NAME,
         status: 'SKIPPED',
-        summary: 'Skipped bug repro check: no source or test files changed between base and head.',
+        summary: 'Skipped bug repro check: only non-code files changed between base and head.',
         base: refs.effectiveBase,
         head: refs.headSha,
         findings: [],

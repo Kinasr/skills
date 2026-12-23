@@ -331,6 +331,56 @@ test('SKIPPED: non-code-only changes skip without --force and fail NO_TEST_FILES
   assert.equal(forcedJson.findings[0].code, 'NO_TEST_FILES_CHANGED');
 });
 
+test('FAIL: NO_TEST_FILES_CHANGED for unsupported-language source and ignored code paths', async (t) => {
+  const cases = [
+    { name: 'java', file: 'src/Main.java', content: 'class Main { int x = 1; }\n' },
+    { name: 'shell', file: 'scripts/deploy.sh', content: '#!/bin/sh\necho ok\n' },
+    { name: 'conftest', file: 'tests/conftest.py', content: 'VALUE = 1\n' },
+    { name: 'init-py', file: 'pkg/__init__.py', content: 'VERSION = "1"\n' },
+    { name: 'docs-code', file: 'docs/helper.py', content: 'def f(): return 1\n' },
+    { name: 'github-js', file: '.github/scripts/check.mjs', content: 'export const ok = true;\n' },
+  ];
+
+  for (const tc of cases) {
+    const repo = initRepo(t);
+    writeFiles(repo, { [tc.file]: tc.content });
+    commitAll(repo, `base ${tc.name}`);
+
+    git(repo, ['checkout', '-b', `fix/${tc.name}`]);
+    writeFiles(repo, { [tc.file]: `${tc.content}// changed\n` });
+    commitAll(repo, `fix ${tc.name}`);
+
+    const res = await invokeCliInMemory([
+      '--base', 'main',
+      '--ticket-type', 'bug',
+      '--cwd', repo,
+      '--json',
+    ]);
+    assert.equal(res.exitCode, EXIT_CODES.FAIL, `expected FAIL for ${tc.file}, got ${res.stdout}`);
+    const json = JSON.parse(res.stdout);
+    assert.equal(json.status, 'FAIL', tc.file);
+    assert.equal(json.findings[0].code, 'NO_TEST_FILES_CHANGED', tc.file);
+  }
+});
+
+test('FAIL: NO_TEST_FILES_CHANGED when base and head have zero changed files', async (t) => {
+  const repo = initRepo(t);
+  writeFiles(repo, { 'README.md': '# Title\n' });
+  const sha = commitAll(repo, 'base');
+
+  const res = await invokeCliInMemory([
+    '--base', sha,
+    '--head', sha,
+    '--ticket-type', 'bug',
+    '--cwd', repo,
+    '--json',
+  ]);
+  assert.equal(res.exitCode, EXIT_CODES.FAIL);
+  const json = JSON.parse(res.stdout);
+  assert.equal(json.status, 'FAIL');
+  assert.equal(json.findings[0].code, 'NO_TEST_FILES_CHANGED');
+});
+
 test('CLI forwards --test-cmd to check-bug-repro execution', async (t) => {
   const { repo } = createPassingBugFixRepo(t);
   const customCmd = `"${process.execPath}" -e "const fs = require('node:fs'); const ok = fs.readFileSync('src/math.mjs', 'utf8').includes('a + b'); console.log('forwarded-cli-cmd'); process.exit(ok ? 0 : 1);"`;
