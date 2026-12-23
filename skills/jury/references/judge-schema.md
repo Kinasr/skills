@@ -34,7 +34,7 @@ Rules:
      trailing `/`, or symlinks).
    - `startLine` and `endLine`: 1-indexed integers in HEAD (`git`) or staged workspace (`nongit`),
      1 <= startLine <= endLine <= lineCount, span 1–3 lines (endLine - startLine + 1 <= 3).
-   - `quote`: verbatim 1–3 line snippet (<= 1000 chars), exact line-count match
+   - `quote`: verbatim 1–3 line snippet (<= 4096 chars), exact line-count match
      (quoteLines.length === endLine - startLine + 1), trimmed line-by-line equality,
      at least one non-blank line (interior blank lines allowed).
      Literal `...` source syntax (e.g., spread/variadic/Ellipsis) matches verbatim;
@@ -105,7 +105,7 @@ Rules:
    - `FALSE_POSITIVE`: MUST include a verified `citation`; omit `proposedSeverity`.
 6. Counter-citations follow the exact Round 1 citation rules anchored to HEAD (`git`) or
    staged workspace root (`nongit`): workspace-relative path (no `./`, `//`, `..`,
-   trailing `/`, or symlinks), 1–3 line span, verbatim lines (<= 1000 chars, trimmed
+   trailing `/`, or symlinks), 1–3 line span, verbatim lines (<= 4096 chars, trimmed
    line-by-line equality, no `L<n> | ` prefixes, no fabricated `...`). Missing or failed
    counter-citations route to `unverifiedRebuttals[]`
    (`MISSING_CITATION` / `UNVERIFIED_REBUTTAL`) and cannot override Round 1 findings.

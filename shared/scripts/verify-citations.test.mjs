@@ -325,12 +325,31 @@ describe('verifyCitation — line matching and normalization', () => {
     assert.equal(tooLongQuote.ok, false);
     assert.equal(tooLongQuote.reasonCode, 'QUOTE_TOO_LONG');
 
-    const exact1000 = 'y'.repeat(MAX_QUOTE_LENGTH);
-    writeFile(dir, 'src/exact1000.txt', `${exact1000}\n`);
+    assert.equal(MAX_QUOTE_LENGTH, 4096);
+
+    const over1000 = 'm'.repeat(1955);
+    writeFile(dir, 'src/over1000.txt', `${over1000}\n`);
+    const over1000Res = verifyCitation(
+      { path: 'src/over1000.txt', startLine: 1, endLine: 1, quote: over1000 },
+      dir,
+    );
+    assert.equal(over1000Res.ok, true);
+
+    const exactMax = 'y'.repeat(MAX_QUOTE_LENGTH);
+    writeFile(dir, 'src/exact-max.txt', `${exactMax}\n`);
     assert.equal(
-      verifyCitation({ path: 'src/exact1000.txt', startLine: 1, endLine: 1, quote: exact1000 }, dir).ok,
+      verifyCitation({ path: 'src/exact-max.txt', startLine: 1, endLine: 1, quote: exactMax }, dir).ok,
       true,
     );
+
+    const overMax = `${exactMax}z`;
+    writeFile(dir, 'src/over-max.txt', `${overMax}\n`);
+    const overMaxRes = verifyCitation(
+      { path: 'src/over-max.txt', startLine: 1, endLine: 1, quote: overMax },
+      dir,
+    );
+    assert.equal(overMaxRes.ok, false);
+    assert.equal(overMaxRes.reasonCode, 'QUOTE_TOO_LONG');
 
     writeFile(dir, 'src/empty.txt', '');
     for (const bad of [

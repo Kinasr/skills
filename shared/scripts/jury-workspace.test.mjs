@@ -1509,3 +1509,199 @@ describe('jury-workspace: nongit mode', () => {
     assert.equal(skipPrep.payload.skipped.length, NONGIT_MAX_SKIPPED_SAMPLES);
   });
 });
+
+describe('jury-workspace: git --host-seat', () => {
+  it('supports a 2-seat hybrid panel (--seats 2 --host-seat seat-2) through prepare, prepare-round2, verify rejection, and cleanup', async () => {
+    const repo = initRepo();
+    const baseSha = git(repo, ['rev-parse', 'HEAD']).stdout.trim();
+    writeFile(repo, 'src/app.mjs', 'export const changed = true;\n');
+    git(repo, ['add', 'src/app.mjs']);
+    git(repo, ['commit', '-m', 'feat: change app']);
+
+    const prepRes = runSubprocess([
+      'prepare',
+      '--mode', 'git',
+      '--seats', '2',
+      '--cwd', repo,
+      '--diff', baseSha,
+      '--stage-diff',
+      '--host-seat', 'seat-2',
+      '--json',
+    ]);
+    assert.equal(prepRes.status, EXIT_CODES.OK, prepRes.stderr);
+    const prepJson = JSON.parse(prepRes.stdout);
+    const { runRoot } = prepJson;
+    trackRunRoot(runRoot);
+
+    assert.equal(prepJson.diffStaged, true);
+    assert.ok(fs.existsSync(path.join(runRoot, 'diff-numbered.patch')));
+    assert.equal(prepJson.seats[0].isHostSeat, false);
+    assert.equal(prepJson.seats[0].r1Status, 'PENDING');
+    assert.equal(prepJson.seats[1].isHostSeat, true);
+    assert.equal(prepJson.seats[1].workspace, null);
+    assert.equal(prepJson.seats[1].r1Status, 'HOST_MANAGED');
+
+    const meta = JSON.parse(fs.readFileSync(path.join(runRoot, 'meta.json'), 'utf8'));
+    assert.ok(fs.existsSync(path.join(runRoot, meta.seats[0].workspace, '.jury-diff.patch')));
+    assert.ok(fs.existsSync(meta.seats[0].r1SnapshotPath));
+    assert.equal(meta.seats[1].isHostSeat, true);
+    assert.equal(meta.seats[1].workspace, null);
+    assert.equal(meta.seats[1].r1SnapshotPath, null);
+    assert.equal(meta.seats[1].r2SnapshotPath, null);
+    assert.equal(meta.seats[1].r1Status, 'HOST_MANAGED');
+    assert.equal(fs.existsSync(path.join(runRoot, 'seats', 'seat-2', 'out')), true);
+    assert.equal(fs.existsSync(path.join(runRoot, 'seats', 'seat-2', 'workspace')), false);
+
+    // verify rejects host-managed seat with structured HOST_MANAGED_SEAT error (exit 1, never 2).
+    const vHostCli = runSubprocess(['verify', '--run-root', runRoot, '--seat', 'seat-2', '--round', '1', '--json']);
+    assert.equal(vHostCli.status, EXIT_CODES.FAIL);
+    assert.notEqual(vHostCli.status, 2);
+    const vHostEnv = JSON.parse(vHostCli.stdout);
+    assert.equal(vHostEnv.schema, SCHEMA_VERSION);
+    assert.equal(vHostEnv.error.code, 'HOST_MANAGED_SEAT');
+
+    // Delegate seat verifies CLEAN.
+    const v1 = await verifySeat({ runRoot, seatId: 'seat-1', round: 1 });
+    assert.equal(v1.exitCode, EXIT_CODES.OK);
+    assert.equal(v1.payload.status, 'CLEAN');
+
+    // Rollback check: host seat's out-r2 is removed when delegate seat snapshot fails.
+    await assert.rejects(
+      () =>
+        prepareRound2Run({
+          runRoot,
+          seatIds: ['seat-2', 'seat-1'],
+          _securityGuard: {
+            async runSnapshot() {
+              throw new Error('hybrid r2 snap boom');
+            },
+          },
+        }),
+      /hybrid r2 snap boom/,
+    );
+    assert.equal(fs.existsSync(path.join(runRoot, 'seats', 'seat-2', 'out-r2')), false);
+
+    // Happy-path prepare-round2 for both delegate and host seat.
+    const r2 = await prepareRound2Run({ runRoot, seatIds: ['seat-1', 'seat-2'] });
+    assert.equal(r2.exitCode, EXIT_CODES.OK);
+    assert.equal(r2.payload.status, 'PREPARED_ROUND2');
+    assert.equal(r2.payload.seats[0].isHostSeat, false);
+    assert.equal(r2.payload.seats[0].r2Status, 'PENDING');
+    assert.equal(r2.payload.seats[1].isHostSeat, true);
+    assert.equal(r2.payload.seats[1].workspace, null);
+    assert.equal(r2.payload.seats[1].r2Status, 'HOST_MANAGED');
+    assert.ok(fs.existsSync(path.join(runRoot, 'seats', 'seat-1', 'out-r2')));
+    assert.ok(fs.existsSync(path.join(runRoot, 'seats', 'seat-2', 'out-r2')));
+    assert.equal(fs.existsSync(path.join(runRoot, 'seats', 'seat-2', 'workspace')), false);
+
+    const metaR2 = JSON.parse(fs.readFileSync(path.join(runRoot, 'meta.json'), 'utf8'));
+    assert.equal(metaR2.seats[1].r2SnapshotPath, null);
+    assert.equal(metaR2.seats[1].r2ManifestPath, null);
+    assert.ok(fs.existsSync(metaR2.seats[0].r2SnapshotPath));
+
+    // Duplicate prepare-round2 rejected for host seat too.
+    await assert.rejects(
+      () => prepareRound2Run({ runRoot, seatIds: ['seat-2'] }),
+      (err) => err.code === 'ALREADY_PREPARED_R2' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    // verify rejects host-managed seat in round 2 as well.
+    await assert.rejects(
+      () => verifySeat({ runRoot, seatId: 'seat-2', round: 2 }),
+      (err) => err.code === 'HOST_MANAGED_SEAT' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    const v1r2 = await verifySeat({ runRoot, seatId: 'seat-1', round: 2 });
+    assert.equal(v1r2.exitCode, EXIT_CODES.OK);
+    assert.equal(v1r2.payload.status, 'CLEAN');
+
+    const cleaned = await cleanupRun({ runRoot });
+    assert.equal(cleaned.exitCode, EXIT_CODES.OK);
+    assert.equal(cleaned.payload.status, 'CLEANED');
+    assert.equal(fs.existsSync(runRoot), false);
+  });
+
+  it('supports an all-host panel (--seats 2 --host-seat seat-1 --host-seat seat-2) with zero clones or snapshots', async () => {
+    const repo = initRepo();
+    const prep = await prepareRun({
+      mode: 'git',
+      seats: 2,
+      cwd: repo,
+      hostSeats: ['seat-1', 'seat-2'],
+    });
+    assert.equal(prep.exitCode, EXIT_CODES.OK);
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    const meta = JSON.parse(fs.readFileSync(path.join(runRoot, 'meta.json'), 'utf8'));
+    for (const seat of meta.seats) {
+      assert.equal(seat.isHostSeat, true);
+      assert.equal(seat.workspace, null);
+      assert.equal(seat.r1SnapshotPath, null);
+      assert.equal(seat.r2SnapshotPath, null);
+      assert.equal(seat.r1Status, 'HOST_MANAGED');
+      assert.ok(fs.existsSync(path.join(runRoot, 'seats', seat.seatId, 'out')));
+      assert.equal(fs.existsSync(path.join(runRoot, 'seats', seat.seatId, 'workspace')), false);
+    }
+
+    await assert.rejects(
+      () => verifySeat({ runRoot, seatId: 'seat-1', round: 1 }),
+      (err) => err.code === 'HOST_MANAGED_SEAT' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    const r2 = await prepareRound2Run({ runRoot, seatIds: ['seat-1', 'seat-2'] });
+    assert.equal(r2.exitCode, EXIT_CODES.OK);
+    assert.equal(r2.payload.status, 'PREPARED_ROUND2');
+    for (const seat of r2.payload.seats) {
+      assert.equal(seat.isHostSeat, true);
+      assert.equal(seat.workspace, null);
+      assert.equal(seat.r2Status, 'HOST_MANAGED');
+      assert.ok(fs.existsSync(path.join(runRoot, 'seats', seat.seatId, 'out-r2')));
+      assert.equal(fs.existsSync(path.join(runRoot, 'seats', seat.seatId, 'workspace')), false);
+    }
+
+    const cleaned = await cleanupRun({ runRoot });
+    assert.equal(cleaned.exitCode, EXIT_CODES.OK);
+    assert.equal(cleaned.payload.status, 'CLEANED');
+    assert.equal(fs.existsSync(runRoot), false);
+  });
+
+  it('rejects invalid, out-of-range, duplicate --host-seat values and --host-seat in nongit/proposal modes', async () => {
+    const repo = initRepo();
+    const nonGitDir = makeTempDir('jw-host-nongit-');
+    writeFile(nonGitDir, 'a.txt', 'ok\n');
+
+    for (const badHostSeats of [
+      ['seat-0'],
+      ['seat-01'],
+      ['seat-3'],
+      ['invalid'],
+      ['seat-1', 'seat-1'],
+    ]) {
+      await assert.rejects(
+        () => prepareRun({ mode: 'git', seats: 2, cwd: repo, hostSeats: badHostSeats }),
+        (err) => err.code === 'INVALID_HOST_SEAT' && err.exitCode === EXIT_CODES.ERROR,
+        `expected INVALID_HOST_SEAT for ${JSON.stringify(badHostSeats)}`,
+      );
+    }
+
+    await assert.rejects(
+      () => prepareRun({ mode: 'nongit', seats: 2, cwd: nonGitDir, targets: ['.'], hostSeats: ['seat-1'] }),
+      (err) => err.code === 'INVALID_HOST_SEAT' && err.exitCode === EXIT_CODES.ERROR,
+    );
+
+    await assert.rejects(
+      () => prepareRun({ mode: 'proposal', seats: 2, cwd: repo, hostSeats: ['seat-1'] }),
+      (err) => err.code === 'INVALID_HOST_SEAT' && err.exitCode === EXIT_CODES.ERROR,
+    );
+
+    // Also verify CLI rejects duplicate/invalid --host-seat with exit 4 (never 2).
+    const dupCli = runSubprocess([
+      'prepare', '--mode', 'git', '--seats', '2', '--cwd', repo,
+      '--host-seat', 'seat-1', '--host-seat', 'seat-1', '--json',
+    ]);
+    assert.equal(dupCli.status, EXIT_CODES.ERROR);
+    assert.notEqual(dupCli.status, 2);
+    assert.equal(JSON.parse(dupCli.stdout).error.code, 'INVALID_HOST_SEAT');
+  });
+});
