@@ -18,6 +18,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
 | `--bug` | boolean (`false`) | Forces `check-bug-repro.mjs` (`bugMode: "force"`). |
 | `--base <branch>` | string (auto) | Overrides `origin/HEAD` or the local default branch. |
 | `--gate <cmd>` | string (optional) | Passed as `--cmd` to `gate-hook.mjs run`. |
+| `--test-cmd <cmd>` | string (optional) | Forwarded as `--test-cmd` to `check-bug-repro.mjs`. |
 | `--reviewer <delegate>` | string (optional) | Requests a specific installed delegate; fails closed if missing or unauthenticated. When omitted, the reviewer follows `../../shared/references/delegate-discovery.md` §5. |
 | `--merge-strategy <method>` | `merge` \| `squash` \| `rebase` | Overrides automatic non-interactive merge-strategy selection. |
 | `--declared <path>` | repeatable string (`[]`) | Explicit user-supplied Sensitive Set path (still disqualifies `--auto-merge`). |
@@ -54,6 +55,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
    - `autoMergeRequested`: boolean from `--auto-merge`
    - `bugMode`: `"force"` if `--bug`, else `"auto"`
    - `gateCmd`: `--gate` value (if provided)
+   - `testCmd`: `--test-cmd` value (if provided)
    - `explicitReviewer`: `--reviewer` value (if provided)
    - `mergeStrategy`: `--merge-strategy` value (if provided)
    - `declaredPaths`: repeatable `--declared` values (never self-authored)

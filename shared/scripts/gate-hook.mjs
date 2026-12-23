@@ -25,6 +25,13 @@ import {
 
 const CHECK_NAME = 'gate-hook';
 const DEFAULT_GATE_CMD = 'npm run gate';
+const PLACEHOLDER_NPM_TEST_REGEX = /error:\s*no test specified/i;
+const PYTHON_MARKER_FILES = Object.freeze([
+  'pyproject.toml',
+  'pytest.ini',
+  'setup.cfg',
+  'setup.py',
+]);
 const SHIM_SENTINEL = '# kinasr-gate-hook-shim';
 const STAMP_FILENAME = 'kinasr-gate-stamp.json';
 const MAX_STDIN_BYTES = 1024 * 1024;
@@ -111,10 +118,56 @@ function readLocalGateCmd(repoRoot) {
   return val.trim().length > 0 ? val : null;
 }
 
+function isRegularFileSafe(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
+function detectDefaultGateCommand(dir) {
+  if (!dir) return DEFAULT_GATE_CMD;
+
+  const pkgPath = path.join(dir, 'package.json');
+  if (isRegularFileSafe(pkgPath)) {
+    let pkg = null;
+    try {
+      pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    } catch {
+      pkg = null;
+    }
+    if (isPlainObject(pkg) && isPlainObject(pkg.scripts)) {
+      if (typeof pkg.scripts.gate === 'string' && pkg.scripts.gate.trim().length > 0) {
+        return 'npm run gate';
+      }
+      if (
+        typeof pkg.scripts.test === 'string' &&
+        pkg.scripts.test.trim().length > 0 &&
+        !PLACEHOLDER_NPM_TEST_REGEX.test(pkg.scripts.test)
+      ) {
+        return 'npm test';
+      }
+    }
+  }
+
+  if (isRegularFileSafe(path.join(dir, 'Cargo.toml'))) {
+    return 'cargo test';
+  }
+  if (isRegularFileSafe(path.join(dir, 'go.mod'))) {
+    return 'go test ./...';
+  }
+  if (PYTHON_MARKER_FILES.some((name) => isRegularFileSafe(path.join(dir, name)))) {
+    return 'pytest';
+  }
+  return DEFAULT_GATE_CMD;
+}
+
 export function resolveGateCommand({
   cliCmd = undefined,
   env = process.env,
   repoRoot = null,
+  cwd = null,
   config = null,
 } = {}) {
   if (cliCmd !== undefined) {
@@ -131,7 +184,7 @@ export function resolveGateCommand({
   if (config && typeof config.gateCmd === 'string' && config.gateCmd.trim().length > 0) {
     return config.gateCmd;
   }
-  return DEFAULT_GATE_CMD;
+  return detectDefaultGateCommand(cwd ?? repoRoot);
 }
 
 function getHeadShaOrNull(repoRoot) {
@@ -603,6 +656,7 @@ async function handleRun(argv, { stdout = process.stdout, stderr = process.stder
     cliCmd: flags.cmd,
     env,
     repoRoot: repoCtx ? repoCtx.repoRoot : null,
+    cwd: execCwd,
     config,
   });
 
@@ -690,6 +744,7 @@ async function handleClaudeStop(
     cliCmd: flags.cmd,
     env,
     repoRoot: repoCtx ? repoCtx.repoRoot : null,
+    cwd: execCwd,
     config,
   });
 
@@ -774,6 +829,7 @@ async function handlePrePush(
     cliCmd: flags.cmd,
     env,
     repoRoot: repoCtx.repoRoot,
+    cwd: repoCtx.repoRoot,
     config,
   });
 

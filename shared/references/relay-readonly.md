@@ -17,6 +17,8 @@ Each delegate enforces `--read-only` differently and emits a different subset of
 
 Always keep `--out-dir` outside the target repository (the default system temp directory) so relay artifacts do not pollute `touchedFiles` or git status.
 
+Pass `--timeout 300s` whenever no lane or caller timeout is set (installed v0.5.0 `claude-delegate`, `codex-delegate`, and `opencode-delegate` disable `--timeout` by default).
+
 ## 2. Deterministic Pre/Post Baseline Verification (Runs Unconditionally)
 
 Prefer running `--read-only` dispatches against a clean pre-run working tree (though dirty baselines are supported). Use `shared/scripts/security-guard.mjs` as the sole baseline verifier — do not fall back to manual shell checks if the script is missing or fails:
