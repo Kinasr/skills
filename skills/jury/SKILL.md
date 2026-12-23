@@ -20,8 +20,9 @@ User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fr
 | `--judges <name>` | repeatable string | Lane name (`delegate-setup`) or installed `*-delegate` CLI name only (no comma lists, no colon `<delegate>:<model-alias>` syntax). When omitted, the user is asked for the panel. Fails closed if `< 2`, `> 5`, missing, or unauthenticated (no padding). |
 | `--cross-examine` | boolean (`false`) | Artifact Mode only. Opt-in Round 2 cross-examination over real-ID peer Round 1 findings (`<= 30`). |
 | `--focus <text>` | optional string | Pre-fills or narrows review focus in the Pre-Dispatch Gate. |
-| `--timeout <sec>` | int `30..1800` (`180`) | Per-seat wall-clock timeout enforced by host process-group kill. |
-| `--out <dir>` | optional path | Exports `report.md`, `r1/<seatId>/`, and optional `r2/<seatId>/` to an out-of-repo dir validated via `validate-out-dir`, **and** prints the full report inline in chat. |
+| `--timeout <sec>` | int `30..1800` (`360`) | Per-seat wall-clock timeout enforced by host process-group kill. |
+| `--out <dir>` | optional path | Exports full verbatim `report.md`, `r1/<seatId>/`, and optional `r2/<seatId>/` to an out-of-repo dir validated via `validate-out-dir`; chat shows the concise digest unless `--full-inline` is set. |
+| `--full-inline` | boolean (`false`) | Artifact Mode: print the full verbatim report inline in chat instead of the default concise digest. |
 | `--help`, `-h` | boolean | Handled **first**, before `allowPositionals` validation. |
 
 **Bare `/jury` routing (no flags, no targets):**
@@ -70,7 +71,7 @@ Before calling `prepare` or dispatching any judge, ask for any missing panel cho
 | **Panel Seats & Diversity** | `seatId`, runner (`*-delegate` / `host-subagent`), lane/delegate, requested model and effort (or "CLI default"), confirmed family, diversity badge and any shared or unknown family warning, plus `.env`/gitignored, missing-tripwire, and no-concurrent-edits warning if any `git` host-subagent seat is present |
 | **Review Focus & Non-Goals** | Artifact defaults (bugs/edge cases, security/safety, architecture/YAGNI, maintainability/tests) or Proposal defaults (flaws, hidden assumptions, risks, simpler alternatives), plus `--focus` override |
 | **Session, Timeout & Disk** | `N` sessions (up to `2N` with `--cross-examine`), `--timeout <sec>`, and `N × repo` (`git`) or `N × <= 10 MiB` (`nongit`) temporary disk note (no personal subscription labels) |
-| **Output Path** | Inline chat (default) or validated `--out <dir>` (full report still printed inline) |
+| **Output Path** | Concise inline digest (default), full verbatim report inline (`--full-inline`), or validated `--out <dir>` (writes full verbatim `report.md`; chat shows concise digest unless `--full-inline`) |
 
 ## Execution
 

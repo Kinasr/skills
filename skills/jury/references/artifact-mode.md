@@ -88,7 +88,7 @@ node <resolved jury-workspace.mjs> cleanup --run-root <runRoot> --json
    - If `diff-numbered.patch` is **`<= 128 KiB`**, inline it inside the judge prompt.
    - If `diff-numbered.patch` is **`> 128 KiB`** (`diffStaged: true` from `prepare`), `prepare` already staged `seats/<seatId>/workspace/.jury-diff.patch` before `runSnapshot()`. Instruct the judge to read `.jury-diff.patch` without modifying it and without copying `L<n> | ` prefixes into `citation.quote`. (`verifyCitation` rejects `.jury-diff.patch` as a citation target so deleted `[DEL]` lines cannot be cited.)
 4. **Prompt template:** Build each prompt from `./judge-schema.md` (Round 1 or Round 2), substituting the scoped diff/targets, editable `--focus`, and (for Round 2) nonce-wrapped peer claims.
-5. **Host process-group `--timeout`:** Enforce `--timeout <sec>` (`30..1800`, default `180`) on each spawned delegate via host process-group termination (`SIGTERM`, then `SIGKILL` grace). On expiry, record `TIMEOUT` in Panel Status and **still** run `jury-workspace.mjs verify` and snapshot cleanup.
+5. **Host process-group `--timeout`:** Enforce `--timeout <sec>` (`30..1800`, default `360`) on each spawned delegate via host process-group termination (`SIGTERM`, then `SIGKILL` grace). On expiry, record `TIMEOUT` in Panel Status and **still** run `jury-workspace.mjs verify` and snapshot cleanup.
 6. **`raw.txt` extraction per runner:**
    - `*-delegate` runners: extract the assistant reply text from `relay.mjs` `result.json` (`finalMessage` or stdout reply file inside `outDir`) and write it to `outDir/raw.txt` (or `out-r2/raw.txt` in Round 2). Also record `result.json` `model` (requested-vs-resolved caveat) and `eventsPath` (`claude-delegate`, `codex-delegate`, `opencode-delegate`) or `logPath` (`agy-delegate`) per `shared/references/delegate-discovery.md`.
    - `host-subagent` runners: write the returned message text verbatim to `outDir/raw.txt` (no `result.json`).
@@ -167,7 +167,10 @@ node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> 
 
 ## 6. Out-of-Repo Export (`--out <dir>`) & Inline Delivery
 
-Always print the **full report inline in chat** even when `--out <dir>` is set. When `--out <dir>` was supplied and validated via `validate-out-dir`, write after verification/clustering (and Round 2 if run), then execute `cleanup`:
+- **Default (without `--full-inline`):** Print the **Concise Inline Digest** (§7.1) in chat.
+- **With `--out <dir>`:** After verification/clustering (and Round 2 if run), write the **Full Verbatim Report** (§7.2) to `<out>/report.md` plus `r1/<seatId>/` (and `r2/<seatId>/` when Round 2 ran), execute `cleanup`, and report `<out>/report.md` in the Executive Summary. Chat shows the Concise Inline Digest (§7.1) unless `--full-inline` is also set.
+- **With `--full-inline`:** Print the **Full Verbatim Report** (§7.2) inline in chat (still writing `<out>/report.md` when `--out <dir>` is also set).
+- **Without `--out <dir>` and without `--full-inline`:** After the Concise Inline Digest (§7.1), offer to expand specific tiers or cluster IDs on request and note `--out <dir>` or `--full-inline` for full verbatim output.
 
 ```text
 <out>/
@@ -184,6 +187,12 @@ Always print the **full report inline in chat** even when `--out <dir>` is set. 
 
 ## 7. Artifact Mode Report Templates
 
+Both formats strictly enforce **zero numeric scores** and **no host chairperson verdict** (no rankings, no overall approve/reject verdict).
+
+### 7.1 Concise Inline Digest (Default Chat Output)
+
+Every cluster appears in exactly one findings section: all `Consensus` and `Majority` clusters plus any `P0`/`P1` clusters (`Split` or `Single-Judge` whose highest severity is `P0` or `P1`) go in **High-Signal Findings**; all remaining `Split` and `Single-Judge` `P2`/`P3` clusters go in **Remaining Findings Summary**. Keep inline entries compact — reserve multi-line verbatim code blocks and full judge explanations for §7.2.
+
 ```markdown
 ## Executive Summary
 | Field | Value |
@@ -196,6 +205,46 @@ Always print the **full report inline in chat** even when `--out <dir>` is set. 
 | Cleanup Status | `CLEANED` or `CLEANUP_INCOMPLETE` (list surviving paths if incomplete) |
 | Round 2 Status | `skipped (<reason>)`, `completed`, or `ROUND_2_FAILED` |
 | Counts | `<clusters>` clusters · `<verified>` verified · `<unverified>` unverified · `<quarantined>` quarantined |
+| Saved Report | `<out>/report.md` *(include when `--out <dir>` was passed)* |
+
+## High-Signal Findings
+*(All `Consensus` and `Majority` clusters, plus any `P0`/`P1` cluster from `Split` or `Single-Judge`. One line per cluster; print `None` if empty.)*
+- **`<clusterId>` — `<tier>` · `<P1>` or `<P1–P2>` · `<agreement label>` · `[contested]` `<title>`** — `<path>:<startLine>-<endLine>` *(list each distinct citation range in the cluster)* *(append `· R2: <peerSeatId> AGREE | DOWNGRADE-><proposedSeverity> | FALSE_POSITIVE | UNVERIFIED_REBUTTAL(<reasonCode>)` when Round 2 completed)*
+
+## Remaining Findings Summary
+| Bucket | Clusters | Items |
+| --- | --- | --- |
+| `Split` (`P2`/`P3`) | `<count>` | `<verified>` verified |
+| `Single-Judge` (`P2`/`P3`) | `<count>` | `<verified>` verified |
+| Unverified / Quarantined | — | `<unverified>` unverified · `<quarantined>` quarantined |
+
+*(One-line index for `Split` and `Single-Judge` `P2`/`P3` clusters, grouped by tier; omit empty tiers:)*
+- `<clusterId>` · `<tier>` · `<P2>` · `[contested]` `<path>:<startLine>-<endLine>` — `<short title>` *(append `· R2: <compact outcome tags>` when Round 2 completed)*
+
+## Panel Status & Telemetry
+| seatId | round | runner | requested | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | verified | unverified | quarantined | notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+```
+
+*(Note below Panel Status: `resolvedModel` may record the requested CLI flag or lane alias rather than a server-resolved model version. On `DISQUALIFIED_WRITE`, put the guard finding codes and bounded `<= 4 KiB` forensic excerpt in `notes` — or guard finding codes plus a pointer to `<out>/report.md` when `--out <dir>` is set.)*
+
+*(Footer: when `--out <dir>` was set, point to `<out>/report.md` for full verbatim citations and explanations. When `--out <dir>` was omitted and `--full-inline` was not passed, offer to expand specific tiers or cluster IDs on request, noting `--out <dir>` or `--full-inline` for full verbatim output.)*
+
+### 7.2 Full Verbatim Report (`<out>/report.md` and `--full-inline`)
+
+```markdown
+## Executive Summary
+| Field | Value |
+| --- | --- |
+| Mode / Media | Artifact (`git` or `nongit`) / text/code-only — no UI screenshots |
+| Target / Commits | `<base>..HEAD` or `<targets>` (`<headSha>`), or `nongit` `<targets>` (`<stagedFileCount>` files, `<stagedTotalBytes>` B, `<skippedCount>` skipped) |
+| Diversity Badge | `<badge>` |
+| Survivors | `<K/N>` (`DEGRADED` if `1/N`; `HALTED_PANEL_FAILED` if `0/N`) |
+| Integrity Method | `git-security-guard` or `nongit-manifest` |
+| Cleanup Status | `CLEANED` or `CLEANUP_INCOMPLETE` (list surviving paths if incomplete) |
+| Round 2 Status | `skipped (<reason>)`, `completed`, or `ROUND_2_FAILED` |
+| Counts | `<clusters>` clusters · `<verified>` verified · `<unverified>` unverified · `<quarantined>` quarantined |
+| Saved Report | `<out>/report.md` *(include when `--out <dir>` was passed)* |
 
 ## Clustered Verified Findings
 ### Consensus
