@@ -26,7 +26,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
 
 ## Preflight & Plugin-Root Check
 
-1. Resolve `<pluginRoot>` as two directories above this skill directory (`SKILL.md`). Confirm all **11 required sibling assets** exist as regular files before running any git or GitHub command:
+1. Resolve `<pluginRoot>` as two directories above this skill directory (`SKILL.md`). Confirm all **12 required sibling assets** exist as regular files before running any git or GitHub command:
    - `../../shared/references/land-loop.md`
    - `../../shared/references/delegate-discovery.md`
    - `../../shared/references/relay-readonly.md`
@@ -38,6 +38,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
    - `../../shared/scripts/check-bug-repro.mjs`
    - `../../shared/scripts/check-source-without-tests.mjs`
    - `../../shared/scripts/check-auto-merge.mjs`
+   - `../../shared/scripts/wait-ci.mjs`
 2. If any asset is missing or unreadable, halt immediately with `HALTED_GUARD` and instruct the user to reinstall the whole plugin (standalone single-skill installs are unsupported). When `Caller Contract.implementer` is set, also confirm `../../shared/references/relay-write.md` exists as a regular readable file (halt `HALTED_GUARD` if missing); standalone `/land` omits `implementer`, `implementerModel`, and `implementerOptions` and skips that conditional check.
 3. Confirm you are in a git work tree on a non-base, non-detached branch with a committed `HEAD` and clean working tree. Otherwise halt with `HALTED_GUARD`.
 

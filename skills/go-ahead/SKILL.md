@@ -30,9 +30,9 @@ Deliver one plan source per run — never mixed — and finish every completed b
 
 ## Preflight & Plugin-Root Check
 
-1. Resolve `<pluginRoot>` two directories above `SKILL.md` and confirm all **13 sibling regular files** are readable (halt `HALTED_GUARD` if any is missing or unreadable; standalone single-skill installs are unsupported):
+1. Resolve `<pluginRoot>` two directories above `SKILL.md` and confirm all **14 sibling regular files** are readable (halt `HALTED_GUARD` if any is missing or unreadable; standalone single-skill installs are unsupported):
    - `../../shared/references/work-unit.md`, `../../shared/references/land-loop.md`, `../../shared/references/delegate-discovery.md`, `../../shared/references/relay-readonly.md`, `../../shared/references/relay-write.md`, `../../shared/templates/CODING_STANDARDS.md`
-   - `../../shared/scripts/security-guard.mjs`, `../../shared/scripts/test-guards-lib.mjs`, `../../shared/scripts/gate-hook.mjs`, `../../shared/scripts/check-test-removal.mjs`, `../../shared/scripts/check-bug-repro.mjs`, `../../shared/scripts/check-source-without-tests.mjs`, `../../shared/scripts/check-auto-merge.mjs`
+   - `../../shared/scripts/security-guard.mjs`, `../../shared/scripts/test-guards-lib.mjs`, `../../shared/scripts/gate-hook.mjs`, `../../shared/scripts/check-test-removal.mjs`, `../../shared/scripts/check-bug-repro.mjs`, `../../shared/scripts/check-source-without-tests.mjs`, `../../shared/scripts/check-auto-merge.mjs`, `../../shared/scripts/wait-ci.mjs`
 2. Reject `<no-git>`, `<unborn-HEAD>`, detached `HEAD`, and dirty working trees (`git status --porcelain=v1 -z`). Unversioned plan files should sit outside `<repoRoot>` or be gitignored.
 
 ## Phase 1 — Source Resolution & Normalization
