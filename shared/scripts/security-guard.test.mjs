@@ -121,6 +121,7 @@ function fakeTokens() {
     anthropic: ['sk-ant-', 'api03-AbCdEf1234567890XyZ'].join(''),
     openaiProj: ['sk-proj-', 'AbCdEf1234567890XyZ12345'].join(''),
     openaiClassic: ['sk-', 'AbCdEf1234567890XyZ12345'].join(''),
+    npmToken: ['npm', '_', 'n'.repeat(36)].join(''),
     urlPass: ['db', 'Pass', '9482716', 'Live'].join(''),
     bearer: ['qW9xZ2mN7pL4vK8rT3yB', '1a'].join(''),
     apiKey: ['kL7mN2pQ9rS4tU6vW8xY', '0z'].join(''),
@@ -183,6 +184,15 @@ describe('write mode: sensitive paths, --declared, and file modes', () => {
       writeFile(path.join(repo, '.gitattributes'), '* text=auto\n');
       writeFile(path.join(repo, '.gitmodules'), '[submodule "x"]\n');
       writeFile(path.join(repo, '.github', 'actions', 'ci', 'action.yml'), 'name: ci\n');
+      writeFile(path.join(repo, 'sub', 'GeMiNi.Md'), '# gemini\n');
+      writeFile(path.join(repo, 'nested', 'OpenCode.JSON'), '{}\n');
+      writeFile(path.join(repo, 'nested', 'opencode.jsonc'), '{}\n');
+      writeFile(path.join(repo, 'apps', 'web', '.MCP.json'), '{}\n');
+      writeFile(path.join(repo, '.gemini', 'settings.json'), '{}\n');
+      writeFile(path.join(repo, 'nested', '.CODEX', 'config.toml'), '\n');
+      writeFile(path.join(repo, '.opencode', 'plugin.json'), '{}\n');
+      writeFile(path.join(repo, '.delegate', 'lanes.json'), '{}\n');
+      writeFile(path.join(repo, '.husky', 'pre-commit'), '#!/bin/sh\necho hi\n');
       writeFile(path.join(repo, '.env.local'), 'FOO=bar\n');
       writeFile(path.join(repo, '.env.example'), 'FOO=placeholder\n');
 
@@ -194,6 +204,15 @@ describe('write mode: sensitive paths, --declared, and file modes', () => {
       assert.ok(flaggedPaths.includes('.gitattributes'));
       assert.ok(flaggedPaths.includes('.gitmodules'));
       assert.ok(flaggedPaths.includes('.github/actions/ci/action.yml'));
+      assert.ok(flaggedPaths.includes('sub/GeMiNi.Md'));
+      assert.ok(flaggedPaths.includes('nested/OpenCode.JSON'));
+      assert.ok(flaggedPaths.includes('nested/opencode.jsonc'));
+      assert.ok(flaggedPaths.includes('apps/web/.MCP.json'));
+      assert.ok(flaggedPaths.includes('.gemini/settings.json'));
+      assert.ok(flaggedPaths.includes('nested/.CODEX/config.toml'));
+      assert.ok(flaggedPaths.includes('.opencode/plugin.json'));
+      assert.ok(flaggedPaths.includes('.delegate/lanes.json'));
+      assert.ok(flaggedPaths.includes('.husky/pre-commit'));
       assert.ok(flaggedPaths.includes('.env.local'));
       assert.ok(!flaggedPaths.includes('.env.example'));
 
@@ -348,6 +367,7 @@ describe('write mode: secret rules, key files, streaming, and --ack-finding', ()
         tok.anthropic,
         tok.openaiProj,
         tok.openaiClassic,
+        tok.npmToken,
         `postgres://admin:${tok.urlPass}@db.internal:5432/prod`,
         `Authorization: Bearer ${tok.bearer}`,
         `X-API-Key: ${tok.apiKey}`,
@@ -368,10 +388,14 @@ describe('write mode: secret rules, key files, streaming, and --ack-finding', ()
       }
 
       // Raw secret strings must never appear in stdout or stderr.
-      for (const raw of [tok.ghp, tok.glpat, tok.awsAkia, tok.google, tok.slack, tok.anthropic, tok.urlPass, tok.bearer, tok.apiKey, tok.cookieVal, tok.assignVal]) {
+      for (const raw of [tok.ghp, tok.glpat, tok.awsAkia, tok.google, tok.slack, tok.anthropic, tok.npmToken, tok.urlPass, tok.bearer, tok.apiKey, tok.cookieVal, tok.assignVal]) {
         assert.ok(!cli.stdout.includes(raw), `stdout leaked raw secret for ${raw.slice(0, 6)}`);
         assert.ok(!cli.stderr.includes(raw), `stderr leaked raw secret for ${raw.slice(0, 6)}`);
       }
+      const npmRule = SECRET_RULES.find((r) => r.id === 'npm-access-token');
+      assert.equal(npmRule?.tier, 'prefix');
+      const npmFinding = parsed.findings.find((f) => f.ruleId === 'npm-access-token');
+      assert.equal(npmFinding?.redactedMatch, 'npm_****(len=40)');
 
       // Surgical --ack-finding suppresses only the matched fingerprint.
       const targetFinding = parsed.findings.find((f) => f.ruleId === 'github-pat-classic');
@@ -606,6 +630,59 @@ describe('write mode: Git integrity drift (exit 2)', () => {
       } finally {
         fs.rmSync(path.dirname(sRewind.snapshotPath), { recursive: true, force: true });
       }
+    } finally {
+      fs.rmSync(path.dirname(snap.snapshotPath), { recursive: true, force: true });
+    }
+  });
+
+  it('detects newly set write-mode skip-worktree and assume-unchanged index flags (exit 2) without failing on pre-existing or cleared flags', async () => {
+    const repo = initRepo();
+    commitFile(repo, 'keep-skip.txt', 's\n');
+    commitFile(repo, 'keep-assume.txt', 'a\n');
+    commitFile(repo, 'clear-skip.txt', 'c\n');
+    commitFile(repo, 'flip-skip.txt', 'fs\n');
+    commitFile(repo, 'flip-assume.txt', 'fa\n');
+    commitFile(repo, 'flip-both.txt', 'fb\n');
+
+    git(repo, ['update-index', '--skip-worktree', 'keep-skip.txt']);
+    git(repo, ['update-index', '--assume-unchanged', 'keep-assume.txt']);
+    git(repo, ['update-index', '--skip-worktree', 'clear-skip.txt']);
+
+    const snap = await runSnapshot({ cwd: repo, mode: 'write' });
+    try {
+      // Pre-existing and cleared flags must stay CLEAN (0).
+      git(repo, ['update-index', '--no-skip-worktree', 'clear-skip.txt']);
+      const clean = await runVerify({ cwd: repo, snapshotPath: snap.snapshotPath });
+      assert.equal(clean.guardExitCode, EXIT_CODES.CLEAN, JSON.stringify(clean.findings));
+
+      // Newly set skip-worktree (S), assume-unchanged (h), and both (s) trigger exit 2.
+      git(repo, ['update-index', '--skip-worktree', 'flip-skip.txt']);
+      git(repo, ['update-index', '--assume-unchanged', 'flip-assume.txt']);
+      git(repo, ['update-index', '--skip-worktree', 'flip-both.txt']);
+      git(repo, ['update-index', '--assume-unchanged', 'flip-both.txt']);
+      // Adding skip-worktree to a pre-existing assume-unchanged file (h -> s) also triggers exit 2.
+      git(repo, ['update-index', '--skip-worktree', 'keep-assume.txt']);
+
+      const drift = await runVerify({ cwd: repo, snapshotPath: snap.snapshotPath });
+      assert.equal(drift.guardExitCode, EXIT_CODES.GIT_INTEGRITY_DRIFT);
+      assert.equal(drift.status, 'GIT_INTEGRITY_DRIFT');
+      const flagged = drift.findings.filter((f) => f.code === 'GIT_INDEX_FLAG_DRIFT');
+      assert.deepEqual(
+        flagged.map((f) => f.path).sort(),
+        ['flip-assume.txt', 'flip-both.txt', 'flip-skip.txt', 'keep-assume.txt'],
+      );
+      assert.match(flagged.find((f) => f.path === 'flip-skip.txt').message, /skip-worktree/);
+      assert.match(flagged.find((f) => f.path === 'flip-assume.txt').message, /assume-unchanged/);
+      assert.match(flagged.find((f) => f.path === 'flip-both.txt').message, /skip-worktree.*assume-unchanged/);
+      assert.match(flagged.find((f) => f.path === 'keep-assume.txt').message, /skip-worktree/);
+
+      // Reject malformed indexFlags field in snapshot.json with exit 4.
+      const data = JSON.parse(fs.readFileSync(snap.snapshotPath, 'utf8'));
+      data.indexFlags = ['bad'];
+      fs.writeFileSync(snap.snapshotPath, JSON.stringify(data));
+      const badSnap = runCli(['verify', '--snapshot', snap.snapshotPath, '--json'], { cwd: repo });
+      assert.equal(badSnap.status, EXIT_CODES.ERROR);
+      assert.equal(JSON.parse(badSnap.stdout).error.code, 'SNAPSHOT_INVALID');
     } finally {
       fs.rmSync(path.dirname(snap.snapshotPath), { recursive: true, force: true });
     }

@@ -1508,6 +1508,48 @@ describe('jury-workspace: nongit mode', () => {
     assert.equal(skipPrep.payload.skippedByReason.IGNORED_SECRET, totalSkips);
     assert.equal(skipPrep.payload.skipped.length, NONGIT_MAX_SKIPPED_SAMPLES);
   });
+
+  it('skips KEY_FILE_RULES matches and credential dotfiles while staging .pub keys in nongit mode', async () => {
+    const dir = makeTempDir('jw-nongit-keys-');
+    writeFile(dir, 'keep.txt', 'safe\n');
+    writeFile(dir, 'id_rsa.pub', 'ssh-rsa AAAAB3NzaC1yc2EAAA user@host\n');
+    writeFile(dir, 'id_ed25519.pub', 'ssh-ed25519 AAAAC3NzaC1lZDI1 user@host\n');
+    writeFile(dir, 'nested/ID_RSA.PUB', 'ssh-rsa AAAAB3NzaC1yc2EAAA user@host\n');
+
+    const secretFiles = [
+      'certs/server.pem',
+      'certs/private.KEY',
+      'certs/bundle.p12',
+      'ssh/id_rsa',
+      'ssh/id_rsa.bak',
+      'ssh/id_ed25519',
+      'ssh/id_ed25519.old',
+      '.npmrc',
+      'sub/.NETRC',
+      '.pypirc',
+      '.pgpass',
+    ];
+    for (const rel of secretFiles) {
+      writeFile(dir, rel, 'sensitive-ascii-payload\n');
+    }
+
+    const prep = await prepareRun({ mode: 'nongit', seats: 2, cwd: dir, targets: ['.'] });
+    assert.equal(prep.exitCode, EXIT_CODES.OK);
+    trackRunRoot(prep.payload.runRoot);
+
+    assert.deepEqual(
+      Object.keys(prep.payload.sourceMap).sort(),
+      ['id_ed25519.pub', 'id_rsa.pub', 'keep.txt', 'nested/ID_RSA.PUB'],
+    );
+    assert.equal(prep.payload.skippedByReason.IGNORED_SECRET, secretFiles.length);
+    const ws1 = path.join(prep.payload.runRoot, prep.payload.seats[0].workspace);
+    assert.equal(fs.existsSync(path.join(ws1, 'id_rsa.pub')), true);
+    assert.equal(fs.existsSync(path.join(ws1, 'id_ed25519.pub')), true);
+    assert.equal(fs.existsSync(path.join(ws1, 'nested', 'ID_RSA.PUB')), true);
+    for (const rel of secretFiles) {
+      assert.equal(fs.existsSync(path.join(ws1, rel)), false, `expected ${rel} not to be staged`);
+    }
+  });
 });
 
 describe('jury-workspace: git --host-seat', () => {

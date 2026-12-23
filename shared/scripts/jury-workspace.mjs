@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeModelFamily } from './check-auto-merge.mjs';
 import {
   EXIT_CODES as SECURITY_EXIT_CODES,
+  KEY_FILE_RULES,
   runSnapshot,
   runVerify,
 } from './security-guard.mjs';
@@ -61,6 +62,12 @@ const MANIFEST_R1_FILE_NAME = 'manifest-r1.json';
 const MANIFEST_R2_FILE_NAME = 'manifest-r2.json';
 const NONGIT_IGNORED_DIRS_SET = new Set(NONGIT_DEFAULT_IGNORED_DIRS);
 const ENV_SECRET_FILE_REGEX = /^\.env(?:\..+)?$/i;
+const CREDENTIAL_DOTFILE_BASENAMES = new Set([
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.pgpass',
+]);
 const VALID_MODES = new Set(['git', 'nongit', 'proposal']);
 
 const RM_OPTIONS = Object.freeze({
@@ -618,7 +625,13 @@ function cmpCodeUnit(a, b) {
 }
 
 function isIgnoredSecretFile(basename) {
-  return ENV_SECRET_FILE_REGEX.test(basename);
+  const lower = String(basename).toLowerCase();
+  if (ENV_SECRET_FILE_REGEX.test(lower)) return true;
+  if (CREDENTIAL_DOTFILE_BASENAMES.has(lower)) return true;
+  for (const rule of KEY_FILE_RULES) {
+    if (rule.regex.test(lower)) return true;
+  }
+  return false;
 }
 
 function sanitizeTargetLabel(rawPath, index) {

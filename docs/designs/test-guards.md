@@ -214,7 +214,7 @@ When `--json` is passed, **every** exit code â€” including exit `4` (`ERROR`) â€
 
 | Script (`check`) | `findings[]` Fields (Sorted Deterministically Before Cap 50) | Extra Top-Level Fields |
 | --- | --- | --- |
-| `check-test-removal` | `{ code: "DELETED_TEST_FILE" \| "NET_ASSERTIONS_REMOVED", path, oldPath, language, baseAssertions, headAssertions, netDelta, message }` sorted by `(code, path)` | `justified: boolean`, `justifications: [{ source: "pr-body" \| "commit:<7-hex>", reason }]`, `unscopedWaiver: boolean` (true when a single unscoped justification covers `> 1` finding) |
+| `check-test-removal` | `{ code: "DELETED_TEST_FILE" \| "NET_ASSERTIONS_REMOVED" \| "NET_SKIP_DIRECTIVES_ADDED", path, oldPath, language, ... }` sorted by `(code, path)` (`NET_SKIP_DIRECTIVES_ADDED`, added in `#88`, carries `baseSkips`, `headSkips`, `netSkipDelta`) | `justified: boolean`, `justifications: [{ source: "pr-body" \| "commit:<7-hex>", reason }]`, `unscopedWaiver: boolean` (true when a single unscoped justification covers `> 1` finding) |
 | `check-source-without-tests` | `{ code: "SOURCE_WITHOUT_TESTS", path, status, language, message }` sorted by `path` | `changedSourceFiles: string[]`, `changedTestFiles: string[]` |
 | `check-bug-repro` | `{ code: "NO_TEST_FILES_CHANGED" \| "HEAD_TESTS_FAILED" \| "BASE_TESTS_PASSED", path: string \| null, message }` sorted by `(code, path ?? "")` | `testFiles: string[]`, `extraPaths: string[]`, `command: string`, `headExitCode: number \| null`, `baseExitCode: number \| null`, `headLogTail: string`, `baseLogTail: string` |
 | `gate-hook` (`run --json`) | `{ code: "GATE_FAILED", path: null, message }` | `command: string`, `exitCode: number \| null`, `durationMs: number`, `logTail: string` (`base: null`, `head: null`) |
@@ -425,7 +425,7 @@ None.
 ## Future Improvements
 
 *   Opt-in `--chain` flag in `gate-hook.mjs install-hook` and `security-guard.mjs install-hook` to manage dual `pre-push` dispatching automatically.
-*   Optional skip/ignore-directive net-delta check (`.skip`, `xit`, `t.Skip`, `#[ignore]`, `@pytest.mark.skip`) in `check-test-removal.mjs`.
+*   *(Implemented in `#88`)* Skip/ignore-directive net-delta check (`.skip`, `xit`, `xtest`, `@pytest.mark.skip*`, `pytest.skip(`, `t.Skip*`, `#[ignore]`) in `check-test-removal.mjs` (`NET_SKIP_DIRECTIVES_ADDED`, honoring `Test-Removal:` justification).
 *   Per-file scoped justification format (`Test-Removal: <path>: <reason>`) to narrow multi-file PR-body waivers.
 
 ---

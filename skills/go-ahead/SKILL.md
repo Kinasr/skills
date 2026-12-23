@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # `/go-ahead` — Single-Ticket or Spec Delivery Orchestrator
 
-Deliver one plan source per run — never mixed — and finish every completed branch through `../../shared/references/land-loop.md`. Workers receive no coding-style, TDD, or commit-template prescriptions beyond orchestrator-owned `Work-Unit: <id>` trailers (and `Author-Model:` trailers on delegated runs; host-native runs stay unchanged).
+Deliver one plan source per run — never mixed — and finish every completed branch through `../../shared/references/land-loop.md`. Workers receive no coding-style, TDD, or commit-template prescriptions beyond orchestrator-owned `Work-Unit: <id>` trailers (and `Author-Model:` trailers: delegated tokens on delegated runs, or `<hostModel>` on host-native runs when known).
 
 ## CLI Flags
 
@@ -67,7 +67,7 @@ Deliver one plan source per run — never mixed — and finish every completed b
 
 - **Single unit:** Run on the feature branch (no `spec/<id>` or worktree), in the host session or via `../../shared/references/relay-write.md` on delegated runs.
   - From `<pluginRoot>`, capture `node shared/scripts/security-guard.mjs snapshot --mode write --cwd <repoRoot>` before edits and `verify --mode write --snapshot <snap> --base <baseSha> [--declared <p>...] --cwd <repoRoot> --json` after (halt with 0 retries on any non-zero exit or crash; delete snapshot in `finally` at unit end).
-  - On delegated runs, commit with orchestrator-owned `Work-Unit: <id>` and `Author-Model:` trailers (per `./references/parallel-execution.md` step 2); re-verify post-commit if hooks exist. Omit `gate-hook.mjs run` here (`land-loop.md` Phase 0 runs it once).
+  - Commit with orchestrator-owned `Work-Unit: <id>` and `Author-Model:` trailers (on delegated runs, or `<hostModel>` on host-native runs when known, per `./references/parallel-execution.md` step 2); re-verify post-commit if hooks exist. Omit `gate-hook.mjs run` here (`land-loop.md` Phase 0 runs it once).
 - **Multi-unit spec & wave integration:** Read and follow `./references/parallel-execution.md` for `spec/<id>` worktree setup (max 3 workers, `--serial` fallback), single-writer integration lock, delegated wave barrier (`relay-write.md` Rows 1–5), orchestrator commit/trailer rules, two-sided overlap check (`spec/<id>...<unitBranch>` ∩ `<unitBranch>...spec/<id>`), squash with 1 bounded conflict retry, cleanup, and per-wave `gate-hook.mjs run`.
 
 ## Phase 4 — Halt Receipt & `land-loop.md` Handoff

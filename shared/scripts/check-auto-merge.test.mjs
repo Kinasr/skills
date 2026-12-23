@@ -12,6 +12,7 @@ import {
   MAX_FILES,
   isCodingStandardsPath,
   isLockfilePath,
+  isManifestOrGateConfigPath,
   normalizeModelFamily,
   parseNumstatZ,
   runCheckAutoMerge,
@@ -146,6 +147,39 @@ describe('pure helpers', () => {
     assert.equal(isCodingStandardsPath('docs/coding_standards.md'), true);
     assert.equal(isCodingStandardsPath('docs\\sub\\Coding_Standards.MD'), true);
     assert.equal(isCodingStandardsPath('docs/other_standards.md'), false);
+  });
+
+  it('classifies package manifests and gate/test config files case-insensitively at any depth', () => {
+    for (const p of [
+      'package.json',
+      'packages/web/PACKAGE.JSON',
+      'packages\\api\\Cargo.toml',
+      'services/ml/PyProject.TOML',
+      'go.mod',
+      'cmd/tool/GO.MOD',
+      'Makefile',
+      'nested/makefile',
+      'vitest.config.ts',
+      'apps/ui/Vitest.Config.mts',
+      'jest.config.js',
+      'packages\\core\\JEST.CONFIG.cjs',
+      'pytest.ini',
+      'python/PYTEST.INI',
+    ]) {
+      assert.equal(isManifestOrGateConfigPath(p), true, `expected ${p} to match`);
+    }
+    for (const p of [
+      'package.json.bak',
+      'go.mod.txt',
+      'Makefile.local',
+      'vitest.config.',
+      'my-vitest.config.ts',
+      'jest.config',
+      'src/app.mjs',
+      'docs/README.md',
+    ]) {
+      assert.equal(isManifestOrGateConfigPath(p), false, `expected ${p} not to match`);
+    }
   });
 
   it('parses NUL-delimited numstat records including spaces, tabs, quotes, Unicode, and binaries', () => {
@@ -384,6 +418,19 @@ describe('runCheckAutoMerge eligibility and bounds', () => {
     assert.ok(codes.includes('CODING_STANDARDS_MODIFIED'));
     assert.equal(failRes.payload.metrics.lockfiles, 2);
     assert.equal(failRes.payload.metrics.codingStandardsModified, true);
+
+    const cfgRepo = initRepo();
+    writeFile(cfgRepo.dir, 'package.json', '{"name":"demo"}\n');
+    writeFile(cfgRepo.dir, 'services/api/Cargo.toml', '[package]\nname = "api"\n');
+    writeFile(cfgRepo.dir, 'apps/web/VITEST.CONFIG.ts', 'export default {};\n');
+    writeFile(cfgRepo.dir, 'nested/Makefile', 'test:\n\techo ok\n');
+    commitAll(cfgRepo.dir, 'chore: update manifests and test configs');
+
+    const cfgFailRes = await runCheckAutoMerge({ base: 'main', cwd: cfgRepo.dir });
+    assert.equal(cfgFailRes.exitCode, EXIT_CODES.FAIL);
+    assert.equal(cfgFailRes.payload.eligible, false);
+    assert.ok(cfgFailRes.payload.reasons.some((r) => r.code === 'MANIFEST_OR_GATE_CONFIG_MODIFIED'));
+    assert.equal(cfgFailRes.payload.metrics.manifestOrGateConfigs, 4);
   });
 });
 
