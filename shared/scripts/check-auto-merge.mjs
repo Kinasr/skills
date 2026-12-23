@@ -40,6 +40,17 @@ export const LOCKFILE_BASENAMES = Object.freeze(new Set([
   '.terraform.lock.hcl',
 ]));
 
+export const MANIFEST_OR_GATE_CONFIG_BASENAMES = Object.freeze(new Set([
+  'package.json',
+  'cargo.toml',
+  'pyproject.toml',
+  'go.mod',
+  'makefile',
+  'pytest.ini',
+]));
+
+const MANIFEST_OR_GATE_CONFIG_REGEX = /^(?:vitest|jest)\.config\.[^/]+$/i;
+
 export const MODEL_FAMILY_RULES = Object.freeze([
   Object.freeze({ family: 'anthropic', prefixes: Object.freeze(['claude']) }),
   Object.freeze({ family: 'google', prefixes: Object.freeze(['gemini']) }),
@@ -117,6 +128,12 @@ export function isLockfilePath(repoPath) {
 
 export function isCodingStandardsPath(repoPath) {
   return extractLowerBasename(repoPath) === 'coding_standards.md';
+}
+
+export function isManifestOrGateConfigPath(repoPath) {
+  const base = extractLowerBasename(repoPath);
+  if (!base) return false;
+  return MANIFEST_OR_GATE_CONFIG_BASENAMES.has(base) || MANIFEST_OR_GATE_CONFIG_REGEX.test(base);
 }
 
 export function parseNumstatZ(stdout) {
@@ -328,9 +345,11 @@ export async function runCheckAutoMerge({
   let binaryFiles = 0;
   let lockfiles = 0;
   let codingStandardsModified = false;
+  let manifestOrGateConfigs = 0;
   const binaryPaths = [];
   const lockfilePaths = [];
   const codingStandardsPaths = [];
+  const manifestOrGateConfigPaths = [];
 
   for (const entry of diffEntries) {
     added += entry.added;
@@ -346,6 +365,10 @@ export async function runCheckAutoMerge({
     if (isCodingStandardsPath(entry.path)) {
       codingStandardsModified = true;
       codingStandardsPaths.push(entry.path);
+    }
+    if (isManifestOrGateConfigPath(entry.path)) {
+      manifestOrGateConfigs += 1;
+      manifestOrGateConfigPaths.push(entry.path);
     }
   }
   const totalChangedLines = added + deleted;
@@ -390,6 +413,13 @@ export async function runCheckAutoMerge({
     reasons.push({
       code: 'LOCKFILE_MODIFIED',
       message: `Lockfile(s) modified: ${lockfilePaths.map(sanitizeSingleLine).join(', ')}.`,
+    });
+  }
+  if (manifestOrGateConfigs > 0) {
+    checks.diffBounds = 'FAIL';
+    reasons.push({
+      code: 'MANIFEST_OR_GATE_CONFIG_MODIFIED',
+      message: `Package manifest or gate/test config file(s) modified: ${manifestOrGateConfigPaths.map(sanitizeSingleLine).join(', ')}.`,
     });
   }
 
@@ -640,6 +670,7 @@ export async function runCheckAutoMerge({
         binaryFiles,
         lockfiles,
         codingStandardsModified,
+        manifestOrGateConfigs,
         workflowsPresent,
         hostFamily,
         reviewerFamily,

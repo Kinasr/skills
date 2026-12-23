@@ -20,8 +20,9 @@ User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fr
 | `--judges <name>` | repeatable string | Lane name (`delegate-setup`) or installed `*-delegate` CLI name only (no comma lists, no colon `<delegate>:<model-alias>` syntax). When omitted, the user is asked for the panel. Fails closed if `< 2`, `> 5`, missing, or unauthenticated (no padding). |
 | `--cross-examine` | boolean (`false`) | Artifact Mode only. Opt-in Round 2 cross-examination over real-ID peer Round 1 findings (`<= 30`). |
 | `--focus <text>` | optional string | Pre-fills or narrows review focus in the Pre-Dispatch Gate. |
-| `--timeout <sec>` | int `30..1800` (`180`) | Per-seat wall-clock timeout enforced by host process-group kill. |
-| `--out <dir>` | optional path | Exports `report.md`, `r1/<seatId>/`, and optional `r2/<seatId>/` to an out-of-repo dir validated via `validate-out-dir`, **and** prints the full report inline in chat. |
+| `--timeout <sec>` | int `30..1800` (`360`) | Per-seat wall-clock timeout enforced by host process-group kill. |
+| `--out <dir>` | optional path | Exports full verbatim `report.md`, `r1/<seatId>/`, and optional `r2/<seatId>/` to an out-of-repo dir validated via `validate-out-dir`; chat shows the concise digest unless `--full-inline` is set. |
+| `--full-inline` | boolean (`false`) | Artifact Mode: print the full verbatim report inline in chat instead of the default concise digest. |
 | `--help`, `-h` | boolean | Handled **first**, before `allowPositionals` validation. |
 
 **Bare `/jury` routing (no flags, no targets):**
@@ -70,7 +71,7 @@ Before calling `prepare` or dispatching any judge, ask for any missing panel cho
 | **Panel Seats & Diversity** | `seatId`, runner (`*-delegate` / `host-subagent`), lane/delegate, requested model and effort (or "CLI default"), confirmed family, diversity badge and any shared or unknown family warning, plus `.env`/gitignored, missing-tripwire, and no-concurrent-edits warning if any `git` host-subagent seat is present |
 | **Review Focus & Non-Goals** | Artifact defaults (bugs/edge cases, security/safety, architecture/YAGNI, maintainability/tests) or Proposal defaults (flaws, hidden assumptions, risks, simpler alternatives), plus `--focus` override |
 | **Session, Timeout & Disk** | `N` sessions (up to `2N` with `--cross-examine`), `--timeout <sec>`, and `N × repo` (`git`) or `N × <= 10 MiB` (`nongit`) temporary disk note (no personal subscription labels) |
-| **Output Path** | Inline chat (default) or validated `--out <dir>` (full report still printed inline) |
+| **Output Path** | Concise inline digest (default), full verbatim report inline (`--full-inline`), or validated `--out <dir>` (writes full verbatim `report.md`; chat shows concise digest unless `--full-inline`) |
 
 ## Execution
 
@@ -84,8 +85,8 @@ Read and follow `./references/artifact-mode.md` using the Round 1 and Round 2 pr
 
 1. **Source Idea Brief:** Use the active conversation summary (or ask the user if none) and confirm it in the Pre-Dispatch Gate. Ignore git status; never run a dirty-tree check or `verify-citations.mjs`.
 2. **Prepare empty dirs:** Run `../../shared/scripts/jury-workspace.mjs` `prepare --mode proposal --seats <N> --json` (mode `0700` on POSIX, `%TEMP%` ACLs on Windows). Record `runRoot` and the printed `cleanup` command.
-3. **Dispatch:** Send the Proposal Mode "Strongest Case Against" prompt from `./references/judge-schema.md` (delegates via `relay.mjs --read-only` per `../../shared/references/relay-readonly.md` Rows 1–4, `<= 2` per key, host process-group `--timeout`; host-subagent seats serially with no repo access). Save each reply verbatim to `out/raw.txt`.
-4. **Verify & clean up:** Run `verify --run-root <runRoot> --seat <seatId> --round 1 --json` per seat (any file in `workspace/` or any Row 1 trigger -> `DISQUALIFIED_WRITE`, discard output; Row 2–3 -> failed seat; Row 4 -> clean survivor). Run post-run `classify-panel` (`result.json` `model`, `--model ""` when absent). If `--out <dir>` is set, write `report.md` and `r1/<seatId>/` (`raw.txt`, plus `result.json` for delegate seats). Run `cleanup --run-root <runRoot> --json` (`CLEANED` or `CLEANUP_INCOMPLETE` with surviving paths).
+3. **Dispatch:** Send the Proposal Mode "Strongest Case Against" prompt from `./references/judge-schema.md` (delegates via `relay.mjs --read-only --cd <seatWorkspace>` with `--out-dir` outside `workspace/`, passing `--skip-git-repo-check` to `codex-delegate` since Proposal Mode runs outside Git repos, per `../../shared/references/relay-readonly.md` Rows 1–4, `<= 2` per key, host process-group `--timeout`; host-subagent seats serially with no repo access). Save each reply verbatim to `out/raw.txt`.
+4. **Verify & clean up:** Run `verify --run-root <runRoot> --seat <seatId> --round 1 --json` per seat (apply the `nongit` null-telemetry override because Proposal Mode runs outside Git: `touchedFiles: null` and `readOnlyViolation: null` are valid and do not trigger Rows 2–3, while non-`null` malformed values still fail Rows 2–3; any file in `workspace/`, `readOnlyViolation === true`, or non-empty `touchedFiles` -> Row 1 `DISQUALIFIED_WRITE`, discard output; Row 2–3 -> failed seat; Row 4 -> clean survivor). Run post-run `classify-panel` (`result.json` `model`, `--model ""` when absent). If `--out <dir>` is set, write `report.md` and `r1/<seatId>/` (`raw.txt`, plus `result.json` for delegate seats). Run `cleanup --run-root <runRoot> --json` (`CLEANED` or `CLEANUP_INCOMPLETE` with surviving paths).
 5. **Emit full report inline** (zero numeric scores, no verdict; `>= 2` survivors full panel, `1` `DEGRADED (1/N judges survived — no panel consensus)`, `0` `HALTED_PANEL_FAILED`):
 
 ```markdown

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"<plugin-root>/shared/scripts/gate-hook.mjs\" claude-stop",
+            "command": "node \"<plugin-root>/shared/scripts/gate-hook.mjs\" claude-stop --timeout-ms 285000",
             "timeout": 300
           }
         ]

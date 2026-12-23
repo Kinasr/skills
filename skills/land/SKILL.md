@@ -18,6 +18,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
 | `--bug` | boolean (`false`) | Forces `check-bug-repro.mjs` (`bugMode: "force"`). |
 | `--base <branch>` | string (auto) | Overrides `origin/HEAD` or the local default branch. |
 | `--gate <cmd>` | string (optional) | Passed as `--cmd` to `gate-hook.mjs run`. |
+| `--test-cmd <cmd>` | string (optional) | Forwarded as `--test-cmd` to `check-bug-repro.mjs`. |
 | `--reviewer <delegate>` | string (optional) | Requests a specific installed delegate; fails closed if missing or unauthenticated. When omitted, the reviewer follows `../../shared/references/delegate-discovery.md` §5. |
 | `--merge-strategy <method>` | `merge` \| `squash` \| `rebase` | Overrides automatic non-interactive merge-strategy selection. |
 | `--declared <path>` | repeatable string (`[]`) | Explicit user-supplied Sensitive Set path (still disqualifies `--auto-merge`). |
@@ -26,7 +27,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
 
 ## Preflight & Plugin-Root Check
 
-1. Resolve `<pluginRoot>` as two directories above this skill directory (`SKILL.md`). Confirm all **11 required sibling assets** exist as regular files before running any git or GitHub command:
+1. Resolve `<pluginRoot>` as two directories above this skill directory (`SKILL.md`). Confirm all **12 required sibling assets** exist as regular files before running any git or GitHub command:
    - `../../shared/references/land-loop.md`
    - `../../shared/references/delegate-discovery.md`
    - `../../shared/references/relay-readonly.md`
@@ -38,6 +39,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
    - `../../shared/scripts/check-bug-repro.mjs`
    - `../../shared/scripts/check-source-without-tests.mjs`
    - `../../shared/scripts/check-auto-merge.mjs`
+   - `../../shared/scripts/wait-ci.mjs`
 2. If any asset is missing or unreadable, halt immediately with `HALTED_GUARD` and instruct the user to reinstall the whole plugin (standalone single-skill installs are unsupported). When `Caller Contract.implementer` is set, also confirm `../../shared/references/relay-write.md` exists as a regular readable file (halt `HALTED_GUARD` if missing); standalone `/land` omits `implementer`, `implementerModel`, and `implementerOptions` and skips that conditional check.
 3. Confirm you are in a git work tree on a non-base, non-detached branch with a committed `HEAD` and clean working tree. Otherwise halt with `HALTED_GUARD`.
 
@@ -53,6 +55,7 @@ Finish delivery on one final branch (a standalone feature/bug branch or an assem
    - `autoMergeRequested`: boolean from `--auto-merge`
    - `bugMode`: `"force"` if `--bug`, else `"auto"`
    - `gateCmd`: `--gate` value (if provided)
+   - `testCmd`: `--test-cmd` value (if provided)
    - `explicitReviewer`: `--reviewer` value (if provided)
    - `mergeStrategy`: `--merge-strategy` value (if provided)
    - `declaredPaths`: repeatable `--declared` values (never self-authored)

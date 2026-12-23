@@ -28,6 +28,7 @@ import {
   truncateLogTail,
 } from './test-guards-lib.mjs';
 import {
+  countSkipDirectives,
   extractJustificationsFromText,
   formatHumanOutput,
   runCheckTestRemoval,
@@ -439,7 +440,7 @@ test('check-test-removal catches JS/TS removals, block comments, renames, cross-
 
 test('check-test-removal handles R90..R100 test-to-test renames', (t) => {
   const repo = initRepo(t);
-  const filler = Array.from({ length: 20 }, (_, i) => `const line${i} = ${i};`).join('\n');
+  const filler = Array.from({ length: 30 }, (_, i) => `const line${i} = ${i};`).join('\n');
   writeFiles(repo, {
     'tests/old.test.js': `${filler}\nassert.equal(1, 1);\nassert.equal(2, 2);\n`,
   });
@@ -1068,6 +1069,151 @@ test('check-test-removal catches Rust out-of-line tests.rs, #![cfg(test)], #[cfg
   assert.equal(res.exitCode, EXIT_CODES.FAIL);
   const codes = res.payload.findings.map((f) => `${f.code}:${f.path}`).sort();
   assert.deepEqual(codes, ['DELETED_TEST_FILE:src/bar/tests.rs', 'NET_ASSERTIONS_REMOVED:src/foo/tests.rs']);
+});
+
+test('countSkipDirectives detects JS/TS, Python, Go, and Rust skip markers while ignoring comments and strings', () => {
+  const jsCode = [
+    '// it.skip("nope", () => {}); xit("nope", () => {});',
+    '/* describe.skip("nope", () => {}); xtest("nope", () => {}); */',
+    'const s = "test.skip() xit() xtest()";',
+    'const t = `it.skip() ${fn("xtest()")}`;',
+    'const xit = 1;',
+    'process.exit(0);',
+    'const obj = { skipped: true };',
+    'it.skip("a", () => {});',
+    'test.skip("b", () => {});',
+    'describe.skip.each([1])("c", () => {});',
+    'xit("d", () => {});',
+    'xtest.each([1])("e", () => {});',
+  ].join('\n');
+  assert.equal(countSkipDirectives(jsCode, 'js'), 5);
+
+  const pyCode = [
+    'from pytest import skip',
+    '# @pytest.mark.skip',
+    '"""',
+    'pytest.skip("docstring")',
+    '"""',
+    'my_pytest.skip("not pytest")',
+    '@pytest.mark.skip',
+    '@pytest.mark.skipif(True, reason="why")',
+    'def test_it():',
+    '    pytest.skip("runtime")',
+  ].join('\n');
+  assert.equal(countSkipDirectives(pyCode, 'python'), 3);
+
+  const goCode = [
+    '// t.Skip("nope")',
+    'raw := `t.Skipf("nope"); t.SkipNow()`',
+    'if t.Skipped() { return }',
+    't.Skip("a")',
+    't.Skipf("b %d", 1)',
+    't.SkipNow()',
+  ].join('\n');
+  assert.equal(countSkipDirectives(goCode, 'go'), 3);
+
+  const rustCode = [
+    '// #[ignore]',
+    'const S: &str = r#"#[ignore = "raw"]"#;',
+    '#[ignored]',
+    '#[ignore]',
+    'fn prod_fn() {}',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    #[test]',
+    '    #[ignore]',
+    '    fn t1() {}',
+    '    #[test]',
+    '    #[ignore = "flaky"]',
+    '    fn t2() {}',
+    '    #[test]',
+    '    #[ ignore ("reason") ]',
+    '    fn t3() {}',
+    '}',
+  ].join('\n');
+  assert.equal(countSkipDirectives(rustCode, 'rust', { restrictToRustTestRanges: true }), 3);
+  assert.equal(countSkipDirectives(rustCode, 'rust'), 4);
+});
+
+test('check-test-removal flags net-added skip directives across modified, renamed, and added files without comment/string false positives', (t) => {
+  const repo = initRepo(t);
+  const filler = Array.from({ length: 30 }, (_, i) => `const line${i} = ${i};`).join('\n');
+  writeFiles(repo, {
+    'tests/mod.test.js': 'import assert from "node:assert/strict";\nit("a", () => { assert.equal(1, 1); });\n',
+    'tests/unchanged-skip.test.js': 'import assert from "node:assert/strict";\nit.skip("a", () => { assert.equal(1, 1); });\n',
+    'tests/test_py.py': 'def test_a():\n    assert 1 == 1\n',
+    'pkg/go_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) { t.Errorf("a") }\n',
+    'src/inline.rs': 'pub fn run() {}\n',
+    'tests/rename-old.test.js': `${filler}\nit("r", () => { assert.equal(1, 1); });\n`,
+    'helpers/promoted.js': `${filler}\nexport const helper = 1;\n`,
+  });
+  const base = commitAll(repo, 'base skip tests');
+
+  // Comments/strings only and net-zero swap (it.skip -> xit) must PASS.
+  writeFiles(repo, {
+    'tests/mod.test.js': 'import assert from "node:assert/strict";\n// it.skip("nope")\nconst s = "xtest()";\nit("a", () => { assert.equal(1, 1); });\n',
+    'tests/unchanged-skip.test.js': 'import assert from "node:assert/strict";\nxit("a", () => { assert.equal(1, 1); });\n',
+    'tests/added-clean.test.js': 'import assert from "node:assert/strict";\nit("clean", () => { assert.equal(1, 1); });\n',
+  });
+  const cleanHead = commitAll(repo, 'comments and net-zero skip swap');
+  const cleanRes = runCheck({ base, head: cleanHead, cwd: repo });
+  assert.equal(cleanRes.exitCode, EXIT_CODES.OK, JSON.stringify(cleanRes.payload.findings));
+  assert.equal(cleanRes.payload.findings.length, 0);
+
+  // Add skip directives across M (JS, Python, Go, newly added inline Rust block), R (test->test and non-test->test), and A (test + inline Rust).
+  writeFiles(repo, {
+    'tests/mod.test.js': 'import assert from "node:assert/strict";\nit.skip("a", () => { assert.equal(1, 1); });\nxtest("b", () => {});\n',
+    'tests/test_py.py': '@pytest.mark.skip(reason="tmp")\ndef test_a():\n    assert 1 == 1\n    pytest.skip("skip")\n',
+    'pkg/go_test.go': 'package pkg\nimport "testing"\nfunc TestA(t *testing.T) { t.Skipf("later"); t.Errorf("a") }\n',
+    'src/inline.rs': 'pub fn run() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    #[ignore]\n    fn t1() { assert_eq!(1, 1); }\n}\n',
+    'tests/added-skip.test.js': 'import assert from "node:assert/strict";\nxit("new", () => { assert.equal(1, 1); });\n',
+    'src/added_inline.rs': 'pub fn ok() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    #[ignore = "slow"]\n    fn t1() { assert_eq!(1, 1); }\n}\n',
+  });
+  fs.renameSync(path.join(repo, 'tests/rename-old.test.js'), path.join(repo, 'tests/rename-new.test.js'));
+  writeFiles(repo, {
+    'tests/rename-new.test.js': `${filler}\nit.skip("r", () => { assert.equal(1, 1); });\n`,
+  });
+  fs.renameSync(path.join(repo, 'helpers/promoted.js'), path.join(repo, 'tests/promoted.test.js'));
+  writeFiles(repo, {
+    'tests/promoted.test.js': `${filler}\nit.skip("p", () => { assert.equal(1, 1); });\n`,
+  });
+  const head = commitAll(repo, 'add skip directives everywhere');
+
+  const failRes = runCheck({ base, head, cwd: repo });
+  assert.equal(failRes.exitCode, EXIT_CODES.FAIL);
+  assert.equal(failRes.payload.status, 'FAIL');
+  const byPath = new Map(failRes.payload.findings.map((f) => [f.path, f]));
+  assert.equal(byPath.size, 8, JSON.stringify(failRes.payload.findings, null, 2));
+
+  for (const [p, oldP, lang, baseSkips, headSkips] of [
+    ['tests/mod.test.js', null, 'js', 0, 2],
+    ['tests/test_py.py', null, 'python', 0, 2],
+    ['pkg/go_test.go', null, 'go', 0, 1],
+    ['src/inline.rs', null, 'rust', 0, 1],
+    ['tests/added-skip.test.js', null, 'js', 0, 1],
+    ['src/added_inline.rs', null, 'rust', 0, 1],
+    ['tests/rename-new.test.js', 'tests/rename-old.test.js', 'js', 0, 1],
+    ['tests/promoted.test.js', 'helpers/promoted.js', 'js', 0, 1],
+  ]) {
+    const f = byPath.get(p);
+    assert.ok(f, `missing finding for ${p}`);
+    assert.equal(f.code, 'NET_SKIP_DIRECTIVES_ADDED');
+    assert.equal(f.oldPath, oldP);
+    assert.equal(f.language, lang);
+    assert.equal(f.baseSkips, baseSkips);
+    assert.equal(f.headSkips, headSkips);
+    assert.equal(f.netSkipDelta, headSkips - baseSkips);
+  }
+
+  // Test-Removal justification waives NET_SKIP_DIRECTIVES_ADDED while keeping findings.
+  const prFile = path.join(makeTempDir(t), 'pr.md');
+  fs.writeFileSync(prFile, 'Test-Removal: Quarantined flaky tests pending #999\n');
+  const justified = runCheck({ base, head, cwd: repo, prBodyFile: prFile });
+  assert.equal(justified.exitCode, EXIT_CODES.OK);
+  assert.equal(justified.payload.status, 'PASS');
+  assert.equal(justified.payload.justified, true);
+  assert.equal(justified.payload.unscopedWaiver, true);
+  assert.equal(justified.payload.findings.length, 8);
 });
 
 test('Slice 1 files contain zero forbidden planner terms', () => {

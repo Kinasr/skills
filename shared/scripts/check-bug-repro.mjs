@@ -41,6 +41,20 @@ const PLACEHOLDER_NPM_TEST_REGEX =
 const WIN_CMD_NOT_FOUND_REGEX = /is not recognized as an internal or external command/i;
 const GLOB_CHAR_REGEX = /[*?[\]]/;
 
+const NON_CODE_ALLOWLIST_PATTERNS = Object.freeze([
+  /\.(?:md|markdown|mdx|txt|rst|adoc)$/i,
+  /\.(?:css|scss|sass|less|styl)$/i,
+  /\.(?:svg|png|jpe?g|gif|webp|avif|ico|bmp|pdf|woff2?|ttf|otf|eot)$/i,
+  /\.(?:ya?ml|toml|json|lock|snap)$/i,
+  /(?:^|\/)(?:go\.sum|\.gitignore|\.gitattributes|\.editorconfig|LICENSE(?:\.[A-Za-z0-9_-]+)?)$/i,
+]);
+
+function isNonCodePath(repoPath) {
+  const normalized = String(repoPath).replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+  if (normalized.length === 0) return false;
+  return NON_CODE_ALLOWLIST_PATTERNS.some((re) => re.test(normalized));
+}
+
 const USAGE = `Usage: node shared/scripts/check-bug-repro.mjs --base <ref> [options]
 
 Verifies repro-first discipline for bug fixes by running tests on HEAD (must pass)
@@ -53,6 +67,7 @@ Options:
   --exact-base          Compare directly against --base instead of merge-base
   --cwd <dir>           Working directory inside repository (default: cwd)
   --ticket-type <type>  Ticket type; non-empty value != "bug" skips with exit 0
+  --force               Require test changes even when only non-code files changed
   --test-cmd <cmd>      Custom test command (reads TEST_FILES / TEST_FILES_JSON env)
   --extra-path <path>   Extra tracked regular file to overlay on base (repeatable)
   --timeout-ms <ms>     Per-step timeout in ms (default: config or 300000)
@@ -954,6 +969,7 @@ export async function runCheckBugRepro({
   exactBase = false,
   cwd = process.cwd(),
   ticketType = undefined,
+  force = false,
   testCmd = undefined,
   extraPaths = [],
   timeoutMs = undefined,
@@ -1008,15 +1024,40 @@ export async function runCheckBugRepro({
   });
 
   const testFileSet = new Set();
+  let sourceFileCount = 0;
+  let changedTestFileCount = 0;
   for (const entry of changes) {
-    if (entry.status !== 'A' && entry.status !== 'M' && entry.status !== 'T') continue;
-    if (classifyFile(entry.path, config) === 'test') {
-      testFileSet.add(entry.path);
+    const cls = classifyFile(entry.path, config);
+    if (cls === 'source') {
+      sourceFileCount += 1;
+    } else if (cls === 'test') {
+      changedTestFileCount += 1;
+      if (entry.status === 'A' || entry.status === 'M' || entry.status === 'T') {
+        testFileSet.add(entry.path);
+      }
     }
   }
   const testFiles = [...testFileSet].sort(cmpStr);
 
+  const allNonCode = changes.length > 0 && changes.every((entry) => isNonCodePath(entry.path));
+
   if (testFiles.length === 0) {
+    if (!force && sourceFileCount === 0 && changedTestFileCount === 0 && allNonCode) {
+      const payload = buildJsonEnvelope({
+        check: CHECK_NAME,
+        status: 'SKIPPED',
+        summary: 'Skipped bug repro check: only non-code files changed between base and head.',
+        base: refs.effectiveBase,
+        head: refs.headSha,
+        findings: [],
+        error: null,
+        extra: {
+          ...emptyExtra(),
+          extraPaths: validatedExtraPaths,
+        },
+      });
+      return { exitCode: EXIT_CODES.OK, payload };
+    }
     const findings = sortFindings([
       {
         code: 'NO_TEST_FILES_CHANGED',
@@ -1251,7 +1292,7 @@ export async function runCli(
   const wantsJson = argv.includes('--json');
   try {
     const { flags } = parseArgs(argv, {
-      booleanFlags: ['exact-base', 'json', 'help'],
+      booleanFlags: ['exact-base', 'force', 'json', 'help'],
       valueFlags: ['base', 'head', 'cwd', 'ticket-type', 'test-cmd', 'timeout-ms', 'config'],
       repeatableFlags: ['extra-path'],
       aliases: { '-h': '--help' },
@@ -1269,6 +1310,7 @@ export async function runCli(
       exactBase: flags['exact-base'],
       cwd: flags.cwd ?? process.cwd(),
       ticketType: flags['ticket-type'],
+      force: flags.force,
       testCmd: flags['test-cmd'],
       extraPaths: flags['extra-path'],
       timeoutMs: flags['timeout-ms'],

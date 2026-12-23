@@ -97,8 +97,27 @@ const ENV_EXEMPT_BASENAMES = new Set([
 export const SENSITIVE_PATH_RULES = Object.freeze({
   anyDepthBasenameRegex: /^\.env(?:\..+)?$/i,
   anyDepthExemptBasenames: Object.freeze(['.env.example', '.env.sample', '.env.template']),
-  anyDepthBasenames: Object.freeze(['agents.md', 'claude.md', '.gitattributes', '.gitmodules']),
-  anyDepthSegments: Object.freeze(['.agents', '.claude', '.githooks', '.git']),
+  anyDepthBasenames: Object.freeze([
+    'agents.md',
+    'claude.md',
+    'gemini.md',
+    'opencode.json',
+    'opencode.jsonc',
+    '.mcp.json',
+    '.gitattributes',
+    '.gitmodules',
+  ]),
+  anyDepthSegments: Object.freeze([
+    '.agents',
+    '.claude',
+    '.gemini',
+    '.codex',
+    '.opencode',
+    '.delegate',
+    '.githooks',
+    '.husky',
+    '.git',
+  ]),
   rootPrefixes: Object.freeze(['.github/workflows/', '.github/actions/']),
 });
 
@@ -242,6 +261,12 @@ export const SECRET_RULES = Object.freeze([
     tier: 'prefix',
     regex: /(?<![A-Za-z0-9_-])(sk-[A-Za-z0-9]{20,})(?![A-Za-z0-9_-])/g,
     redact: makePrefixRedactor('sk-'),
+  },
+  {
+    id: 'npm-access-token',
+    tier: 'prefix',
+    regex: /(?<![A-Za-z0-9_-])(npm_[A-Za-z0-9]{36})(?![A-Za-z0-9_-])/g,
+    redact: makePrefixRedactor('npm_'),
   },
   {
     id: 'credentialed-url',
@@ -1078,6 +1103,51 @@ async function captureUntrackedMap(ctx) {
   return Object.fromEntries(pairs);
 }
 
+async function captureIndexFlags(ctx) {
+  const entries = [];
+  const splitter = feedNulTokens((rec) => {
+    if (rec.length < 3 || rec[1] !== ' ') return;
+    const tag = rec[0];
+    if (tag !== 'S' && tag !== 's' && tag !== 'h') return;
+    entries.push([normalizeSlash(rec.slice(2)), tag]);
+  });
+  await spawnGitStream(['ls-files', '-v', '-z'], {
+    cwd: ctx.repoRoot,
+    onChunk: (buf) => splitter.pushBuffer(buf),
+  });
+  splitter.end();
+  entries.sort((a, b) => cmpStr(a[0], b[0]));
+  return Object.fromEntries(entries);
+}
+
+function diffIndexFlags(prevFlags, currFlags, findings) {
+  const prev = prevFlags && typeof prevFlags === 'object' ? prevFlags : {};
+  const curr = currFlags && typeof currFlags === 'object' ? currFlags : {};
+  const hasSkipWorktree = (tag) => tag === 'S' || tag === 's';
+  const hasAssumeUnchanged = (tag) => tag === 'h' || tag === 's';
+
+  for (const relPath of Object.keys(curr).sort(cmpStr)) {
+    const currTag = curr[relPath];
+    const prevTag = Object.hasOwn(prev, relPath) ? prev[relPath] : null;
+    const addedFlags = [];
+    if (!hasSkipWorktree(prevTag) && hasSkipWorktree(currTag)) {
+      addedFlags.push('skip-worktree');
+    }
+    if (!hasAssumeUnchanged(prevTag) && hasAssumeUnchanged(currTag)) {
+      addedFlags.push('assume-unchanged');
+    }
+    if (addedFlags.length > 0) {
+      findings.push(makeFinding({
+        guardExitCode: EXIT_CODES.GIT_INTEGRITY_DRIFT,
+        category: 'git-integrity',
+        code: 'GIT_INDEX_FLAG_DRIFT',
+        path: relPath,
+        message: `Git index flag(s) newly set (${addedFlags.join(', ')}): ${relPath}.`,
+      }));
+    }
+  }
+}
+
 async function captureReadOnlyBaseline(ctx) {
   const symRes = await spawnGitCapture(['symbolic-ref', '-q', 'HEAD'], {
     cwd: ctx.repoRoot,
@@ -1297,6 +1367,13 @@ function loadAndValidateSnapshot(snapshotPath, ctx, requestedMode) {
   }
   if (!parsed.hooks || typeof parsed.hooks !== 'object' || Array.isArray(parsed.hooks) || !Array.isArray(parsed.hooks.entries)) {
     throw new GuardError('SNAPSHOT_INVALID', 'Snapshot hooks must be an object with an entries array.');
+  }
+  if (
+    parsed.indexFlags !== undefined &&
+    parsed.indexFlags !== null &&
+    (typeof parsed.indexFlags !== 'object' || Array.isArray(parsed.indexFlags))
+  ) {
+    throw new GuardError('SNAPSHOT_INVALID', 'Snapshot indexFlags must be an object or null.');
   }
   if (parsed.mode === 'read-only' && (!parsed.readOnlyBaseline || typeof parsed.readOnlyBaseline !== 'object' || Array.isArray(parsed.readOnlyBaseline))) {
     throw new GuardError('SNAPSHOT_INVALID', 'Read-only snapshot is missing readOnlyBaseline.');
@@ -1857,9 +1934,11 @@ async function verifyWriteMode(ctx, snapshot, opts, stderrWrite) {
   const currConfig = await captureSecurityConfig(ctx, 'write');
   const currInfo = await captureInfoFiles(ctx);
   const currHooks = await captureHooks(ctx);
+  const currIndexFlags = await captureIndexFlags(ctx);
   diffSecurityConfig(snapshot.securityConfig ?? [], currConfig, findings);
   diffInfoFiles(snapshot.infoFiles ?? {}, currInfo, findings);
   diffHooks(snapshot.hooks ?? {}, currHooks, findings);
+  diffIndexFlags(snapshot.indexFlags ?? {}, currIndexFlags, findings);
 
   let baseOid = null;
   if (opts.base !== null) {
@@ -2095,6 +2174,7 @@ export async function runSnapshot({ cwd = process.cwd(), mode = 'write' } = {}) 
   const securityConfig = await captureSecurityConfig(ctx, mode);
   const infoFiles = await captureInfoFiles(ctx);
   const hooks = await captureHooks(ctx);
+  const indexFlags = mode === 'write' ? await captureIndexFlags(ctx) : null;
   const readOnlyBaseline = mode === 'read-only' ? await captureReadOnlyBaseline(ctx) : null;
 
   const snapshot = {
@@ -2110,6 +2190,7 @@ export async function runSnapshot({ cwd = process.cwd(), mode = 'write' } = {}) 
     securityConfig,
     infoFiles,
     hooks,
+    indexFlags,
     readOnlyBaseline,
   };
 

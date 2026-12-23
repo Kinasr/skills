@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeModelFamily } from './check-auto-merge.mjs';
 import {
   EXIT_CODES as SECURITY_EXIT_CODES,
+  KEY_FILE_RULES,
   runSnapshot,
   runVerify,
 } from './security-guard.mjs';
@@ -61,6 +62,12 @@ const MANIFEST_R1_FILE_NAME = 'manifest-r1.json';
 const MANIFEST_R2_FILE_NAME = 'manifest-r2.json';
 const NONGIT_IGNORED_DIRS_SET = new Set(NONGIT_DEFAULT_IGNORED_DIRS);
 const ENV_SECRET_FILE_REGEX = /^\.env(?:\..+)?$/i;
+const CREDENTIAL_DOTFILE_BASENAMES = new Set([
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.pgpass',
+]);
 const VALID_MODES = new Set(['git', 'nongit', 'proposal']);
 
 const RM_OPTIONS = Object.freeze({
@@ -85,7 +92,7 @@ const TRUNCATE_PREFIX_RESERVE_BYTES = 16;
 const USAGE = `Usage: node shared/scripts/jury-workspace.mjs <subcommand> [options]
 
 Subcommands:
-  prepare --mode git|nongit|proposal --seats <2..5> [--cwd <repo>] [--diff <resolvedBase>] [--stage-diff] [--target <path>...] [--json]
+  prepare --mode git|nongit|proposal --seats <2..5> [--host-seat <seatId>...] [--cwd <repo>] [--diff <resolvedBase>] [--stage-diff] [--target <path>...] [--json]
   prepare-round2 --run-root <dir> --seat <seatId> [--seat <seatId>...] [--json]
   verify --run-root <dir> --seat <seatId> [--round 1|2] [--json]
   cleanup --run-root <dir> [--json]
@@ -618,7 +625,13 @@ function cmpCodeUnit(a, b) {
 }
 
 function isIgnoredSecretFile(basename) {
-  return ENV_SECRET_FILE_REGEX.test(basename);
+  const lower = String(basename).toLowerCase();
+  if (ENV_SECRET_FILE_REGEX.test(lower)) return true;
+  if (CREDENTIAL_DOTFILE_BASENAMES.has(lower)) return true;
+  for (const rule of KEY_FILE_RULES) {
+    if (rule.regex.test(lower)) return true;
+  }
+  return false;
 }
 
 function sanitizeTargetLabel(rawPath, index) {
@@ -1166,6 +1179,54 @@ function diffWorkspaceManifests(baseline, current) {
   };
 }
 
+const HOST_SEAT_ID_REGEX = /^seat-([1-9]\d*)$/;
+
+function validateHostSeats({ mode, seats, hostSeats }) {
+  if (!Array.isArray(hostSeats)) {
+    throw new GuardError('INVALID_ARGS', 'hostSeats must be an array of seat IDs.');
+  }
+  const hostSeatSet = new Set();
+  if (hostSeats.length === 0) {
+    return hostSeatSet;
+  }
+  if (mode !== 'git') {
+    throw new GuardError(
+      'INVALID_HOST_SEAT',
+      `Flag --host-seat is only supported in git mode (got mode "${sanitizeSingleLine(String(mode))}").`,
+    );
+  }
+  for (const rawSeatId of hostSeats) {
+    if (typeof rawSeatId !== 'string') {
+      throw new GuardError(
+        'INVALID_HOST_SEAT',
+        `Invalid --host-seat value "${sanitizeSingleLine(String(rawSeatId))}"; expected seat-1..seat-${seats}.`,
+      );
+    }
+    const match = HOST_SEAT_ID_REGEX.exec(rawSeatId);
+    if (!match) {
+      throw new GuardError(
+        'INVALID_HOST_SEAT',
+        `Invalid --host-seat "${sanitizeSingleLine(rawSeatId)}"; expected seat-1..seat-${seats}.`,
+      );
+    }
+    const seatIndex = Number(match[1]);
+    if (!Number.isSafeInteger(seatIndex) || seatIndex < 1 || seatIndex > seats) {
+      throw new GuardError(
+        'INVALID_HOST_SEAT',
+        `Out-of-range --host-seat "${sanitizeSingleLine(rawSeatId)}"; expected seat-1..seat-${seats}.`,
+      );
+    }
+    if (hostSeatSet.has(rawSeatId)) {
+      throw new GuardError(
+        'INVALID_HOST_SEAT',
+        `Duplicate --host-seat "${sanitizeSingleLine(rawSeatId)}".`,
+      );
+    }
+    hostSeatSet.add(rawSeatId);
+  }
+  return hostSeatSet;
+}
+
 export async function prepareRun({
   mode,
   seats,
@@ -1173,6 +1234,7 @@ export async function prepareRun({
   diffBase = null,
   stageDiff = false,
   targets = [],
+  hostSeats = [],
   _securityGuard = { runSnapshot },
 } = {}) {
   if (!VALID_MODES.has(mode)) {
@@ -1184,6 +1246,7 @@ export async function prepareRun({
   if (!Array.isArray(targets)) {
     throw new GuardError('INVALID_ARGS', 'targets must be an array of paths.');
   }
+  const hostSeatSet = validateHostSeats({ mode, seats, hostSeats });
 
   let repoRoot = null;
   let baseSha = null;
@@ -1318,10 +1381,11 @@ export async function prepareRun({
         for (let i = 1; i <= seats; i += 1) {
           checkInterrupted();
           const seatId = `seat-${i}`;
-          const relWorkspace = path.posix.join('seats', seatId, 'workspace');
+          const isHostSeat = mode === 'git' && hostSeatSet.has(seatId);
+          const relWorkspace = isHostSeat ? null : path.posix.join('seats', seatId, 'workspace');
           const relOutDir = path.posix.join('seats', seatId, 'out');
           const seatDir = path.join(seatsDir, seatId);
-          const seatWorkspace = path.join(seatDir, 'workspace');
+          const seatWorkspace = isHostSeat ? null : path.join(seatDir, 'workspace');
           const seatOutDir = path.join(seatDir, 'out');
 
           fs.mkdirSync(seatDir, { recursive: true });
@@ -1331,7 +1395,10 @@ export async function prepareRun({
 
           let r1SnapshotPath = null;
           let r1ManifestPath = null;
-          if (mode === 'proposal') {
+          let r1Status = 'PENDING';
+          if (isHostSeat) {
+            r1Status = 'HOST_MANAGED';
+          } else if (mode === 'proposal') {
             fs.mkdirSync(seatWorkspace, { recursive: true });
             chmodDir0700(seatWorkspace);
           } else if (mode === 'nongit') {
@@ -1395,6 +1462,7 @@ export async function prepareRun({
 
           seatRecords.push({
             seatId,
+            isHostSeat,
             workspace: relWorkspace,
             outDir: relOutDir,
             outDirR2: null,
@@ -1402,7 +1470,7 @@ export async function prepareRun({
             r2SnapshotPath: null,
             r1ManifestPath,
             r2ManifestPath: null,
-            r1Status: 'PENDING',
+            r1Status,
             r2Status: null,
           });
         }
@@ -1466,6 +1534,7 @@ export async function prepareRun({
               : {}),
             seats: seatRecords.map((s) => ({
               seatId: s.seatId,
+              isHostSeat: s.isHostSeat,
               workspace: s.workspace,
               outDir: s.outDir,
               r1Status: s.r1Status,
@@ -1508,7 +1577,16 @@ export async function prepareRound2Run({
     if (!seat) {
       throw new GuardError('UNKNOWN_SEAT', `Unknown seat "${sanitizeSingleLine(String(seatId))}" in ${realRoot}.`, EXIT_CODES.FAIL);
     }
-    if (seat.r1Status !== 'CLEAN') {
+    const isHostSeat = meta.mode === 'git' && seat.isHostSeat === true;
+    if (isHostSeat) {
+      if (seat.r1Status !== 'HOST_MANAGED') {
+        throw new GuardError(
+          'SEAT_NOT_CLEAN',
+          `Host-managed seat "${seat.seatId}" has unexpected r1Status "${seat.r1Status}" (expected "HOST_MANAGED").`,
+          EXIT_CODES.FAIL,
+        );
+      }
+    } else if (seat.r1Status !== 'CLEAN') {
       throw new GuardError(
         'SEAT_NOT_CLEAN',
         `Seat "${seat.seatId}" cannot enter Round 2 because r1Status is "${seat.r1Status}" (must be "CLEAN").`,
@@ -1527,6 +1605,10 @@ export async function prepareRound2Run({
         EXIT_CODES.FAIL,
       );
     }
+    if (isHostSeat) {
+      targetSeats.push({ seat, seatWorkspace: null, isHostSeat: true });
+      continue;
+    }
     const seatWorkspace = path.resolve(realRoot, seat.workspace);
     if (!isInsideOrEqual(seatWorkspace, realRoot) || seatWorkspace === realRoot) {
       throw new GuardError('INVALID_META', `Seat "${seat.seatId}" workspace escapes run root.`, EXIT_CODES.FAIL);
@@ -1540,7 +1622,7 @@ export async function prepareRound2Run({
     if (wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
       throw new GuardError('INVALID_META', `Seat "${seat.seatId}" workspace must be a real non-symlink directory.`, EXIT_CODES.FAIL);
     }
-    targetSeats.push({ seat, seatWorkspace });
+    targetSeats.push({ seat, seatWorkspace, isHostSeat: false });
   }
 
   const createdSnapshots = [];
@@ -1548,14 +1630,19 @@ export async function prepareRound2Run({
   const createdFiles = [];
   try {
     const updatedSummaries = [];
-    for (const { seat, seatWorkspace } of targetSeats) {
+    for (const { seat, seatWorkspace, isHostSeat } of targetSeats) {
       const relOutDirR2 = path.posix.join('seats', seat.seatId, 'out-r2');
       const absOutDirR2 = path.join(realRoot, 'seats', seat.seatId, 'out-r2');
       fs.mkdirSync(absOutDirR2, { recursive: true });
       chmodDir0700(absOutDirR2);
       createdDirs.push(absOutDirR2);
 
-      if (meta.mode === 'nongit') {
+      if (isHostSeat) {
+        seat.outDirR2 = relOutDirR2;
+        seat.r2SnapshotPath = null;
+        seat.r2ManifestPath = null;
+        seat.r2Status = 'HOST_MANAGED';
+      } else if (meta.mode === 'nongit') {
         const manifest = captureWorkspaceManifest(seatWorkspace);
         const relManifestR2 = path.posix.join('seats', seat.seatId, MANIFEST_R2_FILE_NAME);
         const absManifestR2 = writeManifestFile(realRoot, relManifestR2, manifest);
@@ -1577,6 +1664,7 @@ export async function prepareRound2Run({
       }
       updatedSummaries.push({
         seatId: seat.seatId,
+        isHostSeat,
         workspace: seat.workspace,
         outDirR2: seat.outDirR2,
         r2Status: seat.r2Status,
@@ -1586,11 +1674,18 @@ export async function prepareRound2Run({
     saveMeta(realRoot, meta);
 
     const cleanupCommand = buildCleanupCommand(realRoot);
+    const hostCount = targetSeats.filter((t) => t.isHostSeat).length;
+    const nonHostCount = targetSeats.length - hostCount;
     const kindLabel = meta.mode === 'nongit' ? 'staged workspaces' : 'clones';
+    const summary = hostCount === 0
+      ? `Prepared Round 2 for ${updatedSummaries.length} seat(s) reusing verified CLEAN ${kindLabel}.`
+      : nonHostCount === 0
+        ? `Prepared Round 2 for ${hostCount} host-managed seat(s) (no clones or snapshots).`
+        : `Prepared Round 2 for ${updatedSummaries.length} seat(s) (${nonHostCount} reusing verified CLEAN ${kindLabel}, ${hostCount} host-managed).`;
     const payload = buildJsonEnvelope({
       check: CHECK_NAME,
       status: 'PREPARED_ROUND2',
-      summary: `Prepared Round 2 for ${updatedSummaries.length} seat(s) reusing verified CLEAN ${kindLabel}.`,
+      summary,
       base: meta.effectiveBase,
       head: meta.headSha,
       findings: [],
@@ -1641,6 +1736,13 @@ export async function verifySeat({
   const seat = meta.seats.find((s) => s.seatId === seatId);
   if (!seat) {
     throw new GuardError('UNKNOWN_SEAT', `Unknown seat "${sanitizeSingleLine(String(seatId))}" in ${realRoot}.`);
+  }
+  if (meta.mode === 'git' && (seat.isHostSeat === true || seat.r1Status === 'HOST_MANAGED')) {
+    throw new GuardError(
+      'HOST_MANAGED_SEAT',
+      `Seat "${seat.seatId}" is host-managed in git mode and has no clone workspace or snapshot to verify. Wrap host-subagent seats directly with security-guard.mjs on <repoRoot>.`,
+      EXIT_CODES.FAIL,
+    );
   }
 
   const statusKey = round === 1 ? 'r1Status' : 'r2Status';
@@ -2265,7 +2367,7 @@ export async function runCli(
       const { flags } = parseArgs(rest, {
         booleanFlags: ['json', 'help', 'stage-diff'],
         valueFlags: ['mode', 'seats', 'cwd', 'diff'],
-        repeatableFlags: ['target'],
+        repeatableFlags: ['target', 'host-seat'],
         aliases: { '-h': '--help' },
         allowPositionals: false,
       });
@@ -2288,6 +2390,7 @@ export async function runCli(
         diffBase: flags.diff ?? null,
         stageDiff: Boolean(flags['stage-diff']),
         targets: flags.target,
+        hostSeats: flags['host-seat'],
       });
       emitResult(result.payload, {
         json: flags.json,

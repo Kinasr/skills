@@ -1361,10 +1361,9 @@ function runShellCommand(cmd, { cwd, env, timeoutMs, parseMetrics = false, activ
     }, timeoutMs);
 
     child.stdout?.on('data', (chunk) => {
+      appendTailChunks(tailState, chunk);
       if (parseMetrics) {
         feedStdoutForMetrics(chunk);
-      } else {
-        appendTailChunks(tailState, chunk);
       }
     });
     child.stderr?.on('data', (chunk) => {
@@ -1725,7 +1724,7 @@ function resolveCleanRepoContext(cwd, env) {
   };
 }
 
-function computeIgnoredPathsFingerprint(worktreePath, relPaths) {
+export function computeIgnoredPathsFingerprint(worktreePath, relPaths) {
   if (!Array.isArray(relPaths) || relPaths.length === 0) return null;
   const hash = crypto.createHash('sha256');
   const sortedRoots = [...new Set(relPaths)].sort(cmpStr);
@@ -1755,7 +1754,9 @@ function computeIgnoredPathsFingerprint(worktreePath, relPaths) {
     }
     if (stat.isFile()) {
       const execFlag = process.platform === 'win32' ? '' : String((stat.mode & 0o111) !== 0);
-      hash.update(`FILE\0${entryRel}\0${execFlag}\0${hashFileSha256Sync(fullPath)}\0`);
+      hash.update(
+        `FILE\0${entryRel}\0${execFlag}\0${stat.size}\0${stat.mtimeMs}\0${stat.ctimeMs}\0${stat.mode}\0`,
+      );
       return;
     }
     hash.update(`SPECIAL\0${entryRel}\0`);
@@ -2215,7 +2216,7 @@ async function runBenchBatch(config, worktreePath, env, { isLoop0, activeRun = n
         verdict: isLoop0 ? 'HALTED' : 'METRIC_PARSE_ERROR',
         reasonCode: isLoop0 ? 'LOOP0_FAILED' : 'INVALID_METRIC_LINE',
         message: `Malformed or non-finite METRIC= line in benchmark run ${r + 1}/${config.runs}: ${sanitizeSingleLine(redactSecrets(res.invalidMetricRaw))}`,
-        tail: res.stderrTail || res.invalidMetricRaw,
+        tail: res.outputTail || res.stderrTail || res.invalidMetricRaw,
         warnings,
       };
     }
@@ -2227,7 +2228,7 @@ async function runBenchBatch(config, worktreePath, env, { isLoop0, activeRun = n
         message: res.timedOut
           ? `Benchmark run ${r + 1}/${config.runs} timed out after ${config.cmdTimeoutMs}ms.`
           : `Benchmark run ${r + 1}/${config.runs} failed (exit ${res.exitCode}${res.spawnError ? `: ${res.spawnError}` : ''}).`,
-        tail: res.stderrTail,
+        tail: res.outputTail || res.stderrTail,
         warnings,
       };
     }
@@ -2237,7 +2238,7 @@ async function runBenchBatch(config, worktreePath, env, { isLoop0, activeRun = n
         verdict: isLoop0 ? 'HALTED' : 'METRIC_PARSE_ERROR',
         reasonCode: isLoop0 ? 'LOOP0_FAILED' : 'NO_METRIC_LINE',
         message: `Benchmark run ${r + 1}/${config.runs} emitted no METRIC=<number> line on stdout.`,
-        tail: res.stderrTail,
+        tail: res.outputTail || res.stderrTail,
         warnings,
       };
     }

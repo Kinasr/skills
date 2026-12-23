@@ -6,7 +6,7 @@ import path from 'node:path';
 import { afterEach, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { PLANNER_TERMS } from '../../scripts/validate-repo.mjs';
-import { loadPrePushShim, runInstallHook } from './gate-hook.mjs';
+import { loadPrePushShim, resolveGateCommand, runInstallHook } from './gate-hook.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -233,6 +233,101 @@ describe('gate-hook run', () => {
     });
     assert.equal(rCli.status, 0);
     assert.match(JSON.parse(rCli.stdout).logTail, /FROM_CLI/);
+  });
+
+  test('resolveGateCommand auto-detects runners in deterministic precedence order', () => {
+    const emptyRepo = initGitRepo();
+    assert.equal(resolveGateCommand({ repoRoot: emptyRepo, env: {} }), 'npm run gate');
+
+    // Each Python marker resolves to pytest.
+    for (const marker of ['pyproject.toml', 'pytest.ini', 'setup.cfg', 'setup.py']) {
+      const pyDir = initGitRepo();
+      fs.writeFileSync(path.join(pyDir, marker), '# python marker\n', 'utf8');
+      assert.equal(resolveGateCommand({ repoRoot: pyDir, env: {} }), 'pytest', marker);
+    }
+
+    // Precedence: go.mod > Python markers.
+    const polyDir = initGitRepo();
+    fs.writeFileSync(path.join(polyDir, 'pyproject.toml'), '[project]\n', 'utf8');
+    assert.equal(resolveGateCommand({ repoRoot: polyDir, env: {} }), 'pytest');
+    fs.writeFileSync(path.join(polyDir, 'go.mod'), 'module example.com/demo\n', 'utf8');
+    assert.equal(resolveGateCommand({ repoRoot: polyDir, env: {} }), 'go test ./...');
+
+    // Precedence: Cargo.toml > go.mod.
+    fs.writeFileSync(path.join(polyDir, 'Cargo.toml'), '[package]\nname = "demo"\n', 'utf8');
+    assert.equal(resolveGateCommand({ repoRoot: polyDir, env: {} }), 'cargo test');
+
+    // Placeholder npm test script is ignored and falls through to Cargo.toml.
+    fs.writeFileSync(
+      path.join(polyDir, 'package.json'),
+      JSON.stringify({ scripts: { test: 'echo "Error: no test specified" && exit 1' } }),
+      'utf8',
+    );
+    assert.equal(resolveGateCommand({ repoRoot: polyDir, env: {} }), 'cargo test');
+
+    // Placeholder npm test with no other markers falls back to npm run gate.
+    const placeholderOnly = initGitRepo();
+    fs.writeFileSync(
+      path.join(placeholderOnly, 'package.json'),
+      JSON.stringify({ scripts: { test: 'echo "Error: no test specified" && exit 1' } }),
+      'utf8',
+    );
+    assert.equal(resolveGateCommand({ repoRoot: placeholderOnly, env: {} }), 'npm run gate');
+
+    // Malformed package.json falls through cleanly to later rules.
+    fs.writeFileSync(path.join(polyDir, 'package.json'), '{not valid json', 'utf8');
+    assert.equal(resolveGateCommand({ repoRoot: polyDir, env: {} }), 'cargo test');
+
+    // Real scripts.test beats Cargo.toml; scripts.gate beats scripts.test.
+    fs.writeFileSync(
+      path.join(polyDir, 'package.json'),
+      JSON.stringify({ scripts: { test: 'node --test' } }),
+      'utf8',
+    );
+    assert.equal(resolveGateCommand({ repoRoot: polyDir, env: {} }), 'npm test');
+
+    fs.writeFileSync(
+      path.join(polyDir, 'package.json'),
+      JSON.stringify({ scripts: { gate: 'node --test && npm run lint', test: 'node --test' } }),
+      'utf8',
+    );
+    assert.equal(resolveGateCommand({ repoRoot: polyDir, env: {} }), 'npm run gate');
+
+    // Blank scripts.gate falls through to scripts.test.
+    fs.writeFileSync(
+      path.join(polyDir, 'package.json'),
+      JSON.stringify({ scripts: { gate: '   ', test: 'vitest run' } }),
+      'utf8',
+    );
+    assert.equal(resolveGateCommand({ repoRoot: polyDir, env: {} }), 'npm test');
+
+    // Explicit overrides still win over auto-detection.
+    assert.equal(
+      resolveGateCommand({ repoRoot: polyDir, env: {}, config: { gateCmd: 'custom-cfg' } }),
+      'custom-cfg',
+    );
+    git(['config', '--local', 'kinasr.gateCmd', 'custom-git'], polyDir);
+    assert.equal(
+      resolveGateCommand({ repoRoot: polyDir, env: {}, config: { gateCmd: 'custom-cfg' } }),
+      'custom-git',
+    );
+    assert.equal(
+      resolveGateCommand({
+        repoRoot: polyDir,
+        env: { KINASR_GATE_CMD: 'custom-env' },
+        config: { gateCmd: 'custom-cfg' },
+      }),
+      'custom-env',
+    );
+    assert.equal(
+      resolveGateCommand({
+        cliCmd: 'custom-cli',
+        repoRoot: polyDir,
+        env: { KINASR_GATE_CMD: 'custom-env' },
+        config: { gateCmd: 'custom-cfg' },
+      }),
+      'custom-cli',
+    );
   });
 
   test('runs outside a git repo only when --cmd is explicit', async () => {
@@ -660,7 +755,7 @@ describe('Slice 4 templates and planner-agnostic checks', () => {
     assert.ok(Array.isArray(stopHooks) && stopHooks.length === 1);
     const entry = stopHooks[0].hooks?.[0];
     assert.equal(entry.type, 'command');
-    assert.match(entry.command, /shared\/scripts\/gate-hook\.mjs.*claude-stop/);
+    assert.match(entry.command, /shared\/scripts\/gate-hook\.mjs.*claude-stop --timeout-ms 285000\b/);
     assert.equal(entry.timeout, 300);
   });
 

@@ -283,6 +283,121 @@ test('FAIL: NO_TEST_FILES_CHANGED when only source files changed', async (t) => 
   assert.equal(json.command, '');
 });
 
+test('SKIPPED: non-code-only changes skip without --force and fail NO_TEST_FILES_CHANGED with --force', async (t) => {
+  const repo = initRepo(t);
+  writeFiles(repo, {
+    'README.md': '# Title\n',
+    'styles/app.css': 'body { color: black; }\n',
+    '.github/workflows/ci.yml': 'name: CI\n',
+  });
+  const baseSha = commitAll(repo, 'base');
+
+  git(repo, ['checkout', '-b', 'fix/docs-css-ci']);
+  writeFiles(repo, {
+    'README.md': '# Updated Title\n',
+    'styles/app.css': 'body { color: navy; }\n',
+    '.github/workflows/ci.yml': 'name: CI Updated\n',
+  });
+  const headSha = commitAll(repo, 'fix docs, css, and ci');
+
+  const skipped = await invokeCliInMemory([
+    '--base', 'main',
+    '--ticket-type', 'bug',
+    '--cwd', repo,
+    '--json',
+  ]);
+  assert.equal(skipped.exitCode, EXIT_CODES.OK);
+  assert.equal(skipped.stderr, '');
+  const skippedJson = JSON.parse(skipped.stdout);
+  assert.equal(skippedJson.schema, 1);
+  assert.equal(skippedJson.check, 'check-bug-repro');
+  assert.equal(skippedJson.status, 'SKIPPED');
+  assert.equal(skippedJson.base, baseSha);
+  assert.equal(skippedJson.head, headSha);
+  assert.deepEqual(skippedJson.findings, []);
+  assert.equal(skippedJson.error, null);
+
+  const forced = await invokeCliInMemory([
+    '--base', 'main',
+    '--ticket-type', 'bug',
+    '--force',
+    '--cwd', repo,
+    '--json',
+  ]);
+  assert.equal(forced.exitCode, EXIT_CODES.FAIL);
+  assert.equal(forced.stderr, '');
+  const forcedJson = JSON.parse(forced.stdout);
+  assert.equal(forcedJson.status, 'FAIL');
+  assert.equal(forcedJson.findings[0].code, 'NO_TEST_FILES_CHANGED');
+});
+
+test('FAIL: NO_TEST_FILES_CHANGED for unsupported-language source and ignored code paths', async (t) => {
+  const cases = [
+    { name: 'java', file: 'src/Main.java', content: 'class Main { int x = 1; }\n' },
+    { name: 'shell', file: 'scripts/deploy.sh', content: '#!/bin/sh\necho ok\n' },
+    { name: 'conftest', file: 'tests/conftest.py', content: 'VALUE = 1\n' },
+    { name: 'init-py', file: 'pkg/__init__.py', content: 'VERSION = "1"\n' },
+    { name: 'docs-code', file: 'docs/helper.py', content: 'def f(): return 1\n' },
+    { name: 'github-js', file: '.github/scripts/check.mjs', content: 'export const ok = true;\n' },
+  ];
+
+  for (const tc of cases) {
+    const repo = initRepo(t);
+    writeFiles(repo, { [tc.file]: tc.content });
+    commitAll(repo, `base ${tc.name}`);
+
+    git(repo, ['checkout', '-b', `fix/${tc.name}`]);
+    writeFiles(repo, { [tc.file]: `${tc.content}// changed\n` });
+    commitAll(repo, `fix ${tc.name}`);
+
+    const res = await invokeCliInMemory([
+      '--base', 'main',
+      '--ticket-type', 'bug',
+      '--cwd', repo,
+      '--json',
+    ]);
+    assert.equal(res.exitCode, EXIT_CODES.FAIL, `expected FAIL for ${tc.file}, got ${res.stdout}`);
+    const json = JSON.parse(res.stdout);
+    assert.equal(json.status, 'FAIL', tc.file);
+    assert.equal(json.findings[0].code, 'NO_TEST_FILES_CHANGED', tc.file);
+  }
+});
+
+test('FAIL: NO_TEST_FILES_CHANGED when base and head have zero changed files', async (t) => {
+  const repo = initRepo(t);
+  writeFiles(repo, { 'README.md': '# Title\n' });
+  const sha = commitAll(repo, 'base');
+
+  const res = await invokeCliInMemory([
+    '--base', sha,
+    '--head', sha,
+    '--ticket-type', 'bug',
+    '--cwd', repo,
+    '--json',
+  ]);
+  assert.equal(res.exitCode, EXIT_CODES.FAIL);
+  const json = JSON.parse(res.stdout);
+  assert.equal(json.status, 'FAIL');
+  assert.equal(json.findings[0].code, 'NO_TEST_FILES_CHANGED');
+});
+
+test('CLI forwards --test-cmd to check-bug-repro execution', async (t) => {
+  const { repo } = createPassingBugFixRepo(t);
+  const customCmd = `"${process.execPath}" -e "const fs = require('node:fs'); const ok = fs.readFileSync('src/math.mjs', 'utf8').includes('a + b'); console.log('forwarded-cli-cmd'); process.exit(ok ? 0 : 1);"`;
+  const res = await invokeCliInMemory([
+    '--base', 'main',
+    '--ticket-type', 'bug',
+    '--test-cmd', customCmd,
+    '--cwd', repo,
+    '--json',
+  ]);
+  assert.equal(res.exitCode, EXIT_CODES.OK, res.stderr || res.stdout);
+  const json = JSON.parse(res.stdout);
+  assert.equal(json.status, 'PASS');
+  assert.equal(json.command, customCmd);
+  assert.match(json.headLogTail, /forwarded-cli-cmd/);
+});
+
 test('SKIPPED: --ticket-type feature skips without requiring --base or git repo', async (t) => {
   const nonRepo = makeTempDir(t, 'kinasr-repro-nonrepo-');
   const { exitCode, stdout, stderr } = await invokeCliInMemory([

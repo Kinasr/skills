@@ -25,7 +25,7 @@ node <resolved jury-workspace.mjs> classify-panel --model <id> [--model <id>...]
 
 ### `prepare`
 ```text
-node <resolved jury-workspace.mjs> prepare --mode git --seats <2..5> [--cwd <repo>] [--diff <resolvedBase>] [--stage-diff] [--target <path>...] --json
+node <resolved jury-workspace.mjs> prepare --mode git --seats <2..5> [--host-seat <seatId>...] [--cwd <repo>] [--diff <resolvedBase>] [--stage-diff] [--target <path>...] --json
 node <resolved jury-workspace.mjs> prepare --mode nongit --seats <2..5> [--cwd <dir>] --target <path> [--target <path>...] --json
 ```
 **`git` mode:**
@@ -33,7 +33,8 @@ node <resolved jury-workspace.mjs> prepare --mode nongit --seats <2..5> [--cwd <
 - Checks `HEAD^{commit}` (rejects unborn `HEAD`) and `git status --porcelain=v1 -z -uall`. On dirty or untracked non-ignored paths, exits `1` with `DIRTY_WORKTREE` and `git commit` / `git stash push -u` guidance.
 - Validates each `--target` via `normalizeRepoPath` and confirms it exists in `HEAD` inside `<repoRoot>`.
 - With `--diff <resolvedBase>`: calls `resolveBaseHead` (rejects unreachable/missing base in shallow repos) and writes `diff-numbered.patch` using `effectiveBase` with `--end-of-options`, `160000` gitlink detection, `\ No newline at end of file`, and binary/mode-only/deleted-file hunks. Exits `1` with `EMPTY_DIFF` if `0` changed files (no clones created). Untouched `HEAD` files remain citable during `--diff` reviews.
-- Creates `os.tmpdir()/kinasr-jury-<runId>/` (`0700` on POSIX, `%TEMP%` ACLs on Windows), `meta.json` (`schema: 1`), and `seats/<seatId>/{workspace,out}/`.
+- **Host-subagent seats (`--host-seat <seatId>`):** Repeatable in `git` mode (each ID in `seat-1..seat-<seats>`, no duplicates; rejected in `nongit` and `proposal` modes). Host seats receive `seats/<seatId>/out/` without cloning `<repoRoot>`, creating `workspace/`, or capturing `r1SnapshotPath`/`r2SnapshotPath` (`isHostSeat: true`, `workspace: null`, `r1Status: "HOST_MANAGED"` in `meta.json`). `verify` fails closed with `HOST_MANAGED_SEAT` (exit `1`) if invoked on a `git` host-managed seat because the skill wraps it directly in `shared/scripts/security-guard.mjs` on `<repoRoot>`.
+- Creates `os.tmpdir()/kinasr-jury-<runId>/` (`0700` on POSIX, `%TEMP%` ACLs on Windows), `meta.json` (`schema: 1`), and `seats/<seatId>/{workspace,out}/` (or `out/` only for `--host-seat` entries).
 - Clones per seat with `git clone --local --no-hardlinks --no-checkout --no-recurse-submodules -- <repoRoot> <seatWorkspace>` (switching to `--no-local` when `git rev-parse --is-shallow-repository` is `true`), runs `git -C <seatWorkspace> remote remove origin`, then checks out `git -C <seatWorkspace> checkout --detach <headSha>` (no `--`) with `filter.lfs` and configured `filter.*` drivers disabled.
 - Captures an external `security-guard.mjs` `runSnapshot({ cwd: seatWorkspace, mode: 'read-only' })` per seat and stores `r1SnapshotPath` in `meta.json` (never pass `snapshotPath` to judges). When `--diff` exceeds `128 KiB` (or `--stage-diff` is passed), `prepare` writes `seats/<seatId>/workspace/.jury-diff.patch` before `runSnapshot()` and reports `diffStaged: true` so the patch stays inside the read-only baseline. Runs `remote remove origin` before `checkout --detach <headSha>` with global smudge/LFS filters disabled. On partial failure, rolls back created external snapshots and `runRoot` (re-entrant even if a signal arrives during `runSnapshot()`).
 - Always prints `runRoot` and a copy-pasteable `cleanup --run-root <runRoot>` command invoking `shared/scripts/jury-workspace.mjs`.
@@ -53,7 +54,7 @@ node <resolved jury-workspace.mjs> prepare --mode nongit --seats <2..5> [--cwd <
 ```text
 node <resolved jury-workspace.mjs> prepare-round2 --run-root <runRoot> --seat <seatId> [--seat <seatId>...] --json
 ```
-- Reuses verified `CLEAN` Round 1 standalone clones (`git`) or staged workspaces (`nongit`) — never double-clones or double-copies; rejects unknown or non-`CLEAN` seats.
+- Reuses verified `CLEAN` Round 1 standalone clones (`git`) or staged workspaces (`nongit`) — never double-clones or double-copies; in `git` mode, also accepts host-managed seats (`isHostSeat: true`, `r1Status: "HOST_MANAGED"`), creating `seats/<seatId>/out-r2/` with `r2Status: "HOST_MANAGED"`, `r2SnapshotPath: null`, and no clone workspace. Rejects unknown, non-`CLEAN` non-host, or already-prepared seats.
 - Creates `seats/<seatId>/out-r2/`, captures a fresh external `runSnapshot({ cwd: seatWorkspace, mode: 'read-only' })` (`git`) or `seats/<seatId>/manifest-r2.json` (`nongit`, `0600`), stores `r2SnapshotPath` or `r2ManifestPath` in `meta.json`, and rolls back newly created snapshots/manifests on error.
 
 ### `verify`
@@ -87,7 +88,7 @@ node <resolved jury-workspace.mjs> cleanup --run-root <runRoot> --json
    - If `diff-numbered.patch` is **`<= 128 KiB`**, inline it inside the judge prompt.
    - If `diff-numbered.patch` is **`> 128 KiB`** (`diffStaged: true` from `prepare`), `prepare` already staged `seats/<seatId>/workspace/.jury-diff.patch` before `runSnapshot()`. Instruct the judge to read `.jury-diff.patch` without modifying it and without copying `L<n> | ` prefixes into `citation.quote`. (`verifyCitation` rejects `.jury-diff.patch` as a citation target so deleted `[DEL]` lines cannot be cited.)
 4. **Prompt template:** Build each prompt from `./judge-schema.md` (Round 1 or Round 2), substituting the scoped diff/targets, editable `--focus`, and (for Round 2) nonce-wrapped peer claims.
-5. **Host process-group `--timeout`:** Enforce `--timeout <sec>` (`30..1800`, default `180`) on each spawned delegate via host process-group termination (`SIGTERM`, then `SIGKILL` grace). On expiry, record `TIMEOUT` in Panel Status and **still** run `jury-workspace.mjs verify` and snapshot cleanup.
+5. **Host process-group `--timeout`:** Enforce `--timeout <sec>` (`30..1800`, default `360`) on each spawned delegate via host process-group termination (`SIGTERM`, then `SIGKILL` grace). On expiry, record `TIMEOUT` in Panel Status and **still** run `jury-workspace.mjs verify` and snapshot cleanup.
 6. **`raw.txt` extraction per runner:**
    - `*-delegate` runners: extract the assistant reply text from `relay.mjs` `result.json` (`finalMessage` or stdout reply file inside `outDir`) and write it to `outDir/raw.txt` (or `out-r2/raw.txt` in Round 2). Also record `result.json` `model` (requested-vs-resolved caveat) and `eventsPath` (`claude-delegate`, `codex-delegate`, `opencode-delegate`) or `logPath` (`agy-delegate`) per `shared/references/delegate-discovery.md`.
    - `host-subagent` runners: write the returned message text verbatim to `outDir/raw.txt` (no `result.json`).
@@ -103,11 +104,12 @@ node <resolved jury-workspace.mjs> cleanup --run-root <runRoot> --json
 Applies to every seat the user gave to a host subagent. `/jury` never adds these seats by itself:
 
 - **In `git` mode (on clean `<repoRoot>`, no clone):**
-  1. Run in a **separate non-overlapping serial phase** (one host-subagent seat at a time; never overlapping with delegate dispatches or user edits) directly on clean `<repoRoot>`.
-  2. Before each seat, capture a baseline with `shared/scripts/security-guard.mjs` `snapshot --mode read-only --cwd <repoRoot>` (keep the returned snapshot path out of the prompt).
-  3. Immediately after each seat returns (in `finally`, even on error or timeout), run `shared/scripts/security-guard.mjs` `verify --mode read-only --snapshot <path> --delete-snapshot --cwd <repoRoot> --json`.
-  4. **Shared-checkout halt rule:** If `guardExitCode === 2` (`REVIEWER_WRITE`), **halt the entire panel immediately** — discard output and never continue as a surviving seat. Any non-`0`/`2` exit also halts fail-closed under Row 2.
-  5. Do not apply `relay.mjs` `result.json` checks to host-subagent seats. Ensure the Pre-Dispatch Gate and report disclose `.env`/gitignored file visibility on `<repoRoot>`, missing `relay.mjs` tripwires, and the `Same-family: correlated` / `Indeterminate` badge.
+  1. Pass repeatable `--host-seat <seatId>` during `prepare --mode git --seats <N>` so each host-subagent seat gets `seats/<seatId>/out/` (and `out-r2/` in `prepare-round2`) without a clone or snapshot; never call `jury-workspace.mjs verify` on these seats.
+  2. Run in a **separate non-overlapping serial phase** (one host-subagent seat at a time; never overlapping with delegate dispatches or user edits) directly on clean `<repoRoot>`.
+  3. Before each seat, capture a baseline with `shared/scripts/security-guard.mjs` `snapshot --mode read-only --cwd <repoRoot>` (keep the returned snapshot path out of the prompt).
+  4. Immediately after each seat returns (in `finally`, even on error or timeout), run `shared/scripts/security-guard.mjs` `verify --mode read-only --snapshot <path> --delete-snapshot --cwd <repoRoot> --json`.
+  5. **Shared-checkout halt rule:** If `guardExitCode === 2` (`REVIEWER_WRITE`), **halt the entire panel immediately** — discard output and never continue as a surviving seat. Any non-`0`/`2` exit also halts fail-closed under Row 2.
+  6. Do not apply `relay.mjs` `result.json` checks to host-subagent seats. Ensure the Pre-Dispatch Gate and report disclose `.env`/gitignored file visibility on `<repoRoot>`, missing `relay.mjs` tripwires, and the `Same-family: correlated` / `Indeterminate` badge.
 - **In `nongit` mode (isolated `0700` staged workspace):**
   1. Include host-subagent seats in the `prepare --mode nongit --seats <N>` seat count so each seat gets its own `0700` staged copy (never touching the live target directory and never exposing `.env` / `.env.*`).
   2. Run serially per seat (no `relay.mjs` `result.json` checks) and verify via `jury-workspace.mjs verify --run-root <runRoot> --seat <seatId> --round 1|2 --json`. Disqualify only the offending seat on `DISQUALIFIED_WRITE`.
@@ -152,7 +154,7 @@ node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> 
    - `--cross-examine` was not passed.
    - Fewer than `2` clean Round 1 survivors (`VERIFIED`, `CLEAN`, or `SURVIVED_ZERO_VERIFIED`; failed/disqualified seats excluded).
    - Zero contested or single-judge verified findings (`contested` clusters count is `0`).
-2. **Workspace reuse & snapshots:** Call `prepare-round2` for surviving seats whose Round 1 workspace verification was `CLEAN` (reuses Round 1 clones in `git` or `0700` staged workspaces in `nongit` with fresh `out-r2/` and new `r2SnapshotPath`/`r2ManifestPath`; never double-clones or double-copies). Any `git` host-subagent survivor runs again in a non-overlapping serial phase on clean `<repoRoot>` wrapped in `shared/scripts/security-guard.mjs`.
+2. **Workspace reuse & snapshots:** Call `prepare-round2` for surviving delegate seats whose Round 1 workspace verification was `CLEAN` and any surviving `git` host-subagent seats (reuses Round 1 clones in `git` or `0700` staged workspaces in `nongit` with fresh `out-r2/` and new `r2SnapshotPath`/`r2ManifestPath`; host-managed `git` seats receive `out-r2/` with no clone or snapshot and never double-clone or double-copy). Any `git` host-subagent survivor runs again in a non-overlapping serial phase on clean `<repoRoot>` wrapped in `shared/scripts/security-guard.mjs`.
 3. **Peer-only real-ID claim selection (no `F1..Fk` anonymization):**
    - Keep real Round 1 finding IDs (`J<seat>-R1-<N>`).
    - For each surviving seat, exclude its own Round 1 findings (skip self-review) and select at most **`30` peer-only claims** ordered highest reported severity first (`P0` -> `P3`, tie-break deterministically by `claimId`). Save that seat's claims JSON outside `workspace/` (e.g., `seats/<seatId>/out-r2/claims.json`) for `--claims`.
@@ -165,7 +167,10 @@ node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> 
 
 ## 6. Out-of-Repo Export (`--out <dir>`) & Inline Delivery
 
-Always print the **full report inline in chat** even when `--out <dir>` is set. When `--out <dir>` was supplied and validated via `validate-out-dir`, write after verification/clustering (and Round 2 if run), then execute `cleanup`:
+- **Default (without `--full-inline`):** Print the **Concise Inline Digest** (§7.1) in chat.
+- **With `--out <dir>`:** After verification/clustering (and Round 2 if run), write the **Full Verbatim Report** (§7.2) to `<out>/report.md` plus `r1/<seatId>/` (and `r2/<seatId>/` when Round 2 ran), execute `cleanup`, and report `<out>/report.md` in the Executive Summary. Chat shows the Concise Inline Digest (§7.1) unless `--full-inline` is also set.
+- **With `--full-inline`:** Print the **Full Verbatim Report** (§7.2) inline in chat (still writing `<out>/report.md` when `--out <dir>` is also set).
+- **Without `--out <dir>` and without `--full-inline`:** After the Concise Inline Digest (§7.1), offer to expand specific tiers or cluster IDs on request and note `--out <dir>` or `--full-inline` for full verbatim output.
 
 ```text
 <out>/
@@ -182,6 +187,12 @@ Always print the **full report inline in chat** even when `--out <dir>` is set. 
 
 ## 7. Artifact Mode Report Templates
 
+Both formats strictly enforce **zero numeric scores** and **no host chairperson verdict** (no rankings, no overall approve/reject verdict).
+
+### 7.1 Concise Inline Digest (Default Chat Output)
+
+Every cluster appears in exactly one findings section: all `Consensus` and `Majority` clusters plus any `P0`/`P1` clusters (`Split` or `Single-Judge` whose highest severity is `P0` or `P1`) go in **High-Signal Findings**; all remaining `Split` and `Single-Judge` `P2`/`P3` clusters go in **Remaining Findings Summary**. Keep inline entries compact — reserve multi-line verbatim code blocks and full judge explanations for §7.2.
+
 ```markdown
 ## Executive Summary
 | Field | Value |
@@ -194,6 +205,46 @@ Always print the **full report inline in chat** even when `--out <dir>` is set. 
 | Cleanup Status | `CLEANED` or `CLEANUP_INCOMPLETE` (list surviving paths if incomplete) |
 | Round 2 Status | `skipped (<reason>)`, `completed`, or `ROUND_2_FAILED` |
 | Counts | `<clusters>` clusters · `<verified>` verified · `<unverified>` unverified · `<quarantined>` quarantined |
+| Saved Report | `<out>/report.md` *(include when `--out <dir>` was passed)* |
+
+## High-Signal Findings
+*(All `Consensus` and `Majority` clusters, plus any `P0`/`P1` cluster from `Split` or `Single-Judge`. One line per cluster; print `None` if empty.)*
+- **`<clusterId>` — `<tier>` · `<P1>` or `<P1–P2>` · `<agreement label>` · `[contested]` `<title>`** — `<path>:<startLine>-<endLine>` *(list each distinct citation range in the cluster)* *(append `· R2: <peerSeatId> AGREE | DOWNGRADE-><proposedSeverity> | FALSE_POSITIVE | UNVERIFIED_REBUTTAL(<reasonCode>)` when Round 2 completed)*
+
+## Remaining Findings Summary
+| Bucket | Clusters | Items |
+| --- | --- | --- |
+| `Split` (`P2`/`P3`) | `<count>` | `<verified>` verified |
+| `Single-Judge` (`P2`/`P3`) | `<count>` | `<verified>` verified |
+| Unverified / Quarantined | — | `<unverified>` unverified · `<quarantined>` quarantined |
+
+*(One-line index for `Split` and `Single-Judge` `P2`/`P3` clusters, grouped by tier; omit empty tiers:)*
+- `<clusterId>` · `<tier>` · `<P2>` · `[contested]` `<path>:<startLine>-<endLine>` — `<short title>` *(append `· R2: <compact outcome tags>` when Round 2 completed)*
+
+## Panel Status & Telemetry
+| seatId | round | runner | requested | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | verified | unverified | quarantined | notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+```
+
+*(Note below Panel Status: `resolvedModel` may record the requested CLI flag or lane alias rather than a server-resolved model version. On `DISQUALIFIED_WRITE`, put the guard finding codes and bounded `<= 4 KiB` forensic excerpt in `notes` — or guard finding codes plus a pointer to `<out>/report.md` when `--out <dir>` is set.)*
+
+*(Footer: when `--out <dir>` was set, point to `<out>/report.md` for full verbatim citations and explanations. When `--out <dir>` was omitted and `--full-inline` was not passed, offer to expand specific tiers or cluster IDs on request, noting `--out <dir>` or `--full-inline` for full verbatim output.)*
+
+### 7.2 Full Verbatim Report (`<out>/report.md` and `--full-inline`)
+
+```markdown
+## Executive Summary
+| Field | Value |
+| --- | --- |
+| Mode / Media | Artifact (`git` or `nongit`) / text/code-only — no UI screenshots |
+| Target / Commits | `<base>..HEAD` or `<targets>` (`<headSha>`), or `nongit` `<targets>` (`<stagedFileCount>` files, `<stagedTotalBytes>` B, `<skippedCount>` skipped) |
+| Diversity Badge | `<badge>` |
+| Survivors | `<K/N>` (`DEGRADED` if `1/N`; `HALTED_PANEL_FAILED` if `0/N`) |
+| Integrity Method | `git-security-guard` or `nongit-manifest` |
+| Cleanup Status | `CLEANED` or `CLEANUP_INCOMPLETE` (list surviving paths if incomplete) |
+| Round 2 Status | `skipped (<reason>)`, `completed`, or `ROUND_2_FAILED` |
+| Counts | `<clusters>` clusters · `<verified>` verified · `<unverified>` unverified · `<quarantined>` quarantined |
+| Saved Report | `<out>/report.md` *(include when `--out <dir>` was passed)* |
 
 ## Clustered Verified Findings
 ### Consensus
