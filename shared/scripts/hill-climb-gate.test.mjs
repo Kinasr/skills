@@ -10,6 +10,7 @@ import {
   buildFreezeManifest,
   classifyCandidate,
   computeDistributionStats,
+  computeIgnoredPathsFingerprint,
   normalizeSlug,
   parseMetricFromLine,
   runCli,
@@ -528,6 +529,83 @@ describe('unit: normalizeSlug', () => {
     assert.match(normalizeSlug(undefined, 'node scripts/CON.mjs'), /^run-\d{8}-\d{6}$/);
     assert.match(normalizeSlug(undefined, 'node nul.js'), /^run-\d{8}-\d{6}$/);
     assert.match(normalizeSlug(undefined, 'node com1.mjs'), /^run-\d{8}-\d{6}$/);
+  });
+});
+
+describe('unit: computeIgnoredPathsFingerprint', () => {
+  it('returns null for empty or non-array paths and is deterministic for unchanged stat metadata', () => {
+    const repo = createRepo();
+    assert.equal(computeIgnoredPathsFingerprint(repo.root, []), null);
+    assert.equal(computeIgnoredPathsFingerprint(repo.root, null), null);
+
+    writeFile(path.join(repo.root, 'node_modules', 'pkg', 'index.js'), 'export const a = 1;\n');
+    const fp1 = computeIgnoredPathsFingerprint(repo.root, ['node_modules/']);
+    const fp2 = computeIgnoredPathsFingerprint(repo.root, ['node_modules']);
+    assert.equal(typeof fp1, 'string');
+    assert.equal(fp1, fp2);
+  });
+
+  it('tracks stat metadata (size, mtimeMs, mode), directory structure, missing entries, and symlink targets without reading file contents', (t) => {
+    const repo = createRepo();
+    const pkgDir = path.join(repo.root, 'node_modules', 'pkg');
+    const entry = path.join(pkgDir, 'index.js');
+    writeFile(entry, 'abcd');
+    const baseTime = new Date(1700000000000);
+    fs.utimesSync(entry, baseTime, baseTime);
+
+    const fpBase = computeIgnoredPathsFingerprint(repo.root, ['node_modules']);
+
+    // Same content, different mtimeMs -> different fingerprint.
+    const laterTime = new Date(1700000010000);
+    fs.utimesSync(entry, laterTime, laterTime);
+    const fpMtime = computeIgnoredPathsFingerprint(repo.root, ['node_modules']);
+    assert.notEqual(fpMtime, fpBase);
+
+    // Different size -> different fingerprint.
+    writeFile(entry, 'abcdefgh');
+    const fpSize = computeIgnoredPathsFingerprint(repo.root, ['node_modules']);
+    assert.notEqual(fpSize, fpMtime);
+
+    // Directory structure change -> different fingerprint.
+    writeFile(path.join(pkgDir, 'extra.js'), 'x');
+    const fpAdded = computeIgnoredPathsFingerprint(repo.root, ['node_modules']);
+    assert.notEqual(fpAdded, fpSize);
+
+    // Missing path marker differs from existing path.
+    const fpMissing = computeIgnoredPathsFingerprint(repo.root, ['node_modules', 'does-not-exist']);
+    assert.notEqual(fpMissing, fpAdded);
+
+    // Executable mode bit flip on POSIX -> different fingerprint.
+    if (process.platform !== 'win32') {
+      fs.chmodSync(entry, 0o755);
+      const fpExec = computeIgnoredPathsFingerprint(repo.root, ['node_modules', 'does-not-exist']);
+      assert.notEqual(fpExec, fpMissing);
+
+      // Unreadable (0o000) file still hashes cleanly via lstatSync without opening content.
+      if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
+        const locked = path.join(pkgDir, 'locked.bin');
+        writeFile(locked, 'secret-unreadable');
+        fs.chmodSync(locked, 0o000);
+        try {
+          const fpLocked = computeIgnoredPathsFingerprint(repo.root, ['node_modules', 'does-not-exist']);
+          assert.equal(typeof fpLocked, 'string');
+          assert.notEqual(fpLocked, fpExec);
+        } finally {
+          fs.chmodSync(locked, 0o644);
+        }
+      }
+    }
+
+    // Symlink target change -> different fingerprint.
+    const linkPath = path.join(pkgDir, 'link.js');
+    if (trySymlink('index.js', linkPath, 'file', t)) {
+      const fpLink1 = computeIgnoredPathsFingerprint(repo.root, ['node_modules', 'does-not-exist']);
+      fs.unlinkSync(linkPath);
+      if (trySymlink('extra.js', linkPath, 'file', t)) {
+        const fpLink2 = computeIgnoredPathsFingerprint(repo.root, ['node_modules', 'does-not-exist']);
+        assert.notEqual(fpLink2, fpLink1);
+      }
+    }
   });
 });
 
@@ -1255,6 +1333,47 @@ describe('integration: 7-stage eval-loop, guards, commits, timeouts, and teardow
     const rm = await execGate(['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'bad later metric'], { cwd: repo.root });
     assert.equal(rm.exitCode, 1);
     assert.equal(rm.json.verdict, 'METRIC_PARSE_ERROR');
+    assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0);
+  });
+
+  it('captures stdout-only diagnostics in experiment-log.md for BENCH_FAILED, NO_METRIC_LINE, and INVALID_METRIC_LINE', async () => {
+    const repo = createRepo();
+    const init = await initFastRun(repo, 'stdout-only-diag');
+    assert.equal(init.exitCode, 0, init.stdout);
+    const wt = init.json.worktreePath;
+
+    // BENCH_FAILED with stdout-only crash message.
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(
+      path.join(wt, 'bench.mjs'),
+      "console.log('STDOUT_CRASH_DETAIL_93');\nprocess.exit(1);\n",
+    );
+    const rFail = await execGate(['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'stdout crash'], { cwd: repo.root });
+    assert.equal(rFail.exitCode, 1);
+    assert.equal(rFail.json.reasonCode, 'BENCH_FAILED');
+
+    // NO_METRIC_LINE with stdout-only diagnostic.
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(path.join(wt, 'bench.mjs'), "console.log('STDOUT_NO_METRIC_CONTEXT_93');\n");
+    const rNoMetric = await execGate(['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'stdout no metric'], { cwd: repo.root });
+    assert.equal(rNoMetric.exitCode, 1);
+    assert.equal(rNoMetric.json.reasonCode, 'NO_METRIC_LINE');
+
+    // INVALID_METRIC_LINE with stdout-only context + malformed metric.
+    await execGate(['begin-loop', '--log-dir', repo.logDir], { cwd: repo.root });
+    writeFile(
+      path.join(wt, 'bench.mjs'),
+      "console.log('STDOUT_INVALID_METRIC_CONTEXT_93');\nconsole.log('METRIC=not-a-number');\n",
+    );
+    const rInvalid = await execGate(['eval-loop', '--log-dir', repo.logDir, '--hypothesis', 'stdout invalid metric'], { cwd: repo.root });
+    assert.equal(rInvalid.exitCode, 1);
+    assert.equal(rInvalid.json.reasonCode, 'INVALID_METRIC_LINE');
+
+    const logContent = fs.readFileSync(path.join(repo.logDir, 'experiment-log.md'), 'utf8');
+    assert.equal(logContent.includes('STDOUT_CRASH_DETAIL_93'), true);
+    assert.equal(logContent.includes('STDOUT_NO_METRIC_CONTEXT_93'), true);
+    assert.equal(logContent.includes('STDOUT_INVALID_METRIC_CONTEXT_93'), true);
+    assert.equal(logContent.includes('METRIC=not-a-number'), true);
     assert.equal((await execGate(['finish', '--log-dir', repo.logDir], { cwd: repo.root })).exitCode, 0);
   });
 
