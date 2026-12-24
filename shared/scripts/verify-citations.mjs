@@ -1393,6 +1393,20 @@ export function reconcileRound2(clusterResult, round2Payloads) {
           allClaimIds.every((id) => v.claimIds.includes(id));
         return { ...v, isPartialFalsePositive: !coversAll, isPartialVote: !coversAll };
       }
+      if (v.verdict === 'DOWNGRADE') {
+        const requiredIds = (cluster.findings ?? [])
+          .filter(
+            (f) =>
+              isNonEmptyString(f.id) &&
+              (f.severity === cluster.highestSeverity ||
+                SEVERITY_RANK[f.severity] < SEVERITY_RANK[v.proposedSeverity]),
+          )
+          .map((f) => f.id);
+        const coversRequired =
+          requiredIds.length > 0 &&
+          requiredIds.every((id) => v.claimIds.includes(id));
+        return { ...v, isPartialFalsePositive: false, isPartialVote: !coversRequired };
+      }
       const coversHighest =
         highestClaimIds.length > 0 &&
         highestClaimIds.every((id) => v.claimIds.includes(id));
@@ -1441,6 +1455,9 @@ export function reconcileRound2(clusterResult, round2Payloads) {
     ];
 
     const fullPeerFpCount = fullPeerVerdicts.filter((v) => v.verdict === 'FALSE_POSITIVE').length;
+    const partialSupportingPeerCount = peerVerdicts.filter(
+      (v) => v.verdict !== 'FALSE_POSITIVE' && v.isPartialVote,
+    ).length;
     const anyVerifiedFalsePositive =
       peerVerdicts.some((v) => v.hasFalsePositive) ||
       crossAuthorVerdicts.some((v) => v.hasFalsePositive);
@@ -1463,7 +1480,10 @@ export function reconcileRound2(clusterResult, round2Payloads) {
         (cluster.severities?.length ?? 0) > 1 ? medianSeverity : cluster.highestSeverity;
       postR2Status = 'NOT_CROSS_EXAMINED';
       postR2Contested = (cluster.severities?.length ?? 0) > 1;
-    } else if (fullPeerFpCount > 0 && fullPeerFpCount >= positions.length / 2) {
+    } else if (
+      fullPeerFpCount > 0 &&
+      fullPeerFpCount >= (positions.length + partialSupportingPeerCount) / 2
+    ) {
       effectiveSeverity = 'FALSE_POSITIVE';
       postR2Status = 'LIKELY_FALSE_POSITIVE';
       postR2Contested = true;

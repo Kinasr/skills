@@ -1330,6 +1330,38 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     assert.match(byPath.get('fp-misses-p1.mjs').round2.summary, /partial false positive/);
   });
 
+  it('counts partial peer support against LIKELY_FALSE_POSITIVE and requires DOWNGRADE to cover every more severe claim', () => {
+    const findings = [
+      // seat-1 overlapping P0 & P1; seat-2 refutes both; seat-3 AGREEs with P1 only.
+      { id: 'Jseat-1-R1-20', seatId: 'seat-1', severity: 'P0', citation: { path: 'partial-sup-fp.mjs', startLine: 1, endLine: 2 } },
+      { id: 'Jseat-1-R1-21', seatId: 'seat-1', severity: 'P1', citation: { path: 'partial-sup-fp.mjs', startLine: 2, endLine: 2 } },
+      // seat-1 overlapping P0 & P1; seat-2 & seat-3 DOWNGRADE P0->P3 only (P1 omitted).
+      { id: 'Jseat-1-R1-22', seatId: 'seat-1', severity: 'P0', citation: { path: 'dg-misses-p1.mjs', startLine: 10, endLine: 12 } },
+      { id: 'Jseat-1-R1-23', seatId: 'seat-1', severity: 'P1', citation: { path: 'dg-misses-p1.mjs', startLine: 11, endLine: 12 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 3 });
+    const res = reconcileRound2(clustered, [
+      makeR2Envelope([
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-20', verdict: 'FALSE_POSITIVE', citation: makeCit('partial-sup-fp.mjs', 1), rationale: 'FP P0.' },
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-21', verdict: 'FALSE_POSITIVE', citation: makeCit('partial-sup-fp.mjs', 2), rationale: 'FP P1.' },
+        { seatId: 'seat-3', claimId: 'Jseat-1-R1-21', verdict: 'AGREE', rationale: 'P1 is real.' },
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-22', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('dg-misses-p1.mjs', 10), rationale: 'P0->P3.' },
+        { seatId: 'seat-3', claimId: 'Jseat-1-R1-22', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('dg-misses-p1.mjs', 10), rationale: 'P0->P3.' },
+      ]),
+    ]);
+    const byPath = new Map(res.clusters.map((c) => [c.path, c]));
+
+    assert.equal(byPath.get('partial-sup-fp.mjs').effectiveSeverity, 'P0');
+    assert.equal(byPath.get('partial-sup-fp.mjs').postR2Status, 'DISPUTED');
+    assert.equal(byPath.get('partial-sup-fp.mjs').postR2Contested, true);
+
+    assert.equal(byPath.get('dg-misses-p1.mjs').effectiveSeverity, 'P0');
+    assert.equal(byPath.get('dg-misses-p1.mjs').postR2Status, 'NOT_CROSS_EXAMINED');
+    assert.equal(byPath.get('dg-misses-p1.mjs').postR2Contested, true);
+    assert.equal(byPath.get('dg-misses-p1.mjs').round2.peerVerdicts[0].isPartialVote, true);
+    assert.match(byPath.get('dg-misses-p1.mjs').round2.summary, /partial coverage/);
+  });
+
   it('deduplicates multi-claim consensus cross-author verdicts and preserves highest confirmed claim severity', () => {
     const findings = [
       // Consensus cluster (all 3 seats authored a claim).
