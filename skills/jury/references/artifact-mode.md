@@ -124,7 +124,7 @@ node <resolved verify-citations.mjs> --mode round2 --root <seatWorkspace> --inpu
 node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> --surviving-judges <N> [--round2 <outDirR2>/verified.json ...] --json
 ```
 
-*(For `git` host-subagent seats, pass `--root <repoRoot>`; for all `nongit` seats — including host-subagent — pass `--root <seatWorkspace>`. Always pass authoritative `--seat <seatId>` so untrusted judge output cannot spoof another seat. Round 2 `--max-findings` matches `<peerClaimsCount>`, capped at `30`. Pass total clean surviving judges `N` — including `CLEAN` and `SURVIVED_ZERO_VERIFIED` seats — to `--surviving-judges`. When Round 2 completed, re-run `--mode cluster` passing each verified seat's `<outDirR2>/verified.json` via repeatable `--round2` to deterministically compute `location`, `effectiveSeverity`, `postR2Status` (`CONFIRMED`, `DOWNGRADED`, `MIXED_SEVERITY`, `DISPUTED`, `LIKELY_FALSE_POSITIVE`, `NOT_CROSS_EXAMINED`), `postR2Contested`, deduplicated per-peer `round2.peerVerdicts` (plus `crossAuthorVerdicts` and `unverifiedRebuttals`), and `round2.summary`. Leave Round 1 `contested` intact when `--round2` is omitted so Round 2 auto-skip eligibility stays unchanged.)*
+*(For `git` host-subagent seats, pass `--root <repoRoot>`; for all `nongit` seats — including host-subagent — pass `--root <seatWorkspace>`. Always pass authoritative `--seat <seatId>` so untrusted judge output cannot spoof another seat. Round 2 `--max-findings` matches `<peerClaimsCount>`, capped at `30`. Pass total clean surviving judges `N` — including `CLEAN` and `SURVIVED_ZERO_VERIFIED` seats — to `--surviving-judges`. When Round 2 completed, re-run `--mode cluster` passing each verified seat's `verify-citations.mjs --mode round2 --json` output (captured with `--seat <seatId>`) via repeatable `--round2` to deterministically compute `location`, `effectiveSeverity`, `postR2Status` (`CONFIRMED`, `DOWNGRADED`, `MIXED_SEVERITY`, `DISPUTED`, `LIKELY_FALSE_POSITIVE`, `NOT_CROSS_EXAMINED`), `postR2Contested`, deduplicated per-peer `round2.peerVerdicts` (plus `crossAuthorVerdicts` and `unverifiedRebuttals`), and `round2.summary`. Even severity vote counts use upper-median tie-breaking (preserving the more severe middle vote and flagging `MIXED_SEVERITY`). Unverified, malformed, missing-`seatId`, unknown-claim, uncited-rebuttal, non-strict downgrade, and oversized `--round2` inputs fail closed with `INVALID_ROUND2` (exit `4`). Leave Round 1 `contested` intact when `--round2` is omitted so Round 2 auto-skip eligibility stays unchanged.)*
 
 - **Exit codes:** `0` processed (untruncated arrays in `buildJsonEnvelope` `extra`, top-level `findings: []`), `1` `MALFORMED_OUTPUT` (failed seat in Round 1/Round 2), `4` CLI/runtime error (halt fail-closed). Never exit `2`.
 - **Closed reason codes:** `FINDING_CAP_EXCEEDED`, `SCHEMA_INVALID` (`quarantined`); `PATH_OUTSIDE_ROOT`, `SYMLINK_REJECTED`, `FILE_NOT_FOUND`, `FILE_TOO_LARGE`, `BINARY_OR_UNREADABLE`, `LINE_OUT_OF_BOUNDS`, `SPAN_TOO_LONG`, `QUOTE_TOO_LONG`, `QUOTE_MISMATCH` (`unverified` / `unverifiedRebuttals`); `MISSING_CITATION` (`unverifiedRebuttals`).
@@ -212,17 +212,17 @@ Run Info: Artifact (`git` or `nongit`) · `<scope/commit or nongit staged/skippe
 *(Note: `resolvedModel` in `<out>/report.md` may reflect the requested CLI flag or lane alias rather than a server-resolved model version.)*
 
 ## Fix First (Confirmed P0 / P1)
-*(Effective `P0`/`P1` clusters: post-R2 `CONFIRMED`, `MIXED_SEVERITY` at `P0`/`P1`, or Round-1-only `P0`/`P1`. Print `None` if empty.)*
+*(All non-disputed clusters with `effectiveSeverity` `P0` or `P1`, including `CONFIRMED`, `MIXED_SEVERITY`, `DOWNGRADED` [for example `P0 -> P1`], `NOT_CROSS_EXAMINED`, and Round-1-only `P0`/`P1`. Print `None` if empty.)*
 1. **`<P1>` <Plain-English headline>** — `<path>:<start>-<end>` *(support: `<seats/models>` · R2: `<round2.summary>` · IDs: `<ids>`)*
    > Host take: <1–2 sentence synthesis, fix shape, or tie-breaker.>
 
 ## High-Value Fixes (P2 & Downgraded P1s)
-*(Grouped by theme/category — e.g., Security, Execution & Reliability, Correctness, Architecture, Docs & DX — rather than alphabetical path. Label downgraded P1s as `P2 (↓ from P1, <round2.summary>)`. Add `> Host take:` only when non-obvious.)*
+*(All non-disputed clusters with `effectiveSeverity` `P2`, including `P0`/`P1` clusters `DOWNGRADED` to `P2`. Grouped by theme/category — e.g., Security, Execution & Reliability, Correctness, Architecture, Docs & DX — rather than alphabetical path. Label downgraded items as `P2 (↓ from <highestSeverity>, <round2.summary>)`. Add `> Host take:` only when non-obvious.)*
 ### <Theme / Category>
-- **`<P2>` or `P2 (↓ from P1, <round2.summary>)` <Plain-English headline>** — `<path>:<start>-<end>` *(support: `<seats/models>` · IDs: `<ids>`)*
+- **`<P2>` or `P2 (↓ from <highestSeverity>, <round2.summary>)` <Plain-English headline>** — `<path>:<start>-<end>` *(support: `<seats/models>` · IDs: `<ids>`)*
 
 ## Minor / Polish (P3)
-*(Print `None` if empty.)*
+*(All non-disputed clusters with `effectiveSeverity` `P3`, including higher-severity clusters `DOWNGRADED` to `P3`. Print `None` if empty.)*
 | Finding | Location | Support | IDs |
 | --- | --- | --- | --- |
 | <short title> | `<path>:<start>-<end>` | `<seats/models>` | `<ids>` |

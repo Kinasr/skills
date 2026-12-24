@@ -1129,6 +1129,20 @@ describe('CLI contract and exit codes', () => {
 });
 
 describe('reconcileRound2 & --mode cluster --round2', () => {
+  function makeR2Envelope(evaluations, unverifiedRebuttals = []) {
+    return {
+      schema: 1,
+      check: 'verify-citations',
+      mode: 'round2',
+      evaluations,
+      unverifiedRebuttals,
+    };
+  }
+
+  function makeCit(path = 'src/file.mjs', line = 1) {
+    return { path, startLine: line, endLine: line, quote: 'const x = 1;' };
+  }
+
   it('handles CONFIRMED, DOWNGRADED, MIXED_SEVERITY, LIKELY_FALSE_POSITIVE, and DISPUTED single-judge claims', () => {
     const findings = [
       { id: 'Jseat-4-R1-1', seatId: 'seat-4', severity: 'P1', citation: { path: 'a.mjs', startLine: 1, endLine: 1 } },
@@ -1139,24 +1153,20 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     ];
     const clustered = clusterFindings(findings, { survivingJudges: 3 });
     const round2Payloads = [
-      {
-        evaluations: [
-          { seatId: 'seat-2', claimId: 'Jseat-4-R1-1', verdict: 'AGREE', rationale: 'Real bug.' },
-          { seatId: 'seat-3', claimId: 'Jseat-4-R1-1', verdict: 'AGREE', rationale: 'Confirmed.' },
-        ],
-      },
-      {
-        evaluations: [
-          { seatId: 'seat-3', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'Moderate.' },
-          { seatId: 'seat-4', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'Moderate.' },
-          { seatId: 'seat-3', claimId: 'Jseat-2-R1-2', verdict: 'AGREE', rationale: 'Still P1.' },
-          { seatId: 'seat-4', claimId: 'Jseat-2-R1-2', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'Lower.' },
-          { seatId: 'seat-3', claimId: 'Jseat-2-R1-3', verdict: 'FALSE_POSITIVE', rationale: 'Not reachable.' },
-          { seatId: 'seat-4', claimId: 'Jseat-2-R1-3', verdict: 'FALSE_POSITIVE', rationale: 'Guarded elsewhere.' },
-          { seatId: 'seat-3', claimId: 'Jseat-2-R1-4', verdict: 'DOWNGRADE', proposedSeverity: 'P3', rationale: 'Minor.' },
-          { seatId: 'seat-4', claimId: 'Jseat-2-R1-4', verdict: 'FALSE_POSITIVE', rationale: 'Disputed.' },
-        ],
-      },
+      makeR2Envelope([
+        { seatId: 'seat-2', claimId: 'Jseat-4-R1-1', verdict: 'AGREE', rationale: 'Real bug.' },
+        { seatId: 'seat-3', claimId: 'Jseat-4-R1-1', verdict: 'AGREE', rationale: 'Confirmed.' },
+      ]),
+      makeR2Envelope([
+        { seatId: 'seat-3', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('b.mjs'), rationale: 'Moderate.' },
+        { seatId: 'seat-4', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('b.mjs'), rationale: 'Moderate.' },
+        { seatId: 'seat-3', claimId: 'Jseat-2-R1-2', verdict: 'AGREE', rationale: 'Still P1.' },
+        { seatId: 'seat-4', claimId: 'Jseat-2-R1-2', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('c.mjs'), rationale: 'Lower.' },
+        { seatId: 'seat-3', claimId: 'Jseat-2-R1-3', verdict: 'FALSE_POSITIVE', citation: makeCit('d.mjs'), rationale: 'Not reachable.' },
+        { seatId: 'seat-4', claimId: 'Jseat-2-R1-3', verdict: 'FALSE_POSITIVE', citation: makeCit('d.mjs'), rationale: 'Guarded elsewhere.' },
+        { seatId: 'seat-3', claimId: 'Jseat-2-R1-4', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('e.mjs'), rationale: 'Minor.' },
+        { seatId: 'seat-4', claimId: 'Jseat-2-R1-4', verdict: 'FALSE_POSITIVE', citation: makeCit('e.mjs'), rationale: 'Disputed.' },
+      ]),
     ];
 
     const res = reconcileRound2(clustered, round2Payloads);
@@ -1189,45 +1199,77 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     assert.equal(byPath.get('d.mjs').round2.summary, '2/2 peers false positive');
     assert.equal(res.clusters[res.clusters.length - 1].path, 'd.mjs');
 
-    // 5. Single-Judge P2 with 1 DOWNGRADE -> P3 + 1 FALSE_POSITIVE -> DISPUTED.
-    assert.equal(byPath.get('e.mjs').effectiveSeverity, 'P3');
+    // 5. Single-Judge P2 with 1 DOWNGRADE -> P3 + 1 FALSE_POSITIVE -> upper-median P2, DISPUTED.
+    assert.equal(byPath.get('e.mjs').effectiveSeverity, 'P2');
     assert.equal(byPath.get('e.mjs').postR2Status, 'DISPUTED');
     assert.equal(byPath.get('e.mjs').postR2Contested, true);
     assert.equal(byPath.get('e.mjs').round2.summary, '1 -> P3, 1 false positive');
 
-    // Verify deterministic sort: P1 confirmed/mixed before P2 downgraded before P3 disputed before FP.
+    // Verify deterministic sort: P1 confirmed/mixed before P2 downgraded/disputed before FP.
     assert.deepEqual(
       res.clusters.map((c) => c.path),
       ['a.mjs', 'c.mjs', 'b.mjs', 'e.mjs', 'd.mjs'],
     );
   });
 
-  it('deduplicates multi-claim consensus cross-author verdicts and collapses multi-claim peer verdicts', () => {
+  it('handles cross-author mutual FALSE_POSITIVE and unanimous cross-author DOWNGRADE', () => {
+    const findings = [
+      { id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P1', citation: { path: 'fp.mjs', startLine: 1, endLine: 1 } },
+      { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P1', citation: { path: 'fp.mjs', startLine: 1, endLine: 1 } },
+      { id: 'Jseat-1-R1-2', seatId: 'seat-1', severity: 'P1', citation: { path: 'dg.mjs', startLine: 5, endLine: 5 } },
+      { id: 'Jseat-2-R1-2', seatId: 'seat-2', severity: 'P1', citation: { path: 'dg.mjs', startLine: 5, endLine: 5 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 2 });
+    const res = reconcileRound2(clustered, [
+      makeR2Envelope([
+        { seatId: 'seat-1', claimId: 'Jseat-2-R1-1', verdict: 'FALSE_POSITIVE', citation: makeCit('fp.mjs'), rationale: 'Refuted.' },
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'FALSE_POSITIVE', citation: makeCit('fp.mjs'), rationale: 'Refuted.' },
+        { seatId: 'seat-1', claimId: 'Jseat-2-R1-2', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('dg.mjs', 5), rationale: 'Moderate.' },
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-2', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('dg.mjs', 5), rationale: 'Moderate.' },
+      ]),
+    ]);
+    const byPath = new Map(res.clusters.map((c) => [c.path, c]));
+
+    assert.equal(byPath.get('fp.mjs').postR2Status, 'DISPUTED');
+    assert.equal(byPath.get('fp.mjs').postR2Contested, true);
+    assert.equal(byPath.get('fp.mjs').round2.summary, 'cross-author: 2/2 false positive');
+
+    assert.equal(byPath.get('dg.mjs').effectiveSeverity, 'P2');
+    assert.equal(byPath.get('dg.mjs').postR2Status, 'DOWNGRADED');
+    assert.equal(byPath.get('dg.mjs').postR2Contested, true);
+    assert.equal(byPath.get('dg.mjs').round2.summary, 'cross-author: 2/2 -> P2');
+  });
+
+  it('deduplicates multi-claim consensus cross-author verdicts and preserves highest confirmed claim severity', () => {
     const findings = [
       // Consensus cluster (all 3 seats authored a claim).
       { id: 'Jseat-2-R1-8', seatId: 'seat-2', severity: 'P2', citation: { path: 'pw.mjs', startLine: 419, endLine: 422 } },
       { id: 'Jseat-3-R1-8', seatId: 'seat-3', severity: 'P1', citation: { path: 'pw.mjs', startLine: 420, endLine: 422 } },
       { id: 'Jseat-4-R1-8', seatId: 'seat-4', severity: 'P2', citation: { path: 'pw.mjs', startLine: 419, endLine: 420 } },
-      // Majority cluster (2 R1 authors, 1 non-author peer evaluates both claims).
-      { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P1', citation: { path: 'ex.mjs', startLine: 10, endLine: 12 } },
-      { id: 'Jseat-3-R1-1', seatId: 'seat-3', severity: 'P1', citation: { path: 'ex.mjs', startLine: 10, endLine: 11 } },
+      // Multi-claim cluster: author holds P0 and overlapping P3.
+      { id: 'Jseat-3-R1-1', seatId: 'seat-3', severity: 'P0', citation: { path: 'mix-fp.mjs', startLine: 10, endLine: 12 } },
+      { id: 'Jseat-3-R1-2', seatId: 'seat-3', severity: 'P3', citation: { path: 'mix-fp.mjs', startLine: 11, endLine: 12 } },
+      // Multi-claim cluster: author holds P0 and overlapping P2.
+      { id: 'Jseat-3-R1-3', seatId: 'seat-3', severity: 'P0', citation: { path: 'mix-dg.mjs', startLine: 10, endLine: 12 } },
+      { id: 'Jseat-3-R1-4', seatId: 'seat-3', severity: 'P2', citation: { path: 'mix-dg.mjs', startLine: 11, endLine: 12 } },
     ];
     const clustered = clusterFindings(findings, { survivingJudges: 3 });
-    const round2Payloads = [
-      [
-        { seatId: 'seat-2', claimId: 'Jseat-3-R1-8', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'P2.' },
-        { seatId: 'seat-2', claimId: 'Jseat-4-R1-8', verdict: 'AGREE', rationale: 'Agree P2.' },
-        { seatId: 'seat-3', claimId: 'Jseat-2-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
-        { seatId: 'seat-3', claimId: 'Jseat-4-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
-        { seatId: 'seat-4', claimId: 'Jseat-2-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
-        { seatId: 'seat-4', claimId: 'Jseat-3-R1-8', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'P2.' },
-        // Non-author peer seat-4 evaluates both claims on ex.mjs.
-        { seatId: 'seat-4', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'P2.' },
-        { seatId: 'seat-4', claimId: 'Jseat-3-R1-1', verdict: 'AGREE', rationale: 'Agree.' },
-      ],
-    ];
+    const payload = makeR2Envelope([
+      { seatId: 'seat-2', claimId: 'Jseat-3-R1-8', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('pw.mjs', 420), rationale: 'P2.' },
+      { seatId: 'seat-2', claimId: 'Jseat-4-R1-8', verdict: 'AGREE', rationale: 'Agree P2.' },
+      { seatId: 'seat-3', claimId: 'Jseat-2-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
+      { seatId: 'seat-3', claimId: 'Jseat-4-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
+      { seatId: 'seat-4', claimId: 'Jseat-2-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
+      { seatId: 'seat-4', claimId: 'Jseat-3-R1-8', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('pw.mjs', 420), rationale: 'P2.' },
+      // Peer confirms P0, rejects overlapping P3.
+      { seatId: 'seat-2', claimId: 'Jseat-3-R1-1', verdict: 'AGREE', rationale: 'Real P0.' },
+      { seatId: 'seat-2', claimId: 'Jseat-3-R1-2', verdict: 'FALSE_POSITIVE', citation: makeCit('mix-fp.mjs', 11), rationale: 'Nit is wrong.' },
+      // Peer confirms P0, downgrades overlapping P2 -> P3.
+      { seatId: 'seat-2', claimId: 'Jseat-3-R1-3', verdict: 'AGREE', rationale: 'Real P0.' },
+      { seatId: 'seat-2', claimId: 'Jseat-3-R1-4', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('mix-dg.mjs', 11), rationale: 'Minor.' },
+    ]);
     // Duplicate payload entry should not double-count.
-    const res = reconcileRound2(clustered, [...round2Payloads, ...round2Payloads]);
+    const res = reconcileRound2(clustered, [payload, payload]);
     const byPath = new Map(res.clusters.map((c) => [c.path, c]));
 
     const pw = byPath.get('pw.mjs');
@@ -1237,27 +1279,47 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     assert.equal(pw.round2.crossAuthorVerdicts.length, 3);
     assert.equal(pw.round2.summary, 'cross-author: 1 agree, 2 -> P2');
 
-    const ex = byPath.get('ex.mjs');
-    assert.equal(ex.round2.peerVerdicts.length, 1);
-    assert.equal(ex.round2.peerVerdicts[0].seatId, 'seat-4');
-    assert.equal(ex.round2.peerVerdicts[0].verdict, 'DOWNGRADE');
-    assert.equal(ex.round2.peerVerdicts[0].proposedSeverity, 'P2');
-    assert.deepEqual(ex.round2.peerVerdicts[0].claimIds, ['Jseat-2-R1-1', 'Jseat-3-R1-1']);
-    assert.equal(ex.round2.counts.downgradedPeers, 1);
-    assert.equal(ex.round2.counts.agreedPeers, 0);
-    assert.equal(ex.round2.summary, '1/1 peers -> P2');
+    const mixFp = byPath.get('mix-fp.mjs');
+    assert.equal(mixFp.effectiveSeverity, 'P0');
+    assert.equal(mixFp.postR2Status, 'DISPUTED');
+    assert.equal(mixFp.postR2Contested, true);
+    assert.equal(mixFp.round2.peerVerdicts[0].verdict, 'AGREE');
+    assert.equal(mixFp.round2.peerVerdicts[0].hasFalsePositive, true);
+    assert.equal(mixFp.round2.summary, '1/1 peers agree (partial false positive)');
+
+    const mixDg = byPath.get('mix-dg.mjs');
+    assert.equal(mixDg.effectiveSeverity, 'P0');
+    assert.equal(mixDg.postR2Status, 'CONFIRMED');
+    assert.equal(mixDg.round2.peerVerdicts[0].verdict, 'AGREE');
+    assert.equal(mixDg.round2.peerVerdicts[0].agreedSeverity, 'P0');
+    assert.equal(mixDg.round2.summary, '1/1 peers agree');
   });
 
-  it('handles NOT_CROSS_EXAMINED clusters and attaches unverifiedRebuttals without overriding severity', () => {
+  it('uses upper-median tie-breaking on even severity vote counts', () => {
+    const findings = [
+      { id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P0', citation: { path: 'tie.mjs', startLine: 1, endLine: 1 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 2 });
+    const res = reconcileRound2(clustered, [
+      makeR2Envelope([
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('tie.mjs'), rationale: 'Dissenter.' },
+      ]),
+    ]);
+    assert.equal(res.clusters[0].effectiveSeverity, 'P0');
+    assert.equal(res.clusters[0].postR2Status, 'MIXED_SEVERITY');
+    assert.equal(res.clusters[0].postR2Contested, true);
+  });
+
+  it('handles NOT_CROSS_EXAMINED clusters and keeps unverifiedRebuttals-only clusters NOT_CROSS_EXAMINED', () => {
     const findings = [
       { id: 'Jseat-3-R1-18', seatId: 'seat-3', severity: 'P3', citation: { path: 'AGENTS.md', startLine: 4, endLine: 4 } },
       { id: 'Jseat-2-R1-9', seatId: 'seat-2', severity: 'P1', citation: { path: 'guard.mjs', startLine: 10, endLine: 10 } },
     ];
     const clustered = clusterFindings(findings, { survivingJudges: 3 });
     const res = reconcileRound2(clustered, [
-      {
-        evaluations: [],
-        unverifiedRebuttals: [
+      makeR2Envelope(
+        [],
+        [
           {
             seatId: 'seat-3',
             claimId: 'Jseat-2-R1-9',
@@ -1266,7 +1328,7 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
             reasonCode: 'QUOTE_MISMATCH',
           },
         ],
-      },
+      ),
     ]);
     const byPath = new Map(res.clusters.map((c) => [c.path, c]));
 
@@ -1279,11 +1341,63 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
 
     const guard = byPath.get('guard.mjs');
     assert.equal(guard.effectiveSeverity, 'P1');
-    assert.equal(guard.postR2Status, 'CONFIRMED');
+    assert.equal(guard.postR2Status, 'NOT_CROSS_EXAMINED');
+    assert.equal(guard.postR2Contested, false);
     assert.equal(guard.round2.unverifiedRebuttals.length, 1);
     assert.equal(guard.round2.unverifiedRebuttals[0].reasonCode, 'QUOTE_MISMATCH');
     assert.equal(guard.round2.counts.unverifiedRebuttals, 1);
     assert.equal(guard.round2.summary, 'not cross-examined, 1 unverified rebuttal(s)');
+  });
+
+  it('rejects unverified, malformed, missing-seatId, unknown-claim, uncited, non-strict downgrade, and oversized --round2 inputs with exit 4', () => {
+    const dir = makeTempDir();
+    const findings = [
+      { id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P2', citation: { path: 'src/a.mjs', startLine: 1, endLine: 1 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 2 });
+
+    const invalidPayloads = [
+      ['bare array', []],
+      ['raw judge output missing check/mode', { schema: 1, evaluations: [] }],
+      ['missing seatId', makeR2Envelope([{ claimId: 'Jseat-1-R1-1', verdict: 'AGREE', rationale: 'ok' }])],
+      ['unknown claimId', makeR2Envelope([{ seatId: 'seat-2', claimId: 'Jseat-9-R1-9', verdict: 'AGREE', rationale: 'ok' }])],
+      ['self-review', makeR2Envelope([{ seatId: 'seat-1', claimId: 'Jseat-1-R1-1', verdict: 'AGREE', rationale: 'self' }])],
+      ['uncited FALSE_POSITIVE', makeR2Envelope([{ seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'FALSE_POSITIVE', rationale: 'no cite' }])],
+      ['uncited DOWNGRADE', makeR2Envelope([{ seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P3', rationale: 'no cite' }])],
+      ['non-strict DOWNGRADE equal', makeR2Envelope([{ seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('src/a.mjs'), rationale: 'equal' }])],
+      ['non-strict DOWNGRADE upgrade', makeR2Envelope([{ seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P1', citation: makeCit('src/a.mjs'), rationale: 'upgrade' }])],
+      ['unknown unverifiedRebuttal claimId', makeR2Envelope([], [{ seatId: 'seat-2', claimId: 'Jseat-9-R1-9', reasonCode: 'QUOTE_MISMATCH' }])],
+    ];
+    for (const [label, payload] of invalidPayloads) {
+      assert.throws(
+        () => reconcileRound2(clustered, [payload]),
+        (err) => err.code === 'INVALID_ROUND2' && err.exitCode === EXIT_CODES.ERROR,
+        `Expected INVALID_ROUND2 (exit 4) for ${label}`,
+      );
+    }
+
+    // Finding missing id rejected when Round 2 payloads are supplied.
+    const noIdClustered = clusterFindings(
+      [{ seatId: 'seat-1', severity: 'P1', citation: { path: 'src/a.mjs', startLine: 1, endLine: 1 } }],
+      { survivingJudges: 2 },
+    );
+    assert.throws(
+      () => reconcileRound2(noIdClustered, [makeR2Envelope([])]),
+      (err) => err.code === 'INVALID_ROUND2' && err.exitCode === EXIT_CODES.ERROR,
+    );
+
+    // Oversized --round2 file (> MAX_TEXT_BLOB_BYTES) fails with exit 4 INVALID_ROUND2 (never exit 1).
+    const clusterFile = writeFile(dir, 'verified.json', JSON.stringify(findings));
+    const hugeR2 = writeFile(dir, 'huge-r2.json', Buffer.alloc(MAX_TEXT_BLOB_BYTES + 1, 0x20));
+    const hugeRes = runInProcess([
+      '--mode', 'cluster',
+      '--input', clusterFile,
+      '--surviving-judges', '2',
+      '--round2', hugeR2,
+      '--json',
+    ]);
+    assert.equal(hugeRes.exitCode, EXIT_CODES.ERROR);
+    assert.equal(JSON.parse(hugeRes.stdout).error.code, 'INVALID_ROUND2');
   });
 
   it('supports repeatable --round2 on CLI --mode cluster and rejects invalid usages with exit 4', () => {
@@ -1299,24 +1413,20 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     const r2Seat1 = writeFile(
       dir,
       'r2-seat1.json',
-      JSON.stringify({
-        schema: 1,
-        evaluations: [
-          { seatId: 'seat-1', claimId: 'Jseat-2-R1-1', verdict: 'FALSE_POSITIVE', rationale: 'Bad claim.' },
-        ],
-        unverifiedRebuttals: [],
-      }),
+      JSON.stringify(
+        makeR2Envelope([
+          { seatId: 'seat-1', claimId: 'Jseat-2-R1-1', verdict: 'FALSE_POSITIVE', citation: makeCit('src/b.mjs', 3), rationale: 'Bad claim.' },
+        ]),
+      ),
     );
     const r2Seat2 = writeFile(
       dir,
       'r2-seat2.json',
-      JSON.stringify({
-        schema: 1,
-        evaluations: [
+      JSON.stringify(
+        makeR2Envelope([
           { seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'AGREE', rationale: 'Confirmed.' },
-        ],
-        unverifiedRebuttals: [],
-      }),
+        ]),
+      ),
     );
     const badR2 = writeFile(dir, 'bad-r2.json', '{not json');
 
