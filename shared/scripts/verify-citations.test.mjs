@@ -1186,7 +1186,7 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     assert.equal(byPath.get('b.mjs').postR2Contested, true);
     assert.equal(byPath.get('b.mjs').round2.summary, '2/2 peers -> P2');
 
-    // 3. Single-Judge P1 with 1 AGREE + 1 DOWNGRADE -> P2 -> MIXED_SEVERITY.
+    // 3. Single-Judge P1 with 1 AGREE + 1 DOWNGRADE (to P2) -> effective P1, MIXED_SEVERITY.
     assert.equal(byPath.get('c.mjs').effectiveSeverity, 'P1');
     assert.equal(byPath.get('c.mjs').postR2Status, 'MIXED_SEVERITY');
     assert.equal(byPath.get('c.mjs').postR2Contested, true);
@@ -1360,6 +1360,43 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     assert.equal(byPath.get('dg-misses-p1.mjs').postR2Contested, true);
     assert.equal(byPath.get('dg-misses-p1.mjs').round2.peerVerdicts[0].isPartialVote, true);
     assert.match(byPath.get('dg-misses-p1.mjs').round2.summary, /partial coverage/);
+  });
+
+  it('requires coverage on cross-author DOWNGRADE and floors position at author own severity', () => {
+    const findings = [
+      // seat-1 reports P0+P1, seat-2 & seat-3 report P2 and downgrade ONLY P0->P3 (omitting P1).
+      { id: 'Jseat-1-R1-30', seatId: 'seat-1', severity: 'P0', citation: { path: 'ca-dg-partial.mjs', startLine: 1, endLine: 2 } },
+      { id: 'Jseat-1-R1-31', seatId: 'seat-1', severity: 'P1', citation: { path: 'ca-dg-partial.mjs', startLine: 2, endLine: 2 } },
+      { id: 'Jseat-2-R1-30', seatId: 'seat-2', severity: 'P2', citation: { path: 'ca-dg-partial.mjs', startLine: 1, endLine: 1 } },
+      { id: 'Jseat-3-R1-30', seatId: 'seat-3', severity: 'P2', citation: { path: 'ca-dg-partial.mjs', startLine: 2, endLine: 2 } },
+      // seat-1 reports P1, seat-2 reports P2 and downgrades P1->P3, non-author seat-3 downgrades both to P3.
+      { id: 'Jseat-1-R1-32', seatId: 'seat-1', severity: 'P1', citation: { path: 'ca-dg-floor.mjs', startLine: 10, endLine: 12 } },
+      { id: 'Jseat-2-R1-32', seatId: 'seat-2', severity: 'P2', citation: { path: 'ca-dg-floor.mjs', startLine: 11, endLine: 12 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 3 });
+    const res = reconcileRound2(clustered, [
+      makeR2Envelope([
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-30', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('ca-dg-partial.mjs', 1), rationale: 'P0->P3.' },
+        { seatId: 'seat-3', claimId: 'Jseat-1-R1-30', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('ca-dg-partial.mjs', 1), rationale: 'P0->P3.' },
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-32', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('ca-dg-floor.mjs', 10), rationale: 'P1->P3.' },
+        { seatId: 'seat-3', claimId: 'Jseat-1-R1-32', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('ca-dg-floor.mjs', 10), rationale: 'P1->P3.' },
+        { seatId: 'seat-3', claimId: 'Jseat-2-R1-32', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('ca-dg-floor.mjs', 11), rationale: 'P2->P3.' },
+      ]),
+    ]);
+    const byPath = new Map(res.clusters.map((c) => [c.path, c]));
+
+    const partial = byPath.get('ca-dg-partial.mjs');
+    assert.equal(partial.effectiveSeverity, 'P2');
+    assert.equal(partial.postR2Status, 'NOT_CROSS_EXAMINED');
+    assert.equal(partial.round2.crossAuthorVerdicts[0].isPartialVote, true);
+    assert.equal(partial.round2.crossAuthorVerdicts[1].isPartialVote, true);
+    assert.match(partial.round2.summary, /partial coverage/);
+
+    const floored = byPath.get('ca-dg-floor.mjs');
+    assert.equal(floored.effectiveSeverity, 'P2');
+    assert.equal(floored.postR2Status, 'DOWNGRADED');
+    assert.equal(floored.postR2Contested, true);
+    assert.equal(floored.round2.crossAuthorVerdicts[0].isPartialVote, false);
   });
 
   it('deduplicates multi-claim consensus cross-author verdicts and preserves highest confirmed claim severity', () => {

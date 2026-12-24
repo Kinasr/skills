@@ -1412,7 +1412,25 @@ export function reconcileRound2(clusterResult, round2Payloads) {
         highestClaimIds.every((id) => v.claimIds.includes(id));
       return { ...v, isPartialFalsePositive: false, isPartialVote: !coversHighest };
     });
-    const crossAuthorVerdicts = collapseSeatVerdicts(bucket.crossAuthorBySeat);
+    const crossAuthorVerdicts = collapseSeatVerdicts(bucket.crossAuthorBySeat).map((v) => {
+      if (v.verdict === 'DOWNGRADE') {
+        const otherFindings = (cluster.findings ?? []).filter(
+          (f) => f.seatId !== v.seatId && isNonEmptyString(f.id),
+        );
+        const requiredOtherIds = otherFindings
+          .filter(
+            (f) =>
+              f.severity === cluster.highestSeverity ||
+              SEVERITY_RANK[f.severity] < SEVERITY_RANK[v.proposedSeverity],
+          )
+          .map((f) => f.id);
+        const coversRequiredOther =
+          requiredOtherIds.length > 0 &&
+          requiredOtherIds.every((id) => v.claimIds.includes(id));
+        return { ...v, isPartialVote: !coversRequiredOther };
+      }
+      return { ...v, isPartialVote: false };
+    });
     const crossAuthorBySeatId = new Map(crossAuthorVerdicts.map((v) => [v.seatId, v]));
     const unverifiedRebuttals = bucket.unverifiedRebuttals;
 
@@ -1425,12 +1443,18 @@ export function reconcileRound2(clusterResult, round2Payloads) {
         if (SEVERITY_RANK[f.severity] < SEVERITY_RANK[r1Sev]) r1Sev = f.severity;
       }
       const cross = crossAuthorBySeatId.get(seatId);
-      if (
-        cross &&
-        cross.verdict === 'DOWNGRADE' &&
-        SEVERITY_RANK[cross.maxEvaluatedClaimSeverity] <= SEVERITY_RANK[r1Sev]
-      ) {
-        authorPositions.push(cross.proposedSeverity);
+      if (cross && cross.verdict === 'DOWNGRADE' && !cross.isPartialVote) {
+        if (SEVERITY_RANK[cross.maxEvaluatedClaimSeverity] < SEVERITY_RANK[r1Sev]) {
+          authorPositions.push(
+            SEVERITY_RANK[cross.proposedSeverity] < SEVERITY_RANK[r1Sev]
+              ? cross.proposedSeverity
+              : r1Sev,
+          );
+        } else if (SEVERITY_RANK[cross.maxEvaluatedClaimSeverity] === SEVERITY_RANK[r1Sev]) {
+          authorPositions.push(cross.proposedSeverity);
+        } else {
+          authorPositions.push(r1Sev);
+        }
       } else if (
         cross &&
         cross.verdict === 'AGREE' &&
@@ -1443,6 +1467,7 @@ export function reconcileRound2(clusterResult, round2Payloads) {
     }
 
     const fullPeerVerdicts = peerVerdicts.filter((v) => !v.isPartialVote);
+    const fullCrossAuthorVerdicts = crossAuthorVerdicts.filter((v) => !v.isPartialVote);
     const positions = [
       ...authorPositions,
       ...fullPeerVerdicts.map((v) =>
@@ -1470,7 +1495,7 @@ export function reconcileRound2(clusterResult, round2Payloads) {
         : cluster.highestSeverity;
 
     const evaluatedByR2 =
-      fullPeerVerdicts.length > 0 || crossAuthorVerdicts.length > 0 || anyVerifiedFalsePositive;
+      fullPeerVerdicts.length > 0 || fullCrossAuthorVerdicts.length > 0 || anyVerifiedFalsePositive;
 
     let effectiveSeverity;
     let postR2Status;
@@ -1495,7 +1520,7 @@ export function reconcileRound2(clusterResult, round2Payloads) {
       effectiveSeverity = medianSeverity;
       if (
         new Set(severityVotes).size === 1 &&
-        !crossAuthorVerdicts.some((v) => v.verdict === 'DOWNGRADE')
+        !fullCrossAuthorVerdicts.some((v) => v.verdict === 'DOWNGRADE')
       ) {
         postR2Status = 'CONFIRMED';
         postR2Contested = false;
@@ -1518,13 +1543,18 @@ export function reconcileRound2(clusterResult, round2Payloads) {
         crossAuthorVerdicts.some((v) => v.hasFalsePositive)
       ) {
         summary += ' (partial false positive)';
-      } else if (peerVerdicts.some((v) => v.isPartialVote)) {
+      } else if (
+        peerVerdicts.some((v) => v.isPartialVote) ||
+        crossAuthorVerdicts.some((v) => v.isPartialVote)
+      ) {
         summary += ' (partial coverage)';
       }
     } else if (crossAuthorVerdicts.length > 0) {
       summary = summarizeVerdictList(crossAuthorVerdicts, { crossAuthor: true });
       if (crossAuthorVerdicts.some((v) => v.verdict !== 'FALSE_POSITIVE' && v.hasFalsePositive)) {
         summary += ' (partial false positive)';
+      } else if (crossAuthorVerdicts.some((v) => v.isPartialVote)) {
+        summary += ' (partial coverage)';
       }
     } else {
       summary = 'not cross-examined';
