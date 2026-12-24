@@ -8,6 +8,9 @@ permissions:
 jobs:
   validate:
     runs-on: ${{ matrix.os }}
+    # GitHub is short on macOS runners, so a Mac job can sit in the queue and get
+    # cancelled. Let macOS report without marking the whole run failed.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
