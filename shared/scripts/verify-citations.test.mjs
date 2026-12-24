@@ -1240,6 +1240,48 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     assert.equal(byPath.get('dg.mjs').round2.summary, 'cross-author: 2/2 -> P2');
   });
 
+  it('preserves higher-severity author position on lesser cross-author DOWNGRADE, raises on cross-author AGREE, and treats uncovered FP as DISPUTED', () => {
+    const findings = [
+      // seat-1 P0 + seat-2 overlapping P2; seat-2 AGREEs P0, seat-1 DOWNGRADEs only P2->P3.
+      { id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P0', citation: { path: 'ca-dg.mjs', startLine: 1, endLine: 2 } },
+      { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P2', citation: { path: 'ca-dg.mjs', startLine: 2, endLine: 2 } },
+      // seat-1 P0 + seat-2/seat-3 overlapping P2; all cross-author verdicts AGREE.
+      { id: 'Jseat-1-R1-2', seatId: 'seat-1', severity: 'P0', citation: { path: 'ca-ag.mjs', startLine: 1, endLine: 2 } },
+      { id: 'Jseat-2-R1-2', seatId: 'seat-2', severity: 'P2', citation: { path: 'ca-ag.mjs', startLine: 2, endLine: 2 } },
+      { id: 'Jseat-3-R1-2', seatId: 'seat-3', severity: 'P2', citation: { path: 'ca-ag.mjs', startLine: 1, endLine: 1 } },
+      // seat-1 overlapping P0 and P3; peer seat-2 submits FALSE_POSITIVE on P3 ONLY (no eval of P0).
+      { id: 'Jseat-1-R1-3', seatId: 'seat-1', severity: 'P0', citation: { path: 'partial-fp.mjs', startLine: 10, endLine: 12 } },
+      { id: 'Jseat-1-R1-4', seatId: 'seat-1', severity: 'P3', citation: { path: 'partial-fp.mjs', startLine: 11, endLine: 12 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 3 });
+    const res = reconcileRound2(clustered, [
+      makeR2Envelope([
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'AGREE', rationale: 'P0 confirmed.' },
+        { seatId: 'seat-1', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P3', citation: makeCit('ca-dg.mjs', 2), rationale: 'P2 is minor.' },
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-2', verdict: 'AGREE', rationale: 'P0 confirmed.' },
+        { seatId: 'seat-3', claimId: 'Jseat-1-R1-2', verdict: 'AGREE', rationale: 'P0 confirmed.' },
+        { seatId: 'seat-1', claimId: 'Jseat-2-R1-2', verdict: 'AGREE', rationale: 'Agree.' },
+        { seatId: 'seat-1', claimId: 'Jseat-3-R1-2', verdict: 'AGREE', rationale: 'Agree.' },
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-4', verdict: 'FALSE_POSITIVE', citation: makeCit('partial-fp.mjs', 11), rationale: 'P3 refuted only.' },
+      ]),
+    ]);
+    const byPath = new Map(res.clusters.map((c) => [c.path, c]));
+
+    assert.equal(byPath.get('ca-dg.mjs').effectiveSeverity, 'P0');
+    assert.equal(byPath.get('ca-dg.mjs').postR2Status, 'MIXED_SEVERITY');
+    assert.equal(byPath.get('ca-dg.mjs').postR2Contested, true);
+
+    assert.equal(byPath.get('ca-ag.mjs').effectiveSeverity, 'P0');
+    assert.equal(byPath.get('ca-ag.mjs').postR2Status, 'CONFIRMED');
+    assert.equal(byPath.get('ca-ag.mjs').postR2Contested, false);
+
+    assert.equal(byPath.get('partial-fp.mjs').effectiveSeverity, 'P0');
+    assert.equal(byPath.get('partial-fp.mjs').postR2Status, 'DISPUTED');
+    assert.equal(byPath.get('partial-fp.mjs').postR2Contested, true);
+    assert.equal(byPath.get('partial-fp.mjs').round2.peerVerdicts[0].isPartialFalsePositive, true);
+    assert.match(byPath.get('partial-fp.mjs').round2.summary, /partial false positive/);
+  });
+
   it('deduplicates multi-claim consensus cross-author verdicts and preserves highest confirmed claim severity', () => {
     const findings = [
       // Consensus cluster (all 3 seats authored a claim).
@@ -1367,6 +1409,8 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
       ['non-strict DOWNGRADE equal', makeR2Envelope([{ seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', citation: makeCit('src/a.mjs'), rationale: 'equal' }])],
       ['non-strict DOWNGRADE upgrade', makeR2Envelope([{ seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P1', citation: makeCit('src/a.mjs'), rationale: 'upgrade' }])],
       ['unknown unverifiedRebuttal claimId', makeR2Envelope([], [{ seatId: 'seat-2', claimId: 'Jseat-9-R1-9', reasonCode: 'QUOTE_MISMATCH' }])],
+      ['unverifiedRebuttal missing seatId', makeR2Envelope([], [{ claimId: 'Jseat-1-R1-1', reasonCode: 'QUOTE_MISMATCH' }])],
+      ['unverifiedRebuttal self-review', makeR2Envelope([], [{ seatId: 'seat-1', claimId: 'Jseat-1-R1-1', reasonCode: 'QUOTE_MISMATCH' }])],
     ];
     for (const [label, payload] of invalidPayloads) {
       assert.throws(
@@ -1375,6 +1419,34 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
         `Expected INVALID_ROUND2 (exit 4) for ${label}`,
       );
     }
+
+    // Distinct seats submitting the same claimId+reasonCode unverified rebuttal are both kept.
+    const twoUnverified = reconcileRound2(
+      clusterFindings(
+        [{ id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P2', citation: { path: 'src/a.mjs', startLine: 1, endLine: 1 } }],
+        { survivingJudges: 3 },
+      ),
+      [
+        makeR2Envelope([], [
+          { seatId: 'seat-2', claimId: 'Jseat-1-R1-1', reasonCode: 'QUOTE_MISMATCH' },
+          { seatId: 'seat-3', claimId: 'Jseat-1-R1-1', reasonCode: 'QUOTE_MISMATCH' },
+        ]),
+      ],
+    );
+    assert.equal(twoUnverified.clusters[0].round2.unverifiedRebuttals.length, 2);
+
+    // Duplicate finding id across cluster input rejected with INVALID_ROUND2.
+    const dupIdClustered = clusterFindings(
+      [
+        { id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P1', citation: { path: 'src/a.mjs', startLine: 1, endLine: 1 } },
+        { id: 'Jseat-1-R1-1', seatId: 'seat-2', severity: 'P2', citation: { path: 'src/b.mjs', startLine: 1, endLine: 1 } },
+      ],
+      { survivingJudges: 2 },
+    );
+    assert.throws(
+      () => reconcileRound2(dupIdClustered, [makeR2Envelope([])]),
+      (err) => err.code === 'INVALID_ROUND2' && err.exitCode === EXIT_CODES.ERROR,
+    );
 
     // Finding missing id rejected when Round 2 payloads are supplied.
     const noIdClustered = clusterFindings(

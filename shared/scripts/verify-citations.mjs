@@ -1037,12 +1037,19 @@ function collapseSeatVerdicts(seatMap) {
     const evals = seatMap.get(seatId);
     const claimIds = [...new Set(evals.map((e) => e.claimId))].sort(cmpStr);
     const hasFalsePositive = evals.some((e) => e.verdict === 'FALSE_POSITIVE');
+    let maxEvaluatedClaimSeverity = evals[0].claimSeverity;
+    for (const e of evals) {
+      if (SEVERITY_RANK[e.claimSeverity] < SEVERITY_RANK[maxEvaluatedClaimSeverity]) {
+        maxEvaluatedClaimSeverity = e.claimSeverity;
+      }
+    }
     const nonFp = evals.filter((e) => e.verdict !== 'FALSE_POSITIVE');
     if (nonFp.length === 0) {
       return {
         seatId,
         verdict: 'FALSE_POSITIVE',
         proposedSeverity: null,
+        maxEvaluatedClaimSeverity,
         hasFalsePositive: true,
         claimIds,
       };
@@ -1054,12 +1061,6 @@ function collapseSeatVerdicts(seatMap) {
         bestSeverity = sev;
       }
     }
-    let maxEvaluatedClaimSeverity = evals[0].claimSeverity;
-    for (const e of evals) {
-      if (SEVERITY_RANK[e.claimSeverity] < SEVERITY_RANK[maxEvaluatedClaimSeverity]) {
-        maxEvaluatedClaimSeverity = e.claimSeverity;
-      }
-    }
     if (
       evals.some((e) => e.verdict === 'DOWNGRADE') &&
       SEVERITY_RANK[bestSeverity] > SEVERITY_RANK[maxEvaluatedClaimSeverity]
@@ -1068,6 +1069,7 @@ function collapseSeatVerdicts(seatMap) {
         seatId,
         verdict: 'DOWNGRADE',
         proposedSeverity: bestSeverity,
+        maxEvaluatedClaimSeverity,
         hasFalsePositive,
         claimIds,
       };
@@ -1077,6 +1079,7 @@ function collapseSeatVerdicts(seatMap) {
       verdict: 'AGREE',
       proposedSeverity: null,
       agreedSeverity: bestSeverity,
+      maxEvaluatedClaimSeverity,
       hasFalsePositive,
       claimIds,
     };
@@ -1202,6 +1205,13 @@ export function reconcileRound2(clusterResult, round2Payloads) {
         );
       }
       if (isPlainObject(finding) && isNonEmptyString(finding.id)) {
+        if (claimToEntry.has(finding.id)) {
+          throw new GuardError(
+            'INVALID_ROUND2',
+            `Duplicate finding id "${finding.id}" in cluster input.`,
+            EXIT_CODES.ERROR,
+          );
+        }
         claimToEntry.set(finding.id, { clusterIdx, finding });
       }
     }
@@ -1328,6 +1338,13 @@ export function reconcileRound2(clusterResult, round2Payloads) {
           EXIT_CODES.ERROR,
         );
       }
+      if (!isNonEmptyString(item.seatId)) {
+        throw new GuardError(
+          'INVALID_ROUND2',
+          `Round 2 unverifiedRebuttal for "${item.claimId}" is missing "seatId" (run --mode round2 with --seat <seatId>).`,
+          EXIT_CODES.ERROR,
+        );
+      }
       const entry = claimToEntry.get(item.claimId);
       if (!entry) {
         throw new GuardError(
@@ -1336,11 +1353,18 @@ export function reconcileRound2(clusterResult, round2Payloads) {
           EXIT_CODES.ERROR,
         );
       }
+      if (item.seatId === entry.finding.seatId) {
+        throw new GuardError(
+          'INVALID_ROUND2',
+          `Round 2 unverifiedRebuttal for "${item.claimId}" is a self-review by "${item.seatId}".`,
+          EXIT_CODES.ERROR,
+        );
+      }
       const reasonCode = isNonEmptyString(item.reasonCode)
         ? item.reasonCode
         : 'UNVERIFIED_REBUTTAL';
-      const seatId = isNonEmptyString(item.seatId) ? item.seatId : null;
-      const dedupeKey = `${seatId ?? ''}\0${item.claimId}\0${reasonCode}`;
+      const seatId = item.seatId;
+      const dedupeKey = `${seatId}\0${item.claimId}\0${reasonCode}`;
       if (seenUnverifiedKeys.has(dedupeKey)) continue;
       seenUnverifiedKeys.add(dedupeKey);
 
@@ -1356,7 +1380,16 @@ export function reconcileRound2(clusterResult, round2Payloads) {
 
   const reconciledClusters = clusterResult.clusters.map((cluster, clusterIdx) => {
     const bucket = buckets[clusterIdx];
-    const peerVerdicts = collapseSeatVerdicts(bucket.peerEvalBySeat);
+    const highestClaimIds = (cluster.findings ?? [])
+      .filter((f) => f.severity === cluster.highestSeverity && isNonEmptyString(f.id))
+      .map((f) => f.id);
+    const peerVerdicts = collapseSeatVerdicts(bucket.peerEvalBySeat).map((v) => {
+      if (v.verdict !== 'FALSE_POSITIVE') return v;
+      const coversHighest =
+        highestClaimIds.length > 0 &&
+        highestClaimIds.every((id) => v.claimIds.includes(id));
+      return coversHighest ? { ...v, isPartialFalsePositive: false } : { ...v, isPartialFalsePositive: true };
+    });
     const crossAuthorVerdicts = collapseSeatVerdicts(bucket.crossAuthorBySeat);
     const crossAuthorBySeatId = new Map(crossAuthorVerdicts.map((v) => [v.seatId, v]));
     const unverifiedRebuttals = bucket.unverifiedRebuttals;
@@ -1373,17 +1406,25 @@ export function reconcileRound2(clusterResult, round2Payloads) {
       if (
         cross &&
         cross.verdict === 'DOWNGRADE' &&
+        SEVERITY_RANK[cross.maxEvaluatedClaimSeverity] <= SEVERITY_RANK[r1Sev] &&
         SEVERITY_RANK[cross.proposedSeverity] > SEVERITY_RANK[r1Sev]
       ) {
         authorPositions.push(cross.proposedSeverity);
+      } else if (
+        cross &&
+        cross.verdict === 'AGREE' &&
+        SEVERITY_RANK[cross.agreedSeverity] < SEVERITY_RANK[r1Sev]
+      ) {
+        authorPositions.push(cross.agreedSeverity);
       } else {
         authorPositions.push(r1Sev);
       }
     }
 
+    const fullPeerVerdicts = peerVerdicts.filter((v) => !v.isPartialFalsePositive);
     const positions = [
       ...authorPositions,
-      ...peerVerdicts.map((v) =>
+      ...fullPeerVerdicts.map((v) =>
         v.verdict === 'FALSE_POSITIVE'
           ? 'FALSE_POSITIVE'
           : v.verdict === 'DOWNGRADE'
@@ -1392,7 +1433,7 @@ export function reconcileRound2(clusterResult, round2Payloads) {
       ),
     ];
 
-    const fullPeerFpCount = peerVerdicts.filter((v) => v.verdict === 'FALSE_POSITIVE').length;
+    const fullPeerFpCount = fullPeerVerdicts.filter((v) => v.verdict === 'FALSE_POSITIVE').length;
     const anyVerifiedFalsePositive =
       peerVerdicts.some((v) => v.hasFalsePositive) ||
       crossAuthorVerdicts.some((v) => v.hasFalsePositive);
@@ -1443,7 +1484,9 @@ export function reconcileRound2(clusterResult, round2Payloads) {
     if (peerVerdicts.length > 0) {
       summary = summarizeVerdictList(peerVerdicts);
       if (
-        peerVerdicts.some((v) => v.verdict !== 'FALSE_POSITIVE' && v.hasFalsePositive) ||
+        peerVerdicts.some(
+          (v) => v.isPartialFalsePositive || (v.verdict !== 'FALSE_POSITIVE' && v.hasFalsePositive),
+        ) ||
         crossAuthorVerdicts.some((v) => v.hasFalsePositive)
       ) {
         summary += ' (partial false positive)';
