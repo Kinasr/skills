@@ -1383,12 +1383,20 @@ export function reconcileRound2(clusterResult, round2Payloads) {
     const highestClaimIds = (cluster.findings ?? [])
       .filter((f) => f.severity === cluster.highestSeverity && isNonEmptyString(f.id))
       .map((f) => f.id);
+    const allClaimIds = (cluster.findings ?? [])
+      .filter((f) => isNonEmptyString(f.id))
+      .map((f) => f.id);
     const peerVerdicts = collapseSeatVerdicts(bucket.peerEvalBySeat).map((v) => {
-      if (v.verdict !== 'FALSE_POSITIVE') return v;
+      if (v.verdict === 'FALSE_POSITIVE') {
+        const coversAll =
+          allClaimIds.length > 0 &&
+          allClaimIds.every((id) => v.claimIds.includes(id));
+        return { ...v, isPartialFalsePositive: !coversAll, isPartialVote: !coversAll };
+      }
       const coversHighest =
         highestClaimIds.length > 0 &&
         highestClaimIds.every((id) => v.claimIds.includes(id));
-      return coversHighest ? { ...v, isPartialFalsePositive: false } : { ...v, isPartialFalsePositive: true };
+      return { ...v, isPartialFalsePositive: false, isPartialVote: !coversHighest };
     });
     const crossAuthorVerdicts = collapseSeatVerdicts(bucket.crossAuthorBySeat);
     const crossAuthorBySeatId = new Map(crossAuthorVerdicts.map((v) => [v.seatId, v]));
@@ -1406,8 +1414,7 @@ export function reconcileRound2(clusterResult, round2Payloads) {
       if (
         cross &&
         cross.verdict === 'DOWNGRADE' &&
-        SEVERITY_RANK[cross.maxEvaluatedClaimSeverity] <= SEVERITY_RANK[r1Sev] &&
-        SEVERITY_RANK[cross.proposedSeverity] > SEVERITY_RANK[r1Sev]
+        SEVERITY_RANK[cross.maxEvaluatedClaimSeverity] <= SEVERITY_RANK[r1Sev]
       ) {
         authorPositions.push(cross.proposedSeverity);
       } else if (
@@ -1421,7 +1428,7 @@ export function reconcileRound2(clusterResult, round2Payloads) {
       }
     }
 
-    const fullPeerVerdicts = peerVerdicts.filter((v) => !v.isPartialFalsePositive);
+    const fullPeerVerdicts = peerVerdicts.filter((v) => !v.isPartialVote);
     const positions = [
       ...authorPositions,
       ...fullPeerVerdicts.map((v) =>
@@ -1445,7 +1452,8 @@ export function reconcileRound2(clusterResult, round2Payloads) {
         ? severityVotes[Math.floor((severityVotes.length - 1) / 2)]
         : cluster.highestSeverity;
 
-    const evaluatedByR2 = peerVerdicts.length > 0 || crossAuthorVerdicts.length > 0;
+    const evaluatedByR2 =
+      fullPeerVerdicts.length > 0 || crossAuthorVerdicts.length > 0 || anyVerifiedFalsePositive;
 
     let effectiveSeverity;
     let postR2Status;
@@ -1490,6 +1498,8 @@ export function reconcileRound2(clusterResult, round2Payloads) {
         crossAuthorVerdicts.some((v) => v.hasFalsePositive)
       ) {
         summary += ' (partial false positive)';
+      } else if (peerVerdicts.some((v) => v.isPartialVote)) {
+        summary += ' (partial coverage)';
       }
     } else if (crossAuthorVerdicts.length > 0) {
       summary = summarizeVerdictList(crossAuthorVerdicts, { crossAuthor: true });

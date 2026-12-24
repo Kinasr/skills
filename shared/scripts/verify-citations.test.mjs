@@ -1282,6 +1282,54 @@ describe('reconcileRound2 & --mode cluster --round2', () => {
     assert.match(byPath.get('partial-fp.mjs').round2.summary, /partial false positive/);
   });
 
+  it('counts cross-author DOWNGRADE above r1Sev and requires coverage for peer AGREE/DOWNGRADE and full-cluster FP', () => {
+    const findings = [
+      // seat-1 P0 + seat-2/seat-3 overlapping P2; seats 2 & 3 DOWNGRADE P0->P1 (still > P2).
+      { id: 'Jseat-1-R1-10', seatId: 'seat-1', severity: 'P0', citation: { path: 'ca-dg-up.mjs', startLine: 1, endLine: 2 } },
+      { id: 'Jseat-2-R1-10', seatId: 'seat-2', severity: 'P2', citation: { path: 'ca-dg-up.mjs', startLine: 2, endLine: 2 } },
+      { id: 'Jseat-3-R1-10', seatId: 'seat-3', severity: 'P2', citation: { path: 'ca-dg-up.mjs', startLine: 1, endLine: 1 } },
+      // seat-1 overlapping P0 and P2; seats 2 & 3 AGREE with P2 ONLY (P0 omitted).
+      { id: 'Jseat-1-R1-11', seatId: 'seat-1', severity: 'P0', citation: { path: 'partial-agree.mjs', startLine: 10, endLine: 12 } },
+      { id: 'Jseat-1-R1-12', seatId: 'seat-1', severity: 'P2', citation: { path: 'partial-agree.mjs', startLine: 11, endLine: 12 } },
+      // seat-1 overlapping P0 and P1; peer seat-2 refutes P0 ONLY (P1 unrefuted).
+      { id: 'Jseat-1-R1-13', seatId: 'seat-1', severity: 'P0', citation: { path: 'fp-misses-p1.mjs', startLine: 20, endLine: 22 } },
+      { id: 'Jseat-1-R1-14', seatId: 'seat-1', severity: 'P1', citation: { path: 'fp-misses-p1.mjs', startLine: 21, endLine: 22 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 3 });
+    const res = reconcileRound2(clustered, [
+      makeR2Envelope([
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-10', verdict: 'DOWNGRADE', proposedSeverity: 'P1', citation: makeCit('ca-dg-up.mjs', 1), rationale: 'P1.' },
+        { seatId: 'seat-3', claimId: 'Jseat-1-R1-10', verdict: 'DOWNGRADE', proposedSeverity: 'P1', citation: makeCit('ca-dg-up.mjs', 1), rationale: 'P1.' },
+        { seatId: 'seat-1', claimId: 'Jseat-2-R1-10', verdict: 'AGREE', rationale: 'Agree.' },
+        { seatId: 'seat-1', claimId: 'Jseat-3-R1-10', verdict: 'AGREE', rationale: 'Agree.' },
+        { seatId: 'seat-2', claimId: 'Jseat-3-R1-10', verdict: 'AGREE', rationale: 'Agree.' },
+        { seatId: 'seat-3', claimId: 'Jseat-2-R1-10', verdict: 'AGREE', rationale: 'Agree.' },
+        // Partial AGREE on P2 only (P0 omitted).
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-12', verdict: 'AGREE', rationale: 'P2 ok.' },
+        { seatId: 'seat-3', claimId: 'Jseat-1-R1-12', verdict: 'AGREE', rationale: 'P2 ok.' },
+        // Peer FP covers P0 but misses overlapping P1.
+        { seatId: 'seat-2', claimId: 'Jseat-1-R1-13', verdict: 'FALSE_POSITIVE', citation: makeCit('fp-misses-p1.mjs', 20), rationale: 'P0 refuted.' },
+      ]),
+    ]);
+    const byPath = new Map(res.clusters.map((c) => [c.path, c]));
+
+    assert.equal(byPath.get('ca-dg-up.mjs').effectiveSeverity, 'P1');
+    assert.equal(byPath.get('ca-dg-up.mjs').postR2Status, 'DOWNGRADED');
+    assert.equal(byPath.get('ca-dg-up.mjs').postR2Contested, true);
+
+    assert.equal(byPath.get('partial-agree.mjs').effectiveSeverity, 'P0');
+    assert.equal(byPath.get('partial-agree.mjs').postR2Status, 'NOT_CROSS_EXAMINED');
+    assert.equal(byPath.get('partial-agree.mjs').postR2Contested, true);
+    assert.equal(byPath.get('partial-agree.mjs').round2.peerVerdicts[0].isPartialVote, true);
+    assert.match(byPath.get('partial-agree.mjs').round2.summary, /partial coverage/);
+
+    assert.notEqual(byPath.get('fp-misses-p1.mjs').effectiveSeverity, 'FALSE_POSITIVE');
+    assert.equal(byPath.get('fp-misses-p1.mjs').postR2Status, 'DISPUTED');
+    assert.equal(byPath.get('fp-misses-p1.mjs').postR2Contested, true);
+    assert.equal(byPath.get('fp-misses-p1.mjs').round2.peerVerdicts[0].isPartialFalsePositive, true);
+    assert.match(byPath.get('fp-misses-p1.mjs').round2.summary, /partial false positive/);
+  });
+
   it('deduplicates multi-claim consensus cross-author verdicts and preserves highest confirmed claim severity', () => {
     const findings = [
       // Consensus cluster (all 3 seats authored a claim).
