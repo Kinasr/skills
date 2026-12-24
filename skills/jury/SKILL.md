@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # `/jury` — Cross-Model Review Panel
 
-User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fresh-context judges that the user chooses on every run. Supports **Artifact Mode** (`git` standalone ephemeral clones or `nongit` `0700` staged copies + deterministic citation verification) and **Proposal Mode** (`--proposal`, empty temp dirs, "Strongest Case Against"). Every review is **text/code-only — no UI screenshots**, with zero numeric scores and no host chairperson verdict.
+User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fresh-context judges that the user chooses on every run. Supports **Artifact Mode** (`git` standalone ephemeral clones or `nongit` `0700` staged copies + deterministic citation verification) and **Proposal Mode** (`--proposal`, empty temp dirs, "Strongest Case Against"). Every review is **text/code-only — no UI screenshots**, with zero numeric scores and no host approve/reject verdict (the host edits the inline digest for readability and adds clearly labeled `Host take` notes without overriding judge findings).
 
 ## CLI Inputs & Flags
 
@@ -21,7 +21,7 @@ User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fr
 | `--cross-examine` | boolean (`false`) | Artifact Mode only. Opt-in Round 2 cross-examination over real-ID peer Round 1 findings (`<= 30`). |
 | `--focus <text>` | optional string | Pre-fills or narrows review focus in the Pre-Dispatch Gate. |
 | `--timeout <sec>` | int `30..1800` (`360`) | Per-seat wall-clock timeout enforced by host process-group kill. |
-| `--out <dir>` | optional path | Exports full verbatim `report.md`, `r1/<seatId>/`, and optional `r2/<seatId>/` to an out-of-repo dir validated via `validate-out-dir`; chat shows the concise digest unless `--full-inline` is set. |
+| `--out <dir>` | optional path | Exports full verbatim `report.md`, `r1/<seatId>/`, and optional `r2/<seatId>/` to an out-of-repo dir validated via `validate-out-dir`; chat shows the host-edited inline digest unless `--full-inline` is set. |
 | `--full-inline` | boolean (`false`) | Artifact Mode: print the full verbatim report inline in chat instead of the default concise digest. |
 | `--help`, `-h` | boolean | Handled **first**, before `allowPositionals` validation. |
 
@@ -71,7 +71,7 @@ Before calling `prepare` or dispatching any judge, ask for any missing panel cho
 | **Panel Seats & Diversity** | `seatId`, runner (`*-delegate` / `host-subagent`), lane/delegate, requested model and effort (or "CLI default"), confirmed family, diversity badge and any shared or unknown family warning, plus `.env`/gitignored, missing-tripwire, and no-concurrent-edits warning if any `git` host-subagent seat is present |
 | **Review Focus & Non-Goals** | Artifact defaults (bugs/edge cases, security/safety, architecture/YAGNI, maintainability/tests) or Proposal defaults (flaws, hidden assumptions, risks, simpler alternatives), plus `--focus` override |
 | **Session, Timeout & Disk** | `N` sessions (up to `2N` with `--cross-examine`), `--timeout <sec>`, and `N × repo` (`git`) or `N × <= 10 MiB` (`nongit`) temporary disk note (no personal subscription labels) |
-| **Output Path** | Concise inline digest (default), full verbatim report inline (`--full-inline`), or validated `--out <dir>` (writes full verbatim `report.md`; chat shows concise digest unless `--full-inline`) |
+| **Output Path** | Host-edited inline digest (default), full verbatim report inline (`--full-inline`), or validated `--out <dir>` (writes full verbatim `report.md`; chat shows host-edited inline digest unless `--full-inline`) |
 
 ## Execution
 
@@ -87,30 +87,27 @@ Read and follow `./references/artifact-mode.md` using the Round 1 and Round 2 pr
 2. **Prepare empty dirs:** Run `../../shared/scripts/jury-workspace.mjs` `prepare --mode proposal --seats <N> --json` (mode `0700` on POSIX, `%TEMP%` ACLs on Windows). Record `runRoot` and the printed `cleanup` command.
 3. **Dispatch:** Send the Proposal Mode "Strongest Case Against" prompt from `./references/judge-schema.md` (delegates via `relay.mjs --read-only --cd <seatWorkspace>` with `--out-dir` outside `workspace/`, passing `--skip-git-repo-check` to `codex-delegate` since Proposal Mode runs outside Git repos, per `../../shared/references/relay-readonly.md` Rows 1–4, `<= 2` per key, host process-group `--timeout`; host-subagent seats serially with no repo access). Save each reply verbatim to `out/raw.txt`.
 4. **Verify & clean up:** Run `verify --run-root <runRoot> --seat <seatId> --round 1 --json` per seat (apply the `nongit` null-telemetry override because Proposal Mode runs outside Git: `touchedFiles: null` and `readOnlyViolation: null` are valid and do not trigger Rows 2–3, while non-`null` malformed values still fail Rows 2–3; any file in `workspace/`, `readOnlyViolation === true`, or non-empty `touchedFiles` -> Row 1 `DISQUALIFIED_WRITE`, discard output; Row 2–3 -> failed seat; Row 4 -> clean survivor). Run post-run `classify-panel` (`result.json` `model`, `--model ""` when absent). If `--out <dir>` is set, write `report.md` and `r1/<seatId>/` (`raw.txt`, plus `result.json` for delegate seats). Run `cleanup --run-root <runRoot> --json` (`CLEANED` or `CLEANUP_INCOMPLETE` with surviving paths).
-5. **Emit full report inline** (zero numeric scores, no verdict; `>= 2` survivors full panel, `1` `DEGRADED (1/N judges survived — no panel consensus)`, `0` `HALTED_PANEL_FAILED`):
+5. **Emit report inline** (zero numeric scores, no approve/reject verdict; `>= 2` survivors full panel, `1` `DEGRADED (1/N judges survived — no panel consensus)`, `0` `HALTED_PANEL_FAILED`; write full 12-column `Panel Status` to `<out>/report.md` when `--out <dir>` is set, and surface any failed/disqualified seat inline):
 
 ```markdown
-## Executive Summary
-| Field | Value |
-| --- | --- |
-| Mode / Media | Proposal / text/code-only — no UI screenshots |
-| Idea Brief | <short summary> |
-| Diversity / Survivors | <badge> / <K/N> |
-| Integrity / Cleanup | empty-dir-check / `<CLEANED or CLEANUP_INCOMPLETE>` |
+## Verdict Summary (TL;DR)
+- <2–4 bullets summarizing strongest critiques and themes; no approve/reject verdict>
+
+## Panel
+| Seat | Runner | Model & Effort | Family | Outcome |
+| --- | --- | --- | --- | --- |
+*(Run: Proposal / text/code-only — no UI screenshots · Brief: `<summary>` · Diversity: `<badge>` · Survivors: `<K/N>` · Integrity: `empty-dir-check` · Cleanup: `<CLEANED|CLEANUP_INCOMPLETE>`)*
 
 ## Critiques
 ### Flaws
-- **<seatId> (<family>) — <title>:** <concrete failure mode>
+- **<seatId>/<model> (<family>) — <title>:** <concrete failure mode>
+  > Host take: <optional brief synthesis; never drop or alter judge critiques>
 ### Hidden Assumptions
-- **<seatId> (<family>) — <title>:** <unstated assumption and break condition>
+- **<seatId>/<model> (<family>) — <title>:** <unstated assumption and break condition>
 ### Risks
-- **<seatId> (<family>) — <title>:** <risk and consequence>
+- **<seatId>/<model> (<family>) — <title>:** <risk and consequence>
 ### Simpler Alternatives
-- **<seatId> (<family>) — <title>:** <simpler option>
-
-## Panel Status
-| seatId | round | runner | requested | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+- **<seatId>/<model> (<family>) — <title>:** <simpler option>
 ```
 
-*(Note below Panel Status: `resolvedModel` may reflect the requested alias/flag rather than a server-resolved model version.)*
+*(Note below Panel: `resolvedModel` in `<out>/report.md` may reflect the requested alias/flag rather than a server-resolved model version.)*

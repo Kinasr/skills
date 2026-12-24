@@ -1,6 +1,6 @@
 # Artifact Mode Execution & Report Contract
 
-Artifact Mode reviews either committed `git` targets / branch diffs (`--diff [base]`) inside standalone ephemeral local clones, or non-git directories/files (`nongit` / `--nongit`) inside `0700` ephemeral staged workspace copies, with deterministic citation verification, zero numeric scores, and no host chairperson verdict. Every review is **text/code-only — no UI screenshots**.
+Artifact Mode reviews either committed `git` targets / branch diffs (`--diff [base]`) inside standalone ephemeral local clones, or non-git directories/files (`nongit` / `--nongit`) inside `0700` ephemeral staged workspace copies, with deterministic citation verification, zero numeric scores, and no host approve/reject verdict. The deterministic audit record lives in §7.2 (`<out>/report.md` or `--full-inline`), while default chat output uses the host-edited executive digest in §7.1. Every review is **text/code-only — no UI screenshots**.
 
 > **Path convention:** Resolve `<pluginRoot>` as the directory two levels above `SKILL.md` (parent of `skills`), joined with path segments `shared`, `references` or `scripts`, and the target filename. Commands below show `shared/...` relative to `<pluginRoot>` (no leading slash). Require Node.js 20+, Git `>= 2.31` (in `git` mode only), and the same `TMPDIR` across `prepare`, `prepare-round2`, `verify`, and `cleanup`.
 
@@ -121,10 +121,10 @@ Run after each seat passes Row 4 / workspace `CLEAN` (before `cleanup`):
 ```text
 node <resolved verify-citations.mjs> --mode round1 --root <seatWorkspace> --input <outDir>/raw.txt --seat <seatId> --max-findings 20 --json
 node <resolved verify-citations.mjs> --mode round2 --root <seatWorkspace> --input <outDirR2>/raw.txt --claims <claimsJson> --seat <seatId> --max-findings <peerClaimsCount> --json
-node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> --surviving-judges <N> --json
+node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> --surviving-judges <N> [--round2 <outDirR2>/verified.json ...] --json
 ```
 
-*(For `git` host-subagent seats, pass `--root <repoRoot>`; for all `nongit` seats — including host-subagent — pass `--root <seatWorkspace>`. Always pass authoritative `--seat <seatId>` so untrusted judge output cannot spoof another seat. Round 2 `--max-findings` matches `<peerClaimsCount>`, capped at `30`. Pass total clean surviving judges `N` — including `CLEAN` and `SURVIVED_ZERO_VERIFIED` seats — to `--surviving-judges`.)*
+*(For `git` host-subagent seats, pass `--root <repoRoot>`; for all `nongit` seats — including host-subagent — pass `--root <seatWorkspace>`. Always pass authoritative `--seat <seatId>` so untrusted judge output cannot spoof another seat. Round 2 `--max-findings` matches `<peerClaimsCount>`, capped at `30`. Pass total clean surviving judges `N` — including `CLEAN` and `SURVIVED_ZERO_VERIFIED` seats — to `--surviving-judges`. When Round 2 completed, re-run `--mode cluster` passing each verified seat's `<outDirR2>/verified.json` via repeatable `--round2` to deterministically compute `location`, `effectiveSeverity`, `postR2Status` (`CONFIRMED`, `DOWNGRADED`, `MIXED_SEVERITY`, `DISPUTED`, `LIKELY_FALSE_POSITIVE`, `NOT_CROSS_EXAMINED`), `postR2Contested`, deduplicated per-peer `round2.peerVerdicts` (plus `crossAuthorVerdicts` and `unverifiedRebuttals`), and `round2.summary`. Leave Round 1 `contested` intact when `--round2` is omitted so Round 2 auto-skip eligibility stays unchanged.)*
 
 - **Exit codes:** `0` processed (untruncated arrays in `buildJsonEnvelope` `extra`, top-level `findings: []`), `1` `MALFORMED_OUTPUT` (failed seat in Round 1/Round 2), `4` CLI/runtime error (halt fail-closed). Never exit `2`.
 - **Closed reason codes:** `FINDING_CAP_EXCEEDED`, `SCHEMA_INVALID` (`quarantined`); `PATH_OUTSIDE_ROOT`, `SYMLINK_REJECTED`, `FILE_NOT_FOUND`, `FILE_TOO_LARGE`, `BINARY_OR_UNREADABLE`, `LINE_OUT_OF_BOUNDS`, `SPAN_TOO_LONG`, `QUOTE_TOO_LONG`, `QUOTE_MISMATCH` (`unverified` / `unverifiedRebuttals`); `MISSING_CITATION` (`unverifiedRebuttals`).
@@ -167,10 +167,10 @@ node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> 
 
 ## 6. Out-of-Repo Export (`--out <dir>`) & Inline Delivery
 
-- **Default (without `--full-inline`):** Print the **Concise Inline Digest** (§7.1) in chat.
-- **With `--out <dir>`:** After verification/clustering (and Round 2 if run), write the **Full Verbatim Report** (§7.2) to `<out>/report.md` plus `r1/<seatId>/` (and `r2/<seatId>/` when Round 2 ran), execute `cleanup`, and report `<out>/report.md` in the Executive Summary. Chat shows the Concise Inline Digest (§7.1) unless `--full-inline` is also set.
+- **Default (without `--full-inline`):** Print the **Host-Edited Inline Digest** (§7.1) in chat.
+- **With `--out <dir>`:** After verification/clustering (and post-Round-2 reconciliation if Round 2 completed), write the **Full Verbatim Report** (§7.2) to `<out>/report.md` plus `r1/<seatId>/` (and `r2/<seatId>/` when Round 2 ran), execute `cleanup`, and report `<out>/report.md` in the Run Info line. Chat shows the Host-Edited Inline Digest (§7.1) unless `--full-inline` is also set.
 - **With `--full-inline`:** Print the **Full Verbatim Report** (§7.2) inline in chat (still writing `<out>/report.md` when `--out <dir>` is also set).
-- **Without `--out <dir>` and without `--full-inline`:** After the Concise Inline Digest (§7.1), offer to expand specific tiers or cluster IDs on request and note `--out <dir>` or `--full-inline` for full verbatim output.
+- **Without `--out <dir>` and without `--full-inline`:** After the Host-Edited Inline Digest (§7.1), offer to expand specific finding IDs or tiers on request and note `--out <dir>` or `--full-inline` for full verbatim output.
 
 ```text
 <out>/
@@ -187,48 +187,57 @@ node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> 
 
 ## 7. Artifact Mode Report Templates
 
-Both formats strictly enforce **zero numeric scores** and **no host chairperson verdict** (no rankings, no overall approve/reject verdict).
+Both formats strictly enforce **zero numeric scores** and **no host approve/reject verdict** (no numeric rankings, no overall approve/reject verdict). §7.2 is the deterministic audit record (`<out>/report.md` / `--full-inline`); §7.1 is the host-edited executive digest (default chat output).
 
-### 7.1 Concise Inline Digest (Default Chat Output)
+### 7.1 Host-Edited Inline Digest (Default Chat Output)
 
-Every cluster appears in exactly one findings section: all `Consensus` and `Majority` clusters plus any `P0`/`P1` clusters (`Split` or `Single-Judge` whose highest severity is `P0` or `P1`) go in **High-Signal Findings**; all remaining `Split` and `Single-Judge` `P2`/`P3` clusters go in **Remaining Findings Summary**. Keep inline entries compact — reserve multi-line verbatim code blocks and full judge explanations for §7.2.
+**Host Editor Rules:**
+- **Zero scores, no verdict:** State findings, post-R2 agreement, and fix priority without numeric scores or an overall approve/reject verdict.
+- **Full accountability:** Keep every verified finding represented in the digest. Never invent or drop a verified finding, and never alter raw panel agreement counts or Round 2 outcomes. Every grouped entry must cite every underlying verified finding/cluster ID.
+- **Thematic deduplication:** Group verified clusters describing the same root cause across nearby lines or related files into one headline entry, listing merged file ranges, combined distinct supporting seats/models, post-R2 outcome, and all merged IDs.
+- **Selective `> Host take:` commentary:** Place host commentary on its own indented `> Host take:` line beneath the jury entry (never blended into the finding headline). Always include on the top TL;DR, **Fix First** items, **Disputed / Likely False Positives**, and **Suggested Fix Order**; skip by default on routine P2/P3 items unless highlighting a non-obvious link (for example, resolved by another fix). Ground commentary in synthesis, blast radius, and cross-finding connections from verified outputs; never contradict a verified code citation unless you first read the cited lines (otherwise frame it as a question to check).
 
 ```markdown
-## Executive Summary
-| Field | Value |
-| --- | --- |
-| Mode / Media | Artifact (`git` or `nongit`) / text/code-only — no UI screenshots |
-| Target / Commits | `<base>..HEAD` or `<targets>` (`<headSha>`), or `nongit` `<targets>` (`<stagedFileCount>` files, `<stagedTotalBytes>` B, `<skippedCount>` skipped) |
-| Diversity Badge | `<badge>` |
-| Survivors | `<K/N>` (`DEGRADED` if `1/N`; `HALTED_PANEL_FAILED` if `0/N`) |
-| Integrity Method | `git-security-guard` or `nongit-manifest` |
-| Cleanup Status | `CLEANED` or `CLEANUP_INCOMPLETE` (list surviving paths if incomplete) |
-| Round 2 Status | `skipped (<reason>)`, `completed`, or `ROUND_2_FAILED` |
-| Counts | `<clusters>` clusters · `<verified>` verified · `<unverified>` unverified · `<quarantined>` quarantined |
-| Saved Report | `<out>/report.md` *(include when `--out <dir>` was passed)* |
+## Verdict Summary (TL;DR)
+- <3–5 concise bullets highlighting the biggest systemic themes, strongest consensus, and key disagreements; no overall score or approve/reject verdict>
 
-## High-Signal Findings
-*(All `Consensus` and `Majority` clusters, plus any `P0`/`P1` cluster from `Split` or `Single-Judge`. One line per cluster; print `None` if empty.)*
-- **`<clusterId>` — `<tier>` · `<P1>` or `<P1–P2>` · `<agreement label>` · `[contested]` `<title>`** — `<path>:<startLine>-<endLine>` *(list each distinct citation range in the cluster)* *(append `· R2: <peerSeatId> AGREE | DOWNGRADE-><proposedSeverity> | FALSE_POSITIVE | UNVERIFIED_REBUTTAL(<reasonCode>)` when Round 2 completed)*
+## Panel
+| Seat | Runner | Model & Effort | Family | Outcome |
+| --- | --- | --- | --- | --- |
+| seat-1 | `<runner>` | `<requested model + effort, or CLI default>` | `<family>` | `VERIFIED (20 verified)` / `TIMEOUT (15m, excluded)` / `DISQUALIFIED_WRITE` |
 
-## Remaining Findings Summary
-| Bucket | Clusters | Items |
-| --- | --- | --- |
-| `Split` (`P2`/`P3`) | `<count>` | `<verified>` verified |
-| `Single-Judge` (`P2`/`P3`) | `<count>` | `<verified>` verified |
-| Unverified / Quarantined | — | `<unverified>` unverified · `<quarantined>` quarantined |
+Run Info: Artifact (`git` or `nongit`) · `<scope/commit or nongit staged/skipped counts>` · `<diversity badge>` · Survivors: `<K/N>` (`DEGRADED` if `1/N`; `HALTED_PANEL_FAILED` if `0/N`) · Round 2: `<completed | skipped (<reason>) | ROUND_2_FAILED>` · Integrity: `<git-security-guard | nongit-manifest>` · Cleanup: `<CLEANED | CLEANUP_INCOMPLETE>` · Counts: `<clusters>` clusters · `<verified>` verified · `<unverified>` unverified · `<quarantined>` quarantined · Saved Report: `<out>/report.md` *(include when `--out <dir>` was passed)*
 
-*(One-line index for `Split` and `Single-Judge` `P2`/`P3` clusters, grouped by tier; omit empty tiers:)*
-- `<clusterId>` · `<tier>` · `<P2>` · `[contested]` `<path>:<startLine>-<endLine>` — `<short title>` *(append `· R2: <compact outcome tags>` when Round 2 completed)*
+*(Include a prominent callout right below `Run Info` if any seat had `DISQUALIFIED_WRITE` [guard codes + bounded `<= 4 KiB` forensic excerpt, or pointer to `<out>/report.md`], `deniedTool`, `CLEANUP_INCOMPLETE` [surviving paths], `DEGRADED`, or `HALTED_PANEL_FAILED`.)*
+*(Note: `resolvedModel` in `<out>/report.md` may reflect the requested CLI flag or lane alias rather than a server-resolved model version.)*
 
-## Panel Status & Telemetry
-| seatId | round | runner | requested | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | verified | unverified | quarantined | notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+## Fix First (Confirmed P0 / P1)
+*(Effective `P0`/`P1` clusters: post-R2 `CONFIRMED`, `MIXED_SEVERITY` at `P0`/`P1`, or Round-1-only `P0`/`P1`. Print `None` if empty.)*
+1. **`<P1>` <Plain-English headline>** — `<path>:<start>-<end>` *(support: `<seats/models>` · R2: `<round2.summary>` · IDs: `<ids>`)*
+   > Host take: <1–2 sentence synthesis, fix shape, or tie-breaker.>
+
+## High-Value Fixes (P2 & Downgraded P1s)
+*(Grouped by theme/category — e.g., Security, Execution & Reliability, Correctness, Architecture, Docs & DX — rather than alphabetical path. Label downgraded P1s as `P2 (↓ from P1, <round2.summary>)`. Add `> Host take:` only when non-obvious.)*
+### <Theme / Category>
+- **`<P2>` or `P2 (↓ from P1, <round2.summary>)` <Plain-English headline>** — `<path>:<start>-<end>` *(support: `<seats/models>` · IDs: `<ids>`)*
+
+## Minor / Polish (P3)
+*(Print `None` if empty.)*
+| Finding | Location | Support | IDs |
+| --- | --- | --- | --- |
+| <short title> | `<path>:<start>-<end>` | `<seats/models>` | `<ids>` |
+
+## Disputed / Likely False Positives
+*(Omit if empty. Include all `LIKELY_FALSE_POSITIVE` and `DISPUTED` clusters — any cluster with a verified `FALSE_POSITIVE` rebuttal.)*
+- **`<postR2Status>` <Plain-English headline>** — `<path>:<start>-<end>` *(R1: `<severity>` by `<seat/model>` · R2: `<round2.summary>` · IDs: `<ids>`)*
+  > Host take: <brief explanation of the disagreement and what to verify.>
+
+## Suggested Fix Order (Host Synthesis)
+*(Optional when multiple findings share root causes: 3–5 concrete workstreams linking to the finding IDs each workstream resolves.)*
+1. **<Workstream name>** — resolves `<ids>`
 ```
 
-*(Note below Panel Status: `resolvedModel` may record the requested CLI flag or lane alias rather than a server-resolved model version. On `DISQUALIFIED_WRITE`, put the guard finding codes and bounded `<= 4 KiB` forensic excerpt in `notes` — or guard finding codes plus a pointer to `<out>/report.md` when `--out <dir>` is set.)*
-
-*(Footer: when `--out <dir>` was set, point to `<out>/report.md` for full verbatim citations and explanations. When `--out <dir>` was omitted and `--full-inline` was not passed, offer to expand specific tiers or cluster IDs on request, noting `--out <dir>` or `--full-inline` for full verbatim output.)*
+*(Footer: when `--out <dir>` was set, point to `<out>/report.md` for full verbatim quotes, per-judge rationales, unverified/quarantined items, and full telemetry. When `--out <dir>` was omitted and `--full-inline` was not passed, offer to expand specific finding IDs or tiers on request, noting `--out <dir>` or `--full-inline` for full verbatim output.)*
 
 ### 7.2 Full Verbatim Report (`<out>/report.md` and `--full-inline`)
 
@@ -248,13 +257,14 @@ Every cluster appears in exactly one findings section: all `Consensus` and `Majo
 
 ## Clustered Verified Findings
 ### Consensus
-- **`<clusterId>` — `<P1>` or `<P1–P2>` · `<agreement label>` · `[contested]` `<title>`**
+- **`<effectiveSeverity>` <title>** — `<location>` · `<agreement label>` · `<postR2Status or R1 contested>` · `<clusterId>`
   - `<seatId>` (`<family>`, `<claimId>`, `<severity>`): `<explanation>`
     - Verified citation: `<path>:<startLine>-<endLine>`
       ```text
       <verbatim quote>
       ```
-  - Round 2 *(when completed)*: `<peerSeatId>` `AGREE` | `DOWNGRADE -> <proposedSeverity>` | `FALSE_POSITIVE` (`<path>:<startLine>-<endLine>` verbatim counter-quote) | `UNVERIFIED_REBUTTAL` (`<reasonCode>`)
+  - Round 2 *(when completed; grouped per distinct peer seat, then cross-author if applicable)*:
+    - `<peerSeatId>` `AGREE` | `DOWNGRADE -> <proposedSeverity>` | `FALSE_POSITIVE` (`<path>:<startLine>-<endLine>` verbatim counter-quote) | `UNVERIFIED_REBUTTAL` (`<reasonCode>`)
 
 ### Majority
 *(Same entry format; omit empty tiers or print `None` when zero verified findings exist.)*
@@ -269,8 +279,8 @@ Every cluster appears in exactly one findings section: all `Consensus` and `Majo
 - `<seatId> | <path>:<startLine>-<endLine> | <reasonCode> | <title>`
 
 ## Panel Status & Telemetry
-| seatId | round | runner | requested | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | verified | unverified | quarantined | notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| seatId | round | runner | requested | effort | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | verified | unverified | quarantined | notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 ```
 
 *(Note below Panel Status: `resolvedModel` may record the requested CLI flag or lane alias rather than a server-resolved model version. On `DISQUALIFIED_WRITE`, put the bounded `<= 4 KiB` forensic excerpt and guard finding codes in `notes`.)*

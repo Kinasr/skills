@@ -12,6 +12,7 @@ import {
   MAX_ROUND2_CLAIMS,
   clusterFindings,
   extractJsonEnvelope,
+  reconcileRound2,
   runCli,
   verifyCitation,
   verifyRound1Output,
@@ -1124,5 +1125,253 @@ describe('CLI contract and exit codes', () => {
 
     const cliErr = runSubprocess(['--mode', 'invalid']);
     assert.equal(cliErr.status, EXIT_CODES.ERROR);
+  });
+});
+
+describe('reconcileRound2 & --mode cluster --round2', () => {
+  it('handles CONFIRMED, DOWNGRADED, MIXED_SEVERITY, LIKELY_FALSE_POSITIVE, and DISPUTED single-judge claims', () => {
+    const findings = [
+      { id: 'Jseat-4-R1-1', seatId: 'seat-4', severity: 'P1', citation: { path: 'a.mjs', startLine: 1, endLine: 1 } },
+      { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P1', citation: { path: 'b.mjs', startLine: 1, endLine: 1 } },
+      { id: 'Jseat-2-R1-2', seatId: 'seat-2', severity: 'P1', citation: { path: 'c.mjs', startLine: 1, endLine: 1 } },
+      { id: 'Jseat-2-R1-3', seatId: 'seat-2', severity: 'P2', citation: { path: 'd.mjs', startLine: 1, endLine: 1 } },
+      { id: 'Jseat-2-R1-4', seatId: 'seat-2', severity: 'P2', citation: { path: 'e.mjs', startLine: 1, endLine: 1 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 3 });
+    const round2Payloads = [
+      {
+        evaluations: [
+          { seatId: 'seat-2', claimId: 'Jseat-4-R1-1', verdict: 'AGREE', rationale: 'Real bug.' },
+          { seatId: 'seat-3', claimId: 'Jseat-4-R1-1', verdict: 'AGREE', rationale: 'Confirmed.' },
+        ],
+      },
+      {
+        evaluations: [
+          { seatId: 'seat-3', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'Moderate.' },
+          { seatId: 'seat-4', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'Moderate.' },
+          { seatId: 'seat-3', claimId: 'Jseat-2-R1-2', verdict: 'AGREE', rationale: 'Still P1.' },
+          { seatId: 'seat-4', claimId: 'Jseat-2-R1-2', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'Lower.' },
+          { seatId: 'seat-3', claimId: 'Jseat-2-R1-3', verdict: 'FALSE_POSITIVE', rationale: 'Not reachable.' },
+          { seatId: 'seat-4', claimId: 'Jseat-2-R1-3', verdict: 'FALSE_POSITIVE', rationale: 'Guarded elsewhere.' },
+          { seatId: 'seat-3', claimId: 'Jseat-2-R1-4', verdict: 'DOWNGRADE', proposedSeverity: 'P3', rationale: 'Minor.' },
+          { seatId: 'seat-4', claimId: 'Jseat-2-R1-4', verdict: 'FALSE_POSITIVE', rationale: 'Disputed.' },
+        ],
+      },
+    ];
+
+    const res = reconcileRound2(clustered, round2Payloads);
+    assert.equal(res.round2Reconciled, true);
+    const byPath = new Map(res.clusters.map((c) => [c.path, c]));
+
+    // 1. Single-Judge P1 with 2/2 AGREE -> CONFIRMED, postR2Contested false, R1 contested stays true.
+    assert.equal(byPath.get('a.mjs').effectiveSeverity, 'P1');
+    assert.equal(byPath.get('a.mjs').postR2Status, 'CONFIRMED');
+    assert.equal(byPath.get('a.mjs').postR2Contested, false);
+    assert.equal(byPath.get('a.mjs').contested, true);
+    assert.equal(byPath.get('a.mjs').round2.summary, '2/2 peers agree');
+
+    // 2. Single-Judge P1 with 2/2 DOWNGRADE -> P2 -> DOWNGRADED.
+    assert.equal(byPath.get('b.mjs').effectiveSeverity, 'P2');
+    assert.equal(byPath.get('b.mjs').postR2Status, 'DOWNGRADED');
+    assert.equal(byPath.get('b.mjs').postR2Contested, true);
+    assert.equal(byPath.get('b.mjs').round2.summary, '2/2 peers -> P2');
+
+    // 3. Single-Judge P1 with 1 AGREE + 1 DOWNGRADE -> P2 -> MIXED_SEVERITY.
+    assert.equal(byPath.get('c.mjs').effectiveSeverity, 'P1');
+    assert.equal(byPath.get('c.mjs').postR2Status, 'MIXED_SEVERITY');
+    assert.equal(byPath.get('c.mjs').postR2Contested, true);
+    assert.equal(byPath.get('c.mjs').round2.summary, '1 agree, 1 -> P2');
+
+    // 4. Single-Judge P2 with 2/2 FALSE_POSITIVE -> LIKELY_FALSE_POSITIVE sorted last.
+    assert.equal(byPath.get('d.mjs').effectiveSeverity, 'FALSE_POSITIVE');
+    assert.equal(byPath.get('d.mjs').postR2Status, 'LIKELY_FALSE_POSITIVE');
+    assert.equal(byPath.get('d.mjs').postR2Contested, true);
+    assert.equal(byPath.get('d.mjs').round2.summary, '2/2 peers false positive');
+    assert.equal(res.clusters[res.clusters.length - 1].path, 'd.mjs');
+
+    // 5. Single-Judge P2 with 1 DOWNGRADE -> P3 + 1 FALSE_POSITIVE -> DISPUTED.
+    assert.equal(byPath.get('e.mjs').effectiveSeverity, 'P3');
+    assert.equal(byPath.get('e.mjs').postR2Status, 'DISPUTED');
+    assert.equal(byPath.get('e.mjs').postR2Contested, true);
+    assert.equal(byPath.get('e.mjs').round2.summary, '1 -> P3, 1 false positive');
+
+    // Verify deterministic sort: P1 confirmed/mixed before P2 downgraded before P3 disputed before FP.
+    assert.deepEqual(
+      res.clusters.map((c) => c.path),
+      ['a.mjs', 'c.mjs', 'b.mjs', 'e.mjs', 'd.mjs'],
+    );
+  });
+
+  it('deduplicates multi-claim consensus cross-author verdicts and collapses multi-claim peer verdicts', () => {
+    const findings = [
+      // Consensus cluster (all 3 seats authored a claim).
+      { id: 'Jseat-2-R1-8', seatId: 'seat-2', severity: 'P2', citation: { path: 'pw.mjs', startLine: 419, endLine: 422 } },
+      { id: 'Jseat-3-R1-8', seatId: 'seat-3', severity: 'P1', citation: { path: 'pw.mjs', startLine: 420, endLine: 422 } },
+      { id: 'Jseat-4-R1-8', seatId: 'seat-4', severity: 'P2', citation: { path: 'pw.mjs', startLine: 419, endLine: 420 } },
+      // Majority cluster (2 R1 authors, 1 non-author peer evaluates both claims).
+      { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P1', citation: { path: 'ex.mjs', startLine: 10, endLine: 12 } },
+      { id: 'Jseat-3-R1-1', seatId: 'seat-3', severity: 'P1', citation: { path: 'ex.mjs', startLine: 10, endLine: 11 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 3 });
+    const round2Payloads = [
+      [
+        { seatId: 'seat-2', claimId: 'Jseat-3-R1-8', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'P2.' },
+        { seatId: 'seat-2', claimId: 'Jseat-4-R1-8', verdict: 'AGREE', rationale: 'Agree P2.' },
+        { seatId: 'seat-3', claimId: 'Jseat-2-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
+        { seatId: 'seat-3', claimId: 'Jseat-4-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
+        { seatId: 'seat-4', claimId: 'Jseat-2-R1-8', verdict: 'AGREE', rationale: 'Agree.' },
+        { seatId: 'seat-4', claimId: 'Jseat-3-R1-8', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'P2.' },
+        // Non-author peer seat-4 evaluates both claims on ex.mjs.
+        { seatId: 'seat-4', claimId: 'Jseat-2-R1-1', verdict: 'DOWNGRADE', proposedSeverity: 'P2', rationale: 'P2.' },
+        { seatId: 'seat-4', claimId: 'Jseat-3-R1-1', verdict: 'AGREE', rationale: 'Agree.' },
+      ],
+    ];
+    // Duplicate payload entry should not double-count.
+    const res = reconcileRound2(clustered, [...round2Payloads, ...round2Payloads]);
+    const byPath = new Map(res.clusters.map((c) => [c.path, c]));
+
+    const pw = byPath.get('pw.mjs');
+    assert.equal(pw.effectiveSeverity, 'P2');
+    assert.equal(pw.postR2Status, 'DOWNGRADED');
+    assert.equal(pw.round2.peerVerdicts.length, 0);
+    assert.equal(pw.round2.crossAuthorVerdicts.length, 3);
+    assert.equal(pw.round2.summary, 'cross-author: 1 agree, 2 -> P2');
+
+    const ex = byPath.get('ex.mjs');
+    assert.equal(ex.round2.peerVerdicts.length, 1);
+    assert.equal(ex.round2.peerVerdicts[0].seatId, 'seat-4');
+    assert.equal(ex.round2.peerVerdicts[0].verdict, 'DOWNGRADE');
+    assert.equal(ex.round2.peerVerdicts[0].proposedSeverity, 'P2');
+    assert.deepEqual(ex.round2.peerVerdicts[0].claimIds, ['Jseat-2-R1-1', 'Jseat-3-R1-1']);
+    assert.equal(ex.round2.counts.downgradedPeers, 1);
+    assert.equal(ex.round2.counts.agreedPeers, 0);
+    assert.equal(ex.round2.summary, '1/1 peers -> P2');
+  });
+
+  it('handles NOT_CROSS_EXAMINED clusters and attaches unverifiedRebuttals without overriding severity', () => {
+    const findings = [
+      { id: 'Jseat-3-R1-18', seatId: 'seat-3', severity: 'P3', citation: { path: 'AGENTS.md', startLine: 4, endLine: 4 } },
+      { id: 'Jseat-2-R1-9', seatId: 'seat-2', severity: 'P1', citation: { path: 'guard.mjs', startLine: 10, endLine: 10 } },
+    ];
+    const clustered = clusterFindings(findings, { survivingJudges: 3 });
+    const res = reconcileRound2(clustered, [
+      {
+        evaluations: [],
+        unverifiedRebuttals: [
+          {
+            seatId: 'seat-3',
+            claimId: 'Jseat-2-R1-9',
+            verdict: 'FALSE_POSITIVE',
+            proposedSeverity: null,
+            reasonCode: 'QUOTE_MISMATCH',
+          },
+        ],
+      },
+    ]);
+    const byPath = new Map(res.clusters.map((c) => [c.path, c]));
+
+    const agents = byPath.get('AGENTS.md');
+    assert.equal(agents.location, 'AGENTS.md:4');
+    assert.equal(agents.effectiveSeverity, 'P3');
+    assert.equal(agents.postR2Status, 'NOT_CROSS_EXAMINED');
+    assert.equal(agents.postR2Contested, false);
+    assert.equal(agents.round2.summary, 'not cross-examined');
+
+    const guard = byPath.get('guard.mjs');
+    assert.equal(guard.effectiveSeverity, 'P1');
+    assert.equal(guard.postR2Status, 'CONFIRMED');
+    assert.equal(guard.round2.unverifiedRebuttals.length, 1);
+    assert.equal(guard.round2.unverifiedRebuttals[0].reasonCode, 'QUOTE_MISMATCH');
+    assert.equal(guard.round2.counts.unverifiedRebuttals, 1);
+    assert.equal(guard.round2.summary, 'not cross-examined, 1 unverified rebuttal(s)');
+  });
+
+  it('supports repeatable --round2 on CLI --mode cluster and rejects invalid usages with exit 4', () => {
+    const dir = makeTempDir();
+    const clusterFile = writeFile(
+      dir,
+      'verified.json',
+      JSON.stringify([
+        { id: 'Jseat-1-R1-1', seatId: 'seat-1', severity: 'P1', citation: { path: 'src/a.mjs', startLine: 1, endLine: 2 } },
+        { id: 'Jseat-2-R1-1', seatId: 'seat-2', severity: 'P2', citation: { path: 'src/b.mjs', startLine: 3, endLine: 3 } },
+      ]),
+    );
+    const r2Seat1 = writeFile(
+      dir,
+      'r2-seat1.json',
+      JSON.stringify({
+        schema: 1,
+        evaluations: [
+          { seatId: 'seat-1', claimId: 'Jseat-2-R1-1', verdict: 'FALSE_POSITIVE', rationale: 'Bad claim.' },
+        ],
+        unverifiedRebuttals: [],
+      }),
+    );
+    const r2Seat2 = writeFile(
+      dir,
+      'r2-seat2.json',
+      JSON.stringify({
+        schema: 1,
+        evaluations: [
+          { seatId: 'seat-2', claimId: 'Jseat-1-R1-1', verdict: 'AGREE', rationale: 'Confirmed.' },
+        ],
+        unverifiedRebuttals: [],
+      }),
+    );
+    const badR2 = writeFile(dir, 'bad-r2.json', '{not json');
+
+    // Without --round2: backward-compatible output without round2Reconciled.
+    const plainRes = runInProcess([
+      '--mode', 'cluster',
+      '--input', clusterFile,
+      '--surviving-judges', '2',
+      '--json',
+    ]);
+    assert.equal(plainRes.exitCode, EXIT_CODES.OK);
+    const plainEnv = JSON.parse(plainRes.stdout);
+    assert.equal(plainEnv.round2Reconciled, undefined);
+    assert.equal(plainEnv.clusters[0].effectiveSeverity, undefined);
+
+    // With repeatable --round2: exit 0 and reconciled fields present.
+    const recRes = runSubprocess([
+      '--mode', 'cluster',
+      '--input', clusterFile,
+      '--surviving-judges', '2',
+      '--round2', r2Seat1,
+      '--round2', r2Seat2,
+      '--json',
+    ]);
+    assert.equal(recRes.status, EXIT_CODES.OK);
+    const recEnv = JSON.parse(recRes.stdout);
+    assert.equal(recEnv.round2Reconciled, true);
+    assert.match(recEnv.summary, /round2 reconciled/);
+    assert.equal(recEnv.clusters[0].path, 'src/a.mjs');
+    assert.equal(recEnv.clusters[0].postR2Status, 'CONFIRMED');
+    assert.equal(recEnv.clusters[1].path, 'src/b.mjs');
+    assert.equal(recEnv.clusters[1].postR2Status, 'LIKELY_FALSE_POSITIVE');
+
+    // Malformed --round2 JSON -> exit 4 INVALID_ROUND2.
+    const badJsonRes = runInProcess([
+      '--mode', 'cluster',
+      '--input', clusterFile,
+      '--surviving-judges', '2',
+      '--round2', badR2,
+      '--json',
+    ]);
+    assert.equal(badJsonRes.exitCode, EXIT_CODES.ERROR);
+    assert.equal(JSON.parse(badJsonRes.stdout).error.code, 'INVALID_ROUND2');
+
+    // --round2 with --mode round1 or --mode round2 -> exit 4 INVALID_ARGS.
+    writeFile(dir, 'src/a.mjs', 'const x = 1;\n');
+    const r1In = writeFile(dir, 'r1.json', JSON.stringify({ schema: 1, findings: [] }));
+    const claimsIn = writeFile(dir, 'claims.json', JSON.stringify([]));
+    for (const args of [
+      ['--mode', 'round1', '--root', dir, '--input', r1In, '--round2', r2Seat1, '--json'],
+      ['--mode', 'round2', '--root', dir, '--input', r1In, '--claims', claimsIn, '--round2', r2Seat1, '--json'],
+    ]) {
+      const errRes = runInProcess(args);
+      assert.equal(errRes.exitCode, EXIT_CODES.ERROR);
+      assert.equal(JSON.parse(errRes.stdout).error.code, 'INVALID_ARGS');
+    }
   });
 });

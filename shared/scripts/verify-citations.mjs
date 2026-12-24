@@ -1023,6 +1023,337 @@ export function clusterFindings(findings, { survivingJudges } = {}) {
   };
 }
 
+const RECONCILED_SEVERITY_RANK = Object.freeze({
+  P0: 0,
+  P1: 1,
+  P2: 2,
+  P3: 3,
+  FALSE_POSITIVE: 4,
+});
+
+function collapseSeatVerdicts(seatMap) {
+  const seatIds = [...seatMap.keys()].sort(cmpStr);
+  return seatIds.map((seatId) => {
+    const evals = seatMap.get(seatId);
+    const claimIds = [...new Set(evals.map((e) => e.claimId))].sort(cmpStr);
+    if (evals.some((e) => e.verdict === 'FALSE_POSITIVE')) {
+      return { seatId, verdict: 'FALSE_POSITIVE', proposedSeverity: null, claimIds };
+    }
+    const downgrades = evals.filter(
+      (e) => e.verdict === 'DOWNGRADE' && SEVERITIES.includes(e.proposedSeverity),
+    );
+    if (downgrades.length > 0) {
+      let lowest = downgrades[0].proposedSeverity;
+      for (const d of downgrades) {
+        if (SEVERITY_RANK[d.proposedSeverity] > SEVERITY_RANK[lowest]) {
+          lowest = d.proposedSeverity;
+        }
+      }
+      return { seatId, verdict: 'DOWNGRADE', proposedSeverity: lowest, claimIds };
+    }
+    let highest = evals[0].claimSeverity;
+    for (const e of evals) {
+      if (SEVERITY_RANK[e.claimSeverity] < SEVERITY_RANK[highest]) {
+        highest = e.claimSeverity;
+      }
+    }
+    return { seatId, verdict: 'AGREE', proposedSeverity: null, agreedSeverity: highest, claimIds };
+  });
+}
+
+function summarizeVerdictList(verdicts, { crossAuthor = false } = {}) {
+  const n = verdicts.length;
+  const prefix = crossAuthor ? 'cross-author: ' : '';
+  const unit = crossAuthor ? '' : 'peers ';
+  if (verdicts.every((v) => v.verdict === 'AGREE')) {
+    return `${prefix}${n}/${n} ${unit}agree`;
+  }
+  if (verdicts.every((v) => v.verdict === 'FALSE_POSITIVE')) {
+    return `${prefix}${n}/${n} ${unit}false positive`;
+  }
+  const downgradeTargets = new Set(
+    verdicts.filter((v) => v.verdict === 'DOWNGRADE').map((v) => v.proposedSeverity),
+  );
+  if (verdicts.every((v) => v.verdict === 'DOWNGRADE') && downgradeTargets.size === 1) {
+    const [target] = downgradeTargets;
+    return `${prefix}${n}/${n} ${unit}-> ${target}`;
+  }
+  const parts = [];
+  const agreeCount = verdicts.filter((v) => v.verdict === 'AGREE').length;
+  if (agreeCount > 0) parts.push(`${agreeCount} agree`);
+  const downgradeCounts = new Map();
+  for (const v of verdicts) {
+    if (v.verdict === 'DOWNGRADE') {
+      downgradeCounts.set(
+        v.proposedSeverity,
+        (downgradeCounts.get(v.proposedSeverity) ?? 0) + 1,
+      );
+    }
+  }
+  for (const sev of SEVERITIES) {
+    const count = downgradeCounts.get(sev) ?? 0;
+    if (count > 0) parts.push(`${count} -> ${sev}`);
+  }
+  const fpCount = verdicts.filter((v) => v.verdict === 'FALSE_POSITIVE').length;
+  if (fpCount > 0) parts.push(`${fpCount} false positive`);
+  return `${prefix}${parts.join(', ')}`;
+}
+
+export function reconcileRound2(clusterResult, round2Payloads) {
+  if (!isPlainObject(clusterResult) || !Array.isArray(clusterResult.clusters)) {
+    throw new GuardError(
+      'INVALID_ROUND2',
+      'clusterResult must be an object with a "clusters" array.',
+      EXIT_CODES.ERROR,
+    );
+  }
+  if (!Array.isArray(round2Payloads)) {
+    throw new GuardError(
+      'INVALID_ROUND2',
+      'round2Payloads must be an array.',
+      EXIT_CODES.ERROR,
+    );
+  }
+
+  const normalizedPayloads = round2Payloads.map((payload, idx) => {
+    if (Array.isArray(payload)) {
+      return { evaluations: payload, unverifiedRebuttals: [] };
+    }
+    if (isPlainObject(payload) && Array.isArray(payload.evaluations)) {
+      if (
+        payload.unverifiedRebuttals !== undefined &&
+        !Array.isArray(payload.unverifiedRebuttals)
+      ) {
+        throw new GuardError(
+          'INVALID_ROUND2',
+          `Round 2 payload at index ${idx} has non-array "unverifiedRebuttals".`,
+          EXIT_CODES.ERROR,
+        );
+      }
+      return {
+        evaluations: payload.evaluations,
+        unverifiedRebuttals: payload.unverifiedRebuttals ?? [],
+      };
+    }
+    throw new GuardError(
+      'INVALID_ROUND2',
+      `Round 2 payload at index ${idx} must be an evaluations array or an object with an "evaluations" array.`,
+      EXIT_CODES.ERROR,
+    );
+  });
+
+  const claimToEntry = new Map();
+  const buckets = clusterResult.clusters.map((cluster) => {
+    const authorSeatSet = new Set(cluster.seatIds ?? []);
+    return {
+      authorSeatSet,
+      peerEvalBySeat: new Map(),
+      crossAuthorBySeat: new Map(),
+      unverifiedRebuttals: [],
+    };
+  });
+
+  for (let clusterIdx = 0; clusterIdx < clusterResult.clusters.length; clusterIdx += 1) {
+    const cluster = clusterResult.clusters[clusterIdx];
+    for (const finding of cluster.findings ?? []) {
+      if (isPlainObject(finding) && isNonEmptyString(finding.id)) {
+        claimToEntry.set(finding.id, { clusterIdx, finding });
+      }
+    }
+  }
+
+  const seenEvalKeys = new Set();
+  const seenUnverifiedKeys = new Set();
+
+  for (const { evaluations, unverifiedRebuttals } of normalizedPayloads) {
+    for (const ev of evaluations) {
+      if (
+        !isPlainObject(ev) ||
+        !isNonEmptyString(ev.claimId) ||
+        !ROUND2_VERDICTS.has(ev.verdict) ||
+        !isNonEmptyString(ev.seatId)
+      ) {
+        continue;
+      }
+      const entry = claimToEntry.get(ev.claimId);
+      if (!entry) continue;
+      if (ev.seatId === entry.finding.seatId) continue;
+      if (ev.verdict === 'DOWNGRADE' && !SEVERITIES.includes(ev.proposedSeverity)) {
+        continue;
+      }
+      const dedupeKey = `${ev.seatId}\0${ev.claimId}`;
+      if (seenEvalKeys.has(dedupeKey)) continue;
+      seenEvalKeys.add(dedupeKey);
+
+      const bucket = buckets[entry.clusterIdx];
+      const targetMap = bucket.authorSeatSet.has(ev.seatId)
+        ? bucket.crossAuthorBySeat
+        : bucket.peerEvalBySeat;
+      if (!targetMap.has(ev.seatId)) targetMap.set(ev.seatId, []);
+      targetMap.get(ev.seatId).push({
+        claimId: ev.claimId,
+        verdict: ev.verdict,
+        proposedSeverity: ev.verdict === 'DOWNGRADE' ? ev.proposedSeverity : null,
+        claimSeverity: entry.finding.severity,
+      });
+    }
+
+    for (const item of unverifiedRebuttals) {
+      if (!isPlainObject(item) || !isNonEmptyString(item.claimId)) continue;
+      const entry = claimToEntry.get(item.claimId);
+      if (!entry) continue;
+      const reasonCode = isNonEmptyString(item.reasonCode)
+        ? item.reasonCode
+        : 'UNVERIFIED_REBUTTAL';
+      const seatId = isNonEmptyString(item.seatId) ? item.seatId : null;
+      const dedupeKey = `${seatId ?? ''}\0${item.claimId}\0${reasonCode}`;
+      if (seenUnverifiedKeys.has(dedupeKey)) continue;
+      seenUnverifiedKeys.add(dedupeKey);
+
+      buckets[entry.clusterIdx].unverifiedRebuttals.push({
+        seatId,
+        claimId: item.claimId,
+        verdict: isNonEmptyString(item.verdict) ? item.verdict : null,
+        proposedSeverity: isNonEmptyString(item.proposedSeverity) ? item.proposedSeverity : null,
+        reasonCode,
+      });
+    }
+  }
+
+  const reconciledClusters = clusterResult.clusters.map((cluster, clusterIdx) => {
+    const bucket = buckets[clusterIdx];
+    const peerVerdicts = collapseSeatVerdicts(bucket.peerEvalBySeat);
+    const crossAuthorVerdicts = collapseSeatVerdicts(bucket.crossAuthorBySeat);
+    const unverifiedRebuttals = bucket.unverifiedRebuttals;
+
+    const authorPositions = [];
+    for (const seatId of cluster.seatIds) {
+      const seatFindings = (cluster.findings ?? []).filter((f) => f.seatId === seatId);
+      if (seatFindings.length === 0) continue;
+      let highest = seatFindings[0].severity;
+      for (const f of seatFindings) {
+        if (SEVERITY_RANK[f.severity] < SEVERITY_RANK[highest]) highest = f.severity;
+      }
+      authorPositions.push(highest);
+    }
+
+    const positions = [
+      ...authorPositions,
+      ...peerVerdicts.map((v) =>
+        v.verdict === 'FALSE_POSITIVE'
+          ? 'FALSE_POSITIVE'
+          : v.verdict === 'DOWNGRADE'
+            ? v.proposedSeverity
+            : v.agreedSeverity,
+      ),
+    ];
+
+    const falsePositiveCount = positions.filter((p) => p === 'FALSE_POSITIVE').length;
+    const severityVotes = positions
+      .filter((p) => p !== 'FALSE_POSITIVE')
+      .sort((a, b) => SEVERITY_RANK[a] - SEVERITY_RANK[b]);
+    const medianSeverity =
+      severityVotes.length > 0
+        ? severityVotes[Math.floor(severityVotes.length / 2)]
+        : cluster.highestSeverity;
+
+    const evaluatedByR2 =
+      peerVerdicts.length > 0 ||
+      crossAuthorVerdicts.length > 0 ||
+      unverifiedRebuttals.length > 0;
+
+    let effectiveSeverity;
+    let postR2Status;
+    let postR2Contested;
+    if (!evaluatedByR2) {
+      effectiveSeverity =
+        (cluster.severities?.length ?? 0) > 1 ? medianSeverity : cluster.highestSeverity;
+      postR2Status = 'NOT_CROSS_EXAMINED';
+      postR2Contested = (cluster.severities?.length ?? 0) > 1;
+    } else if (falsePositiveCount > 0 && falsePositiveCount >= positions.length / 2) {
+      effectiveSeverity = 'FALSE_POSITIVE';
+      postR2Status = 'LIKELY_FALSE_POSITIVE';
+      postR2Contested = true;
+    } else if (falsePositiveCount > 0) {
+      effectiveSeverity = medianSeverity;
+      postR2Status = 'DISPUTED';
+      postR2Contested = true;
+    } else {
+      effectiveSeverity = medianSeverity;
+      if (new Set(severityVotes).size === 1) {
+        postR2Status = 'CONFIRMED';
+        postR2Contested = false;
+      } else if (SEVERITY_RANK[effectiveSeverity] > SEVERITY_RANK[cluster.highestSeverity]) {
+        postR2Status = 'DOWNGRADED';
+        postR2Contested = true;
+      } else {
+        postR2Status = 'MIXED_SEVERITY';
+        postR2Contested = true;
+      }
+    }
+
+    let summary;
+    if (peerVerdicts.length > 0) {
+      summary = summarizeVerdictList(peerVerdicts);
+    } else if (crossAuthorVerdicts.length > 0) {
+      summary = summarizeVerdictList(crossAuthorVerdicts, { crossAuthor: true });
+    } else {
+      summary = 'not cross-examined';
+    }
+    if (unverifiedRebuttals.length > 0) {
+      summary += `, ${unverifiedRebuttals.length} unverified rebuttal(s)`;
+    }
+
+    const agreedPeers = peerVerdicts.filter((v) => v.verdict === 'AGREE').length;
+    const downgradedPeers = peerVerdicts.filter((v) => v.verdict === 'DOWNGRADE').length;
+    const falsePositivePeers = peerVerdicts.filter((v) => v.verdict === 'FALSE_POSITIVE').length;
+
+    return {
+      ...cluster,
+      location:
+        cluster.startLine === cluster.endLine
+          ? `${cluster.path}:${cluster.startLine}`
+          : `${cluster.path}:${cluster.startLine}-${cluster.endLine}`,
+      effectiveSeverity,
+      postR2Status,
+      postR2Contested,
+      round2: {
+        peerVerdicts,
+        crossAuthorVerdicts,
+        unverifiedRebuttals,
+        counts: {
+          agreedPeers,
+          downgradedPeers,
+          falsePositivePeers,
+          unverifiedRebuttals: unverifiedRebuttals.length,
+        },
+        summary,
+      },
+    };
+  });
+
+  reconciledClusters.sort(
+    (a, b) =>
+      (a.postR2Status === 'LIKELY_FALSE_POSITIVE' ? 1 : 0) -
+        (b.postR2Status === 'LIKELY_FALSE_POSITIVE' ? 1 : 0) ||
+      RECONCILED_SEVERITY_RANK[a.effectiveSeverity] -
+        RECONCILED_SEVERITY_RANK[b.effectiveSeverity] ||
+      b.agreementCount +
+        b.round2.counts.agreedPeers -
+        (a.agreementCount + a.round2.counts.agreedPeers) ||
+      b.agreementCount - a.agreementCount ||
+      cmpStr(a.path, b.path) ||
+      a.startLine - b.startLine ||
+      cmpStr(a.clusterId, b.clusterId),
+  );
+
+  return {
+    ...clusterResult,
+    clusters: reconciledClusters,
+    round2Reconciled: true,
+  };
+}
+
 function formatLocation(citation) {
   if (!isPlainObject(citation) || !isNonEmptyString(citation.path)) return 'unknown';
   const start = citation.startLine ?? '?';
@@ -1032,13 +1363,14 @@ function formatLocation(citation) {
 
 function formatHelp() {
   return [
-    'Usage: node verify-citations.mjs --mode round1|round2|cluster [--root <dir>] --input <file> [--claims <json>] [--max-findings <n>] [--json]',
+    'Usage: node verify-citations.mjs --mode round1|round2|cluster [--root <dir>] --input <file> [--claims <json>] [--round2 <json>...] [--max-findings <n>] [--json]',
     '',
     'Options:',
     '  --mode <mode>          Verification mode: round1, round2, or cluster (required)',
     '  --root <dir>           Root directory of standalone clone (required for round1, round2)',
     '  --input <file>         Input JSON or single ```json fenced output file (required)',
     '  --claims <json>          JSON file of peer Round 1 claims (required for round2)',
+    '  --round2 <json>          Round 2 verify-citations JSON output or evaluations array (repeatable; cluster only)',
     '  --seat <seatId>          Authoritative reviewer seat ID (round1, round2)',
     '  --surviving-judges <n>   Total clean surviving judges (required for cluster)',
     '  --max-findings <n>       Positive integer item cap (default: 20 for round1; claims length/30 for round2)',
@@ -1120,6 +1452,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
     const { flags } = parseArgs(argv, {
       booleanFlags: ['json', 'help'],
       valueFlags: ['mode', 'root', 'input', 'claims', 'seat', 'surviving-judges', 'max-findings'],
+      repeatableFlags: ['round2'],
       aliases: { '-h': '--help' },
       allowPositionals: false,
     });
@@ -1129,6 +1462,13 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
       throw new GuardError(
         'INVALID_ARGS',
         `Flag --mode is required and must be one of round1, round2, cluster.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+    if (flags.round2.length > 0 && flags.mode !== 'cluster') {
+      throw new GuardError(
+        'INVALID_ARGS',
+        'Flag --round2 is only valid with --mode cluster.',
         EXIT_CODES.ERROR,
       );
     }
@@ -1247,9 +1587,24 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
     } catch (err) {
       throw malformedError(`Cluster input is not valid JSON: ${err.message}`);
     }
-    const extra = clusterFindings(parsedFindings, { survivingJudges });
+    let extra = clusterFindings(parsedFindings, { survivingJudges });
+    if (flags.round2.length > 0) {
+      const round2Payloads = flags.round2.map((round2Path) => {
+        const rawRound2 = readUtf8WithCap(round2Path, MAX_CLUSTER_INPUT_BYTES, 'Round 2 file');
+        try {
+          return JSON.parse(stripLeadingBom(rawRound2));
+        } catch (err) {
+          throw new GuardError(
+            'INVALID_ROUND2',
+            `Round 2 file "${round2Path}" is not valid JSON: ${err.message}`,
+            EXIT_CODES.ERROR,
+          );
+        }
+      });
+      extra = reconcileRound2(extra, round2Payloads);
+    }
     const status = 'CLUSTERED';
-    const summary = `cluster ${status} (${extra.clusters.length} clusters, ${extra.accountedFor}/${extra.totalVerified} verified findings, ${extra.survivingJudges} surviving judges)`;
+    const summary = `cluster ${status} (${extra.clusters.length} clusters, ${extra.accountedFor}/${extra.totalVerified} verified findings, ${extra.survivingJudges} surviving judges${extra.round2Reconciled ? ', round2 reconciled' : ''})`;
     const payload = buildJsonEnvelope({
       check: CHECK_NAME,
       status,
