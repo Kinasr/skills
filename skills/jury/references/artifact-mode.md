@@ -1,6 +1,6 @@
 # Artifact Mode Execution & Report Contract
 
-Artifact Mode reviews either committed `git` targets / branch diffs (`--diff [base]`) inside standalone ephemeral local clones, or non-git directories/files (`nongit` / `--nongit`) inside `0700` ephemeral staged workspace copies, with deterministic citation verification, zero numeric scores, and no host chairperson verdict. Every review is **text/code-only — no UI screenshots**.
+Artifact Mode reviews either committed `git` targets / branch diffs (`--diff [base]`) inside standalone ephemeral local clones, or non-git directories/files (`nongit` / `--nongit`) inside `0700` ephemeral staged workspace copies, with deterministic citation verification, always-on per-**Criterion** anchored `1`–`5` (+ `N/A`) **Rubric Scores**, `0`–`3` citation-free **Recommendations**, zero composite overall score, and no host chairperson verdict. Every review is **text/code-only — no UI screenshots**.
 
 > **Path convention:** Resolve `<pluginRoot>` as the directory two levels above `SKILL.md` (parent of `skills`), joined with path segments `shared`, `references` or `scripts`, and the target filename. Commands below show `shared/...` relative to `<pluginRoot>` (no leading slash). Require Node.js 20+, Git `>= 2.31` (in `git` mode only), and the same `TMPDIR` across `prepare`, `prepare-round2`, `verify`, and `cleanup`.
 
@@ -114,25 +114,36 @@ Applies to every seat the user gave to a host subagent. `/jury` never adds these
   1. Include host-subagent seats in the `prepare --mode nongit --seats <N>` seat count so each seat gets its own `0700` staged copy (never touching the live target directory and never exposing `.env` / `.env.*`).
   2. Run serially per seat (no `relay.mjs` `result.json` checks) and verify via `jury-workspace.mjs verify --run-root <runRoot> --seat <seatId> --round 1|2 --json`. Disqualify only the offending seat on `DISQUALIFIED_WRITE`.
 
-## 4. Citation Verification (`shared/scripts/verify-citations.mjs`) & Clustering
+## 4. Citation, Score & Recommendation Verification (`shared/scripts/verify-citations.mjs`) & Clustering
 
 Run after each seat passes Row 4 / workspace `CLEAN` (before `cleanup`):
 
 ```text
-node <resolved verify-citations.mjs> --mode round1 --root <seatWorkspace> --input <outDir>/raw.txt --seat <seatId> --max-findings 20 --json
-node <resolved verify-citations.mjs> --mode round2 --root <seatWorkspace> --input <outDirR2>/raw.txt --claims <claimsJson> --seat <seatId> --max-findings <peerClaimsCount> --json
+node <resolved verify-citations.mjs> --mode round1 --root <seatWorkspace> --input <outDir>/raw.txt --seat <seatId> --criteria <c1> [--criteria <c2>...] --max-findings 20 --json
+node <resolved verify-citations.mjs> --mode round2 --root <seatWorkspace> --input <outDirR2>/raw.txt [--claims <claimsJson>] [--recommendations <peerRecsJson>] [--own-recommendations <ownRecIdsJson>] --seat <seatId> --criteria <c1> [--criteria <c2>...] [--max-findings <peerClaimsCount>] --json
 node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> --surviving-judges <N> --json
+node <resolved verify-citations.mjs> --mode aggregate --input <aggregateInputJson> --json
 ```
 
-*(For `git` host-subagent seats, pass `--root <repoRoot>`; for all `nongit` seats — including host-subagent — pass `--root <seatWorkspace>`. Always pass authoritative `--seat <seatId>` so untrusted judge output cannot spoof another seat. Round 2 `--max-findings` matches `<peerClaimsCount>`, capped at `30`. Pass total clean surviving judges `N` — including `CLEAN` and `SURVIVED_ZERO_VERIFIED` seats — to `--surviving-judges`.)*
+*(For `git` host-subagent seats, pass `--root <repoRoot>`; for all `nongit` seats — including host-subagent — pass `--root <seatWorkspace>`. Always pass authoritative `--seat <seatId>` so untrusted judge output cannot spoof another seat. Round 2 `--max-findings` matches `<peerClaimsCount>`, capped at `30`. Pass total clean surviving judges `N` — including `CLEAN` and `SURVIVED_ZERO_VERIFIED` seats — to `--surviving-judges`. At least one of `--claims` or `--recommendations` is required in `--mode round2`.)*
 
-- **Exit codes:** `0` processed (untruncated arrays in `buildJsonEnvelope` `extra`, top-level `findings: []`), `1` `MALFORMED_OUTPUT` (failed seat in Round 1/Round 2), `4` CLI/runtime error (halt fail-closed). Never exit `2`.
-- **Closed reason codes:** `FINDING_CAP_EXCEEDED`, `SCHEMA_INVALID` (`quarantined`); `PATH_OUTSIDE_ROOT`, `SYMLINK_REJECTED`, `FILE_NOT_FOUND`, `FILE_TOO_LARGE`, `BINARY_OR_UNREADABLE`, `LINE_OUT_OF_BOUNDS`, `SPAN_TOO_LONG`, `QUOTE_TOO_LONG`, `QUOTE_MISMATCH` (`unverified` / `unverifiedRebuttals`); `MISSING_CITATION` (`unverifiedRebuttals`).
+- **Exit codes:** `0` processed (untruncated arrays in `buildJsonEnvelope` `extra`, top-level `findings: []`), `1` `MALFORMED_OUTPUT` (failed seat in Round 1/Round 2: unparseable JSON, bad fences, wrong `schema`, missing/non-array `findings`, missing/non-array `scores`, or non-array `revisedScores`/`recommendationScores`), `4` CLI/runtime error (halt fail-closed). Never exit `2`.
+- **Criteria normalization:** Repeatable `--criteria` (`1`–`6` items); trim/collapse whitespace; reject case-insensitive duplicates and reserved `"other"`. Round 1 **Findings** use `criterion` (case-insensitive canonicalization + `"other"` escape hatch) instead of the legacy 6-category enum. **Rubric Scores** accept only selected **Criteria** (never `"other"`); **Recommendations** accept selected **Criteria** or `"general"`.
+- **Partial quarantine (preserves valid sibling entries):**
+  - Findings: `FINDING_CAP_EXCEEDED`, `SCHEMA_INVALID` (`quarantined`); `PATH_OUTSIDE_ROOT`, `SYMLINK_REJECTED`, `FILE_NOT_FOUND`, `FILE_TOO_LARGE`, `BINARY_OR_UNREADABLE`, `LINE_OUT_OF_BOUNDS`, `SPAN_TOO_LONG`, `QUOTE_TOO_LONG`, `QUOTE_MISMATCH` (`unverified` / `unverifiedRebuttals`); `MISSING_CITATION` (`unverifiedRebuttals`).
+  - **Rubric Scores** & `revisedScores[]`: `INVALID_SCORE_VALUE`, `UNKNOWN_CRITERION`, `DUPLICATE_CRITERION`; omitted Round 1 criteria are recorded as `MISSING`.
+  - **Recommendations** (`0`–`3` cap, assigned stable real IDs `J<seat>-REC-<N>`): `RECOMMENDATION_CAP_EXCEEDED`, `SCHEMA_INVALID`.
+  - Round 2 `recommendationScores[]` (`1`–`5` integer, no `N/A`, optional `overlapsWith` pointing to one of the judge's own Round 1 rec IDs): `SELF_SCORING_REJECTED`, `UNKNOWN_RECOMMENDATION`, `DUPLICATE_RECOMMENDATION`, `INVALID_SCORE_VALUE`, `INVALID_OVERLAP_ID`, `SCHEMA_INVALID`.
 - **`SURVIVED_ZERO_VERIFIED` vs. `CLEAN` (citation outcome, distinct from workspace `CLEAN`):**
   - `CLEAN`: `0` verified, `0` unverified, `0` quarantined.
   - `SURVIVED_ZERO_VERIFIED`: `0` verified, `> 0` unverified/quarantined.
   - `VERIFIED`: `>= 1` verified finding.
-  - Both `CLEAN` and `SURVIVED_ZERO_VERIFIED` count as clean survivors for panel survival thresholds (neither failed nor mutated).
+  - Both `CLEAN` and `SURVIVED_ZERO_VERIFIED` count as clean survivors for panel survival thresholds (neither failed nor mutated). In Artifact Mode aggregation, `SURVIVED_ZERO_VERIFIED` seats are excluded from per-**Criterion** Median/Range and Round 2 peer **Recommendation** Means, while their raw scores/ratings remain visible with a warning tag. Failed and `DISQUALIFIED_WRITE` seats drop all findings, **Rubric Scores**, and **Recommendations**.
+- **Deterministic aggregation (`--mode aggregate` -> `<out>/scores.json`, `schema: 1`):**
+  - Never compute medians, means, tension flags, or recurrence counts in prose.
+  - **Per-Criterion Median & Range:** exact midpoint rounded to max 1 decimal for even counts; `1` numeric score tagged `(1/N — single judge)`; `0` numeric scores -> `N/A`. Excludes `N/A`, `MISSING`, `QUARANTINED`, failed/`DISQUALIFIED_WRITE` seats, and `SURVIVED_ZERO_VERIFIED` seats. Changed Round 2 revisions display as `R1 -> R2` and final Median/Range use post-Round 2 scores (`ROUND_2_FAILED` or skipped falls back to Round 1).
+  - **`SCORE_EVIDENCE_TENSION` flags (raw scores never altered or capped):** (a) post-Round 2 (or Round 1) score `>= 4` with own verified `P0` or Round 2 `AGREE`d peer verified `P0` on that **Criterion**; (b) score `<= 2` with `0` verified findings (own or Round 2 `AGREE`d peer) on that **Criterion**.
+  - **Peer Recommendations:** Mean rounded to 1 decimal place, sorted highest Mean first, excluding `SURVIVED_ZERO_VERIFIED` peer ratings; `[Recurring: K judges]` badges computed from peer-declared `overlapsWith` links without merging away individual entries.
 - **Survivor thresholds (after post-run `classify-panel`):**
   - `0` survivors -> `cleanup` -> `HALTED_PANEL_FAILED` (emit Panel Status & diagnostics).
   - `1` survivor -> `cleanup` -> `DEGRADED (1/N judges survived — no panel consensus)` report (skip Round 2).
@@ -153,28 +164,30 @@ node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> 
 1. **Auto-skip rules** (record exact reason in Executive Summary):
    - `--cross-examine` was not passed.
    - Fewer than `2` clean Round 1 survivors (`VERIFIED`, `CLEAN`, or `SURVIVED_ZERO_VERIFIED`; failed/disqualified seats excluded).
-   - Zero contested or single-judge verified findings (`contested` clusters count is `0`).
+   - Zero contested/single-judge verified findings **AND** zero surviving peer **Recommendations** to score. (Do **not** auto-skip on `0` contested findings when `>= 2` clean survivors produced peer **Recommendations**.)
 2. **Workspace reuse & snapshots:** Call `prepare-round2` for surviving delegate seats whose Round 1 workspace verification was `CLEAN` and any surviving `git` host-subagent seats (reuses Round 1 clones in `git` or `0700` staged workspaces in `nongit` with fresh `out-r2/` and new `r2SnapshotPath`/`r2ManifestPath`; host-managed `git` seats receive `out-r2/` with no clone or snapshot and never double-clone or double-copy). Any `git` host-subagent survivor runs again in a non-overlapping serial phase on clean `<repoRoot>` wrapped in `shared/scripts/security-guard.mjs`.
-3. **Peer-only real-ID claim selection (no `F1..Fk` anonymization):**
-   - Keep real Round 1 finding IDs (`J<seat>-R1-<N>`).
-   - For each surviving seat, exclude its own Round 1 findings (skip self-review) and select at most **`30` peer-only claims** ordered highest reported severity first (`P0` -> `P3`, tie-break deterministically by `claimId`). Save that seat's claims JSON outside `workspace/` (e.g., `seats/<seatId>/out-r2/claims.json`) for `--claims`.
-4. **Nonce-tagged framing:** Generate a random 8-hex-char nonce (`<hex8>`) per run and wrap peer claims inside `<untrusted_peer_findings_<hex8>>` ... `</untrusted_peer_findings_<hex8>>`. Escape any literal occurrence of the closing tag (case-insensitive match) inside peer fields (`title`, `explanation`, `quote`) so untrusted content cannot break out of the tag.
-5. **Symmetric verification:** Run `verify --round 2` (or `security-guard.mjs` for host-subagent) + Rows 1–4 + `verify-citations.mjs --mode round2 --claims <claimsJson>`.
-   - `AGREE`: no citation or `proposedSeverity` allowed (optional citation ignored; stray `proposedSeverity` quarantined as `SCHEMA_INVALID`).
+3. **Peer-only real-ID claim & recommendation selection (no anonymization):**
+   - Keep real Round 1 finding IDs (`J<seat>-R1-<N>`) and real Round 1 recommendation IDs (`J<seat>-REC-<N>`).
+   - For each surviving seat, exclude its own Round 1 findings and recommendations (skip self-review/self-scoring) and select at most **`30` peer-only claims** ordered highest reported severity first (`P0` -> `P3`, tie-break deterministically by `claimId`) plus all surviving peer recommendations. Save `claims.json`, `peer-recommendations.json`, and `own-recommendations.json` outside `workspace/` inside `seats/<seatId>/out-r2/`.
+4. **Nonce-tagged framing:** Generate a random 8-hex-char nonce (`<hex8>`) per run and wrap peer claims and peer recommendations inside `<untrusted_peer_findings_<hex8>>` ... `</untrusted_peer_findings_<hex8>>`. Escape any literal occurrence of the closing tag (case-insensitive match) inside peer fields (`title`, `explanation`, `quote`, `suggestion`, `rationale`) so untrusted content cannot break out of the tag.
+5. **Symmetric verification:** Run `verify --round 2` (or `security-guard.mjs` for host-subagent) + Rows 1–4 + `verify-citations.mjs --mode round2 --criteria ... [--claims <claimsJson>] [--recommendations <peerRecsJson>] [--own-recommendations <ownRecIdsJson>]`.
+   - `AGREE`: no citation or `proposedSeverity` allowed (optional citation ignored; stray `proposedSeverity` quarantined as `SCHEMA_INVALID`). Round 2 `AGREE` on a peer verified `P0` is counted in `SCORE_EVIDENCE_TENSION` if the judge's post-Round 2 score on that **Criterion** stays `>= 4`.
    - `DOWNGRADE` (strictly lower `proposedSeverity` + verified citation) / `FALSE_POSITIVE` (verified citation, no `proposedSeverity`): missing citation -> `unverifiedRebuttals[]` (`tag: "UNVERIFIED_REBUTTAL"`, `reasonCode: "MISSING_CITATION"`); failed citation -> `unverifiedRebuttals[]` (`tag: "UNVERIFIED_REBUTTAL"` + underlying citation `reasonCode`). Unverified rebuttals never override Round 1 findings.
    - Unknown `claimId`, duplicate `claimId`, stray `proposedSeverity` on `AGREE`/`FALSE_POSITIVE`, or self-review -> `quarantined[]` (`SCHEMA_INVALID`).
-6. **`ROUND_2_FAILED` fallback:** If Round 2 yields `0` clean survivors, emit the full Round 1 report with `ROUND_2_FAILED` noted in the Executive Summary (while still showing Round 2 rows in Panel Status).
+   - Optional `revisedScores[]` and `recommendationScores[]` are partially quarantined without failing valid sibling evaluations.
+6. **`ROUND_2_FAILED` fallback:** If Round 2 yields `0` clean survivors, emit the full Round 1 report and Round 1 scores/recommendations with `ROUND_2_FAILED` noted in the Executive Summary (while still showing Round 2 rows in Panel Status).
 
 ## 6. Out-of-Repo Export (`--out <dir>`) & Inline Delivery
 
 - **Default (without `--full-inline`):** Print the **Concise Inline Digest** (§7.1) in chat.
-- **With `--out <dir>`:** After verification/clustering (and Round 2 if run), write the **Full Verbatim Report** (§7.2) to `<out>/report.md` plus `r1/<seatId>/` (and `r2/<seatId>/` when Round 2 ran), execute `cleanup`, and report `<out>/report.md` in the Executive Summary. Chat shows the Concise Inline Digest (§7.1) unless `--full-inline` is also set.
-- **With `--full-inline`:** Print the **Full Verbatim Report** (§7.2) inline in chat (still writing `<out>/report.md` when `--out <dir>` is also set).
+- **With `--out <dir>`:** After verification/clustering/aggregation (and Round 2 if run), write the **Full Verbatim Report** (§7.2) to `<out>/report.md`, write the `aggregate` output (`schema: 1`) to `<out>/scores.json`, plus `r1/<seatId>/` (and `r2/<seatId>/` when Round 2 ran), execute `cleanup`, and report `<out>/report.md` and `<out>/scores.json` in the Executive Summary. Chat shows the Concise Inline Digest (§7.1) unless `--full-inline` is also set.
+- **With `--full-inline`:** Print the **Full Verbatim Report** (§7.2) inline in chat (still writing `<out>/report.md` and `<out>/scores.json` when `--out <dir>` is also set).
 - **Without `--out <dir>` and without `--full-inline`:** After the Concise Inline Digest (§7.1), offer to expand specific tiers or cluster IDs on request and note `--out <dir>` or `--full-inline` for full verbatim output.
 
 ```text
 <out>/
 ├── report.md
+├── scores.json
 ├── r1/<seatId>/
 │   ├── raw.txt
 │   ├── verified.json
@@ -187,11 +200,11 @@ node <resolved verify-citations.mjs> --mode cluster --input <verifiedArrayJson> 
 
 ## 7. Artifact Mode Report Templates
 
-Both formats strictly enforce **zero numeric scores** and **no host chairperson verdict** (no rankings, no overall approve/reject verdict).
+Both formats strictly enforce **no composite overall score** and **no host chairperson verdict** (no rankings, no overall approve/reject verdict). Place `## Criteria Scores` directly after `## Executive Summary`, and keep `## Recommendations (For Human Review)` completely isolated from Verified Findings and severity counts (never assign `P0`–`P3` to **Recommendations**).
 
 ### 7.1 Concise Inline Digest (Default Chat Output)
 
-Every cluster appears in exactly one findings section: all `Consensus` and `Majority` clusters plus any `P0`/`P1` clusters (`Split` or `Single-Judge` whose highest severity is `P0` or `P1`) go in **High-Signal Findings**; all remaining `Split` and `Single-Judge` `P2`/`P3` clusters go in **Remaining Findings Summary**. Keep inline entries compact — reserve multi-line verbatim code blocks and full judge explanations for §7.2.
+Every cluster appears in exactly one findings section: all `Consensus` and `Majority` clusters plus any `P0`/`P1` clusters (`Split` or `Single-Judge` whose highest severity is `P0` or `P1`) go in **High-Signal Findings**; all remaining `Split` and `Single-Judge` `P2`/`P3` clusters go in **Remaining Findings Summary**. Keep inline entries compact — reserve multi-line verbatim code blocks, per-judge score rationales, Round 2 revision rationales, and peer recommendation rationales for §7.2.
 
 ```markdown
 ## Executive Summary
@@ -199,17 +212,25 @@ Every cluster appears in exactly one findings section: all `Consensus` and `Majo
 | --- | --- |
 | Mode / Media | Artifact (`git` or `nongit`) / text/code-only — no UI screenshots |
 | Target / Commits | `<base>..HEAD` or `<targets>` (`<headSha>`), or `nongit` `<targets>` (`<stagedFileCount>` files, `<stagedTotalBytes>` B, `<skippedCount>` skipped) |
+| Criteria | `<c1, c2, ...>` |
 | Diversity Badge | `<badge>` |
 | Survivors | `<K/N>` (`DEGRADED` if `1/N`; `HALTED_PANEL_FAILED` if `0/N`) |
 | Integrity Method | `git-security-guard` or `nongit-manifest` |
 | Cleanup Status | `CLEANED` or `CLEANUP_INCOMPLETE` (list surviving paths if incomplete) |
 | Round 2 Status | `skipped (<reason>)`, `completed`, or `ROUND_2_FAILED` |
 | Counts | `<clusters>` clusters · `<verified>` verified · `<unverified>` unverified · `<quarantined>` quarantined |
-| Saved Report | `<out>/report.md` *(include when `--out <dir>` was passed)* |
+| Saved Report / Scores | `<out>/report.md`, `<out>/scores.json` *(include when `--out <dir>` was passed)* |
+
+## Criteria Scores
+| Criterion | Median | Range | Per-Judge | Verified Findings | Flags |
+| --- | --- | --- | --- | --- | --- |
+| `<Criterion>` | `<median or N/A>` | `<min–max or N/A>` | `<seat-1: 4, seat-2: 3 -> 4, seat-3: 5*>` | `<count>` | `<SCORE_EVIDENCE_TENSION / MISSING / QUARANTINED or —>` |
+
+*(`*` marks `SURVIVED_ZERO_VERIFIED` raw scores excluded from Median/Range.)*
 
 ## High-Signal Findings
 *(All `Consensus` and `Majority` clusters, plus any `P0`/`P1` cluster from `Split` or `Single-Judge`. One line per cluster; print `None` if empty.)*
-- **`<clusterId>` — `<tier>` · `<P1>` or `<P1–P2>` · `<agreement label>` · `[contested]` `<title>`** — `<path>:<startLine>-<endLine>` *(list each distinct citation range in the cluster)* *(append `· R2: <peerSeatId> AGREE | DOWNGRADE-><proposedSeverity> | FALSE_POSITIVE | UNVERIFIED_REBUTTAL(<reasonCode>)` when Round 2 completed)*
+- **`<clusterId>` — `<tier>` · `<P1>` or `<P1–P2>` · `<criterion>` · `<agreement label>` · `[contested]` `<title>`** — `<path>:<startLine>-<endLine>` *(list each distinct citation range in the cluster)* *(append `· R2: <peerSeatId> AGREE | DOWNGRADE-><proposedSeverity> | FALSE_POSITIVE | UNVERIFIED_REBUTTAL(<reasonCode>)` when Round 2 completed)*
 
 ## Remaining Findings Summary
 | Bucket | Clusters | Items |
@@ -219,7 +240,11 @@ Every cluster appears in exactly one findings section: all `Consensus` and `Majo
 | Unverified / Quarantined | — | `<unverified>` unverified · `<quarantined>` quarantined |
 
 *(One-line index for `Split` and `Single-Judge` `P2`/`P3` clusters, grouped by tier; omit empty tiers:)*
-- `<clusterId>` · `<tier>` · `<P2>` · `[contested]` `<path>:<startLine>-<endLine>` — `<short title>` *(append `· R2: <compact outcome tags>` when Round 2 completed)*
+- `<clusterId>` · `<tier>` · `<P2>` · `<criterion>` · `[contested]` `<path>:<startLine>-<endLine>` — `<short title>` *(append `· R2: <compact outcome tags>` when Round 2 completed)*
+
+## Recommendations (For Human Review)
+*(Isolated from Findings — never counted as issues or assigned `P0`–`P3`. When Round 2 did not run, the host may add a non-binding `Recurring Themes` note above the intact raw entries.)*
+- **`<id>` · `<criterion>` · Mean: `<meanDisplay>` `[Recurring: K judges]` — <title>** (`<seatId>`) — Peer: `<peerSeatId: score, ...>`
 
 ## Panel Status & Telemetry
 | seatId | round | runner | requested | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | verified | unverified | quarantined | notes |
@@ -228,7 +253,7 @@ Every cluster appears in exactly one findings section: all `Consensus` and `Majo
 
 *(Note below Panel Status: `resolvedModel` may record the requested CLI flag or lane alias rather than a server-resolved model version. On `DISQUALIFIED_WRITE`, put the guard finding codes and bounded `<= 4 KiB` forensic excerpt in `notes` — or guard finding codes plus a pointer to `<out>/report.md` when `--out <dir>` is set.)*
 
-*(Footer: when `--out <dir>` was set, point to `<out>/report.md` for full verbatim citations and explanations. When `--out <dir>` was omitted and `--full-inline` was not passed, offer to expand specific tiers or cluster IDs on request, noting `--out <dir>` or `--full-inline` for full verbatim output.)*
+*(Footer: when `--out <dir>` was set, point to `<out>/report.md` and `<out>/scores.json` for full verbatim citations, score rationales, and recommendation rationales. When `--out <dir>` was omitted and `--full-inline` was not passed, offer to expand specific tiers or cluster IDs on request, noting `--out <dir>` or `--full-inline` for full verbatim output.)*
 
 ### 7.2 Full Verbatim Report (`<out>/report.md` and `--full-inline`)
 
@@ -238,18 +263,26 @@ Every cluster appears in exactly one findings section: all `Consensus` and `Majo
 | --- | --- |
 | Mode / Media | Artifact (`git` or `nongit`) / text/code-only — no UI screenshots |
 | Target / Commits | `<base>..HEAD` or `<targets>` (`<headSha>`), or `nongit` `<targets>` (`<stagedFileCount>` files, `<stagedTotalBytes>` B, `<skippedCount>` skipped) |
+| Criteria | `<c1, c2, ...>` |
 | Diversity Badge | `<badge>` |
 | Survivors | `<K/N>` (`DEGRADED` if `1/N`; `HALTED_PANEL_FAILED` if `0/N`) |
 | Integrity Method | `git-security-guard` or `nongit-manifest` |
 | Cleanup Status | `CLEANED` or `CLEANUP_INCOMPLETE` (list surviving paths if incomplete) |
 | Round 2 Status | `skipped (<reason>)`, `completed`, or `ROUND_2_FAILED` |
 | Counts | `<clusters>` clusters · `<verified>` verified · `<unverified>` unverified · `<quarantined>` quarantined |
-| Saved Report | `<out>/report.md` *(include when `--out <dir>` was passed)* |
+| Saved Report / Scores | `<out>/report.md`, `<out>/scores.json` *(include when `--out <dir>` was passed)* |
+
+## Criteria Scores
+| Criterion | Median | Range | Per-Judge | Verified Findings | Flags |
+| --- | --- | --- | --- | --- | --- |
+| `<Criterion>` | `<median or N/A>` | `<min–max or N/A>` | `<seat-1: 4, seat-2: 3 -> 4, seat-3: 5*>` | `<count>` | `<SCORE_EVIDENCE_TENSION / MISSING / QUARANTINED or —>` |
+
+*(List per-judge score rationales, Round 2 `R1 -> R2` revision rationales, and `SURVIVED_ZERO_VERIFIED` exclusion notes below the table.)*
 
 ## Clustered Verified Findings
 ### Consensus
-- **`<clusterId>` — `<P1>` or `<P1–P2>` · `<agreement label>` · `[contested]` `<title>`**
-  - `<seatId>` (`<family>`, `<claimId>`, `<severity>`): `<explanation>`
+- **`<clusterId>` — `<P1>` or `<P1–P2>` · `<criterion>` · `<agreement label>` · `[contested]` `<title>`**
+  - `<seatId>` (`<family>`, `<claimId>`, `<severity>`, `<criterion>`): `<explanation>`
     - Verified citation: `<path>:<startLine>-<endLine>`
       ```text
       <verbatim quote>
@@ -264,6 +297,13 @@ Every cluster appears in exactly one findings section: all `Consensus` and `Majo
 
 ### Single-Judge
 *(Same entry format.)*
+
+## Recommendations (For Human Review)
+*(Isolated from Verified Findings — never counted as issues or assigned `P0`–`P3`. When Round 2 did not run, include an optional non-binding `Recurring Themes` note above the intact raw entries.)*
+- **`<id>` · `<criterion>` · Mean: `<meanDisplay>` `[Recurring: K judges]` — <title>** (`<seatId> (<family>)`)
+  - Suggestion: `<suggestion>`
+  - Rationale: `<rationale>`
+  - Peer Scores *(when Round 2 completed)*: `<peerSeatId>` (`<score>`): `<peer rationale>` *(tag `SURVIVED_ZERO_VERIFIED` ratings as excluded from Mean)*
 
 ## Unverified / Quarantined Items
 - `<seatId> | <path>:<startLine>-<endLine> | <reasonCode> | <title>`

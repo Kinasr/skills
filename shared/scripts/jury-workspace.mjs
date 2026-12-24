@@ -1559,8 +1559,8 @@ export async function prepareRound2Run({
   const { realRoot } = validateRunRoot(runRoot);
   const meta = loadMeta(realRoot);
 
-  if (meta.mode !== 'git' && meta.mode !== 'nongit') {
-    throw new GuardError('INVALID_MODE', 'prepare-round2 is only supported for git and nongit mode runs.', EXIT_CODES.FAIL);
+  if (!VALID_MODES.has(meta.mode)) {
+    throw new GuardError('INVALID_MODE', `prepare-round2 does not support mode "${sanitizeSingleLine(String(meta.mode))}".`, EXIT_CODES.FAIL);
   }
   if (!Array.isArray(seatIds) || seatIds.length === 0) {
     throw new GuardError('INVALID_ARGS', 'At least one --seat <seatId> is required for prepare-round2.');
@@ -1622,6 +1622,25 @@ export async function prepareRound2Run({
     if (wsStat.isSymbolicLink() || !wsStat.isDirectory()) {
       throw new GuardError('INVALID_META', `Seat "${seat.seatId}" workspace must be a real non-symlink directory.`, EXIT_CODES.FAIL);
     }
+    if (meta.mode === 'proposal') {
+      let entries;
+      try {
+        entries = fs.readdirSync(seatWorkspace);
+      } catch (err) {
+        throw new GuardError(
+          'SEAT_NOT_CLEAN',
+          `Proposal seat "${seat.seatId}" workspace could not be inspected: ${err.message}`,
+          EXIT_CODES.FAIL,
+        );
+      }
+      if (entries.length > 0) {
+        throw new GuardError(
+          'SEAT_NOT_CLEAN',
+          `Proposal seat "${seat.seatId}" workspace is not empty and cannot enter Round 2.`,
+          EXIT_CODES.FAIL,
+        );
+      }
+    }
     targetSeats.push({ seat, seatWorkspace, isHostSeat: false });
   }
 
@@ -1642,6 +1661,11 @@ export async function prepareRound2Run({
         seat.r2SnapshotPath = null;
         seat.r2ManifestPath = null;
         seat.r2Status = 'HOST_MANAGED';
+      } else if (meta.mode === 'proposal') {
+        seat.outDirR2 = relOutDirR2;
+        seat.r2SnapshotPath = null;
+        seat.r2ManifestPath = null;
+        seat.r2Status = 'PENDING';
       } else if (meta.mode === 'nongit') {
         const manifest = captureWorkspaceManifest(seatWorkspace);
         const relManifestR2 = path.posix.join('seats', seat.seatId, MANIFEST_R2_FILE_NAME);
@@ -1676,7 +1700,11 @@ export async function prepareRound2Run({
     const cleanupCommand = buildCleanupCommand(realRoot);
     const hostCount = targetSeats.filter((t) => t.isHostSeat).length;
     const nonHostCount = targetSeats.length - hostCount;
-    const kindLabel = meta.mode === 'nongit' ? 'staged workspaces' : 'clones';
+    const kindLabel = meta.mode === 'proposal'
+      ? 'empty workspaces'
+      : meta.mode === 'nongit'
+        ? 'staged workspaces'
+        : 'clones';
     const summary = hostCount === 0
       ? `Prepared Round 2 for ${updatedSummaries.length} seat(s) reusing verified CLEAN ${kindLabel}.`
       : nonHostCount === 0
