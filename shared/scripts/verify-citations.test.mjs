@@ -1605,6 +1605,24 @@ describe('Round 2 revisedScores and peer recommendationScores (Artifact & Propos
     assert.equal(propEnv.status, 'VALIDATED');
     assert.equal(propEnv.counts.revisedScores, 1);
     assert.equal(propEnv.counts.recommendationScores, 1);
+
+    // Reject non-string entries (e.g. recommendation objects) in ownRecommendationIds.
+    const badOwnFile = writeFile(
+      dir,
+      'own-objects.json',
+      JSON.stringify([{ id: 'Jseat-1-REC-1', seatId: 'seat-1' }]),
+    );
+    const badOwnRes = runInProcess([
+      '--mode', 'proposal-round2',
+      '--input', r2File,
+      '--recommendations', peerRecsFile,
+      '--own-recommendations', badOwnFile,
+      '--seat', 'seat-1',
+      '--criteria', 'Security',
+      '--json',
+    ]);
+    assert.equal(badOwnRes.exitCode, EXIT_CODES.ERROR);
+    assert.equal(JSON.parse(badOwnRes.stdout).error.code, 'INVALID_RECOMMENDATIONS');
   });
 });
 
@@ -1623,6 +1641,7 @@ describe('aggregatePanel', () => {
           seatId: 'seat-1',
           family: 'anthropic',
           terminalState: 'VERIFIED',
+          round2TerminalState: 'VERIFIED',
           scores: [
             { criterion: 'Security', score: 4, rationale: 'Initially looked fine.' },
             { criterion: 'Correctness', score: 2, rationale: 'Feels fragile.' },
@@ -1647,6 +1666,7 @@ describe('aggregatePanel', () => {
           seatId: 'seat-2',
           family: 'openai',
           terminalState: 'VERIFIED',
+          round2TerminalState: 'VERIFIED',
           scores: [
             { criterion: 'Security', score: 3, rationale: 'Moderate concern.' },
             { criterion: 'Correctness', score: 5, rationale: 'Solid.' },
@@ -1671,6 +1691,7 @@ describe('aggregatePanel', () => {
           seatId: 'seat-3',
           family: 'google',
           terminalState: 'SURVIVED_ZERO_VERIFIED',
+          round2TerminalState: 'SURVIVED_ZERO_VERIFIED',
           scores: [
             { criterion: 'Security', score: 5, rationale: 'Zero verified citations.' },
             { criterion: 'Correctness', score: 5, rationale: 'Zero verified citations.' },
@@ -1749,6 +1770,7 @@ describe('aggregatePanel', () => {
         {
           seatId: 'seat-1',
           terminalState: 'CLEAN',
+          round2TerminalState: 'VERIFIED',
           scores: [{ criterion: 'Security', score: 4, rationale: 'Missed peer P0 in R1.' }],
           verifiedFindings: [],
           round2Evaluations: [{ claimId: 'Jseat-2-R1-1', verdict: 'AGREE' }],
@@ -1756,6 +1778,7 @@ describe('aggregatePanel', () => {
         {
           seatId: 'seat-2',
           terminalState: 'VERIFIED',
+          round2TerminalState: 'CLEAN',
           scores: [{ criterion: 'Security', score: 'N/A', rationale: 'Unsure.' }],
           verifiedFindings: [{ id: 'Jseat-2-R1-1', severity: 'P0', criterion: 'Security' }],
         },
@@ -1812,5 +1835,145 @@ describe('aggregatePanel', () => {
     assert.equal(out.criteriaScores[0].flags.length, 0);
     assert.equal(out.criteriaScores[0].verifiedFindingsCount, undefined);
     assert.equal(out.recommendations[0].meanDisplay, 'N/A');
+  });
+
+  it('rejects unrecognized keys and missing round2TerminalState with R2 data, ignores DISQUALIFIED_WRITE and SURVIVED_ZERO_VERIFIED R2 revisions, and maps real round1/round2 CLI outputs', () => {
+    // Unrecognized key (e.g. forwarding raw verifier key "verified" instead of "verifiedFindings") fails closed.
+    assert.throws(
+      () => aggregatePanel({
+        schema: 1,
+        mode: 'git',
+        criteria: ['Security'],
+        round2Status: 'skipped',
+        seats: [{ seatId: 'seat-1', terminalState: 'VERIFIED', scores: [], verified: [] }],
+      }),
+      (err) => err.code === 'INVALID_ARGS' && err.exitCode === EXIT_CODES.ERROR,
+    );
+
+    // Missing round2TerminalState alongside non-empty Round 2 data fails closed.
+    assert.throws(
+      () => aggregatePanel({
+        schema: 1,
+        mode: 'git',
+        criteria: ['Security'],
+        round2Status: 'completed',
+        seats: [{
+          seatId: 'seat-1',
+          terminalState: 'VERIFIED',
+          scores: [{ criterion: 'Security', score: 4, rationale: 'R1.' }],
+          round2RevisedScores: [{ criterion: 'Security', score: 1, rationale: 'Missing R2 status.' }],
+        }],
+      }),
+      (err) => err.code === 'INVALID_ARGS' && err.exitCode === EXIT_CODES.ERROR,
+    );
+
+    // DISQUALIFIED_WRITE or SURVIVED_ZERO_VERIFIED in Round 2 keeps Round 1 scores and excludes R2 ratings.
+    const r2Guards = aggregatePanel({
+      schema: 1,
+      mode: 'git',
+      criteria: ['Security'],
+      round2Status: 'completed',
+      seats: [
+        {
+          seatId: 'seat-1',
+          terminalState: 'VERIFIED',
+          round2TerminalState: 'DISQUALIFIED_WRITE',
+          scores: [{ criterion: 'Security', score: 4, rationale: 'R1 clean.' }],
+          round2RevisedScores: [{ criterion: 'Security', score: 1, rationale: 'Drop.' }],
+          recommendations: [{ id: 'Jseat-1-REC-1', title: 'R1 rec', criterion: 'Security', suggestion: 'Keep.', rationale: 'Ok.' }],
+        },
+        {
+          seatId: 'seat-2',
+          terminalState: 'VERIFIED',
+          round2TerminalState: 'SURVIVED_ZERO_VERIFIED',
+          scores: [{ criterion: 'Security', score: 3, rationale: 'R1 clean.' }],
+          round2RevisedScores: [{ criterion: 'Security', score: 1, rationale: 'Drop unverified R2.' }],
+          round2RecommendationScores: [{ recId: 'Jseat-1-REC-1', score: 5, rationale: 'Excluded.' }],
+        },
+      ],
+    });
+    assert.equal(r2Guards.criteriaScores[0].perJudge[0].finalScore, 4);
+    assert.equal(r2Guards.criteriaScores[0].perJudge[1].finalScore, 3);
+    assert.equal(r2Guards.criteriaScores[0].median, 3.5);
+    assert.equal(r2Guards.recommendations[0].meanDisplay, 'N/A');
+
+    // Full CLI pipeline: round1 -> round2 (0 claims, omitted --max-findings) -> aggregate using documented mapping.
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const ok = true;\n');
+    const s1File = writeFile(dir, 's1-r1.json', JSON.stringify({
+      schema: 1,
+      scores: [{ criterion: 'Security', score: 4, rationale: 'Clean.' }],
+      findings: [{
+        severity: 'P0',
+        criterion: 'Security',
+        title: 'Issue',
+        explanation: 'Detail.',
+        citation: { path: 'src/a.mjs', startLine: 1, endLine: 1, quote: 'const ok = true;' },
+      }],
+      recommendations: [{ title: 'Rec 1', criterion: 'Security', suggestion: 'Do X.', rationale: 'Helps.' }],
+    }));
+    const s2File = writeFile(dir, 's2-r1.json', JSON.stringify({
+      schema: 1,
+      scores: [{ criterion: 'Security', score: 3, rationale: 'Fair.' }],
+      findings: [],
+      recommendations: [{ title: 'Rec 2', criterion: 'general', suggestion: 'Do Y.', rationale: 'Helps.' }],
+    }));
+    const r1s1 = JSON.parse(runInProcess(['--mode', 'round1', '--root', dir, '--input', s1File, '--seat', 'seat-1', '--criteria', 'Security', '--json']).stdout);
+    const r1s2 = JSON.parse(runInProcess(['--mode', 'round1', '--root', dir, '--input', s2File, '--seat', 'seat-2', '--criteria', 'Security', '--json']).stdout);
+    const peerRecsFile = writeFile(dir, 'peer-recs.json', JSON.stringify(r1s1.recommendations.map((r) => ({ id: r.id, seatId: r.seatId }))));
+    const ownRecsFile = writeFile(dir, 'own-recs.json', JSON.stringify(r1s2.recommendations.map((r) => r.id)));
+    const s2r2File = writeFile(dir, 's2-r2.json', JSON.stringify({
+      schema: 1,
+      revisedScores: [{ criterion: 'Security', score: 2, rationale: 'Re-evaluated.' }],
+      recommendationScores: [{ recId: 'Jseat-1-REC-1', score: 5, rationale: 'Great.', overlapsWith: 'Jseat-2-REC-1' }],
+    }));
+    const r2s2 = JSON.parse(runInProcess(['--mode', 'round2', '--root', dir, '--input', s2r2File, '--seat', 'seat-2', '--criteria', 'Security', '--recommendations', peerRecsFile, '--own-recommendations', ownRecsFile, '--json']).stdout);
+    const aggFile = writeFile(dir, 'agg-in.json', JSON.stringify({
+      schema: 1,
+      mode: 'git',
+      criteria: ['Security'],
+      round2Status: 'completed',
+      round1Claims: r1s1.verified.map((f, idx) => ({ id: `Jseat-1-R1-${idx + 1}`, severity: f.severity, criterion: f.criterion })),
+      seats: [
+        {
+          seatId: 'seat-1',
+          terminalState: r1s1.status,
+          round2TerminalState: 'CLEAN',
+          scores: r1s1.scores,
+          quarantinedScores: r1s1.quarantinedScores,
+          scoresByCriterion: r1s1.scoresByCriterion,
+          verifiedFindings: r1s1.verified.map((f, idx) => ({ ...f, id: `Jseat-1-R1-${idx + 1}` })),
+          recommendations: r1s1.recommendations,
+        },
+        {
+          seatId: 'seat-2',
+          terminalState: r1s2.status,
+          round2TerminalState: r2s2.status,
+          scores: r1s2.scores,
+          quarantinedScores: r1s2.quarantinedScores,
+          scoresByCriterion: r1s2.scoresByCriterion,
+          verifiedFindings: r1s2.verified,
+          recommendations: r1s2.recommendations,
+          round2RevisedScores: r2s2.revisedScores,
+          round2Evaluations: r2s2.evaluations,
+          round2RecommendationScores: r2s2.recommendationScores,
+        },
+      ],
+    }));
+    const aggRes = runInProcess(['--mode', 'aggregate', '--input', aggFile, '--json']);
+    assert.equal(aggRes.exitCode, EXIT_CODES.OK);
+    const aggOut = JSON.parse(aggRes.stdout);
+    assert.equal(aggOut.criteriaScores[0].median, 3);
+    assert.equal(aggOut.criteriaScores[0].perJudge[1].display, '3 -> 2');
+    assert.equal(aggOut.criteriaScores[0].flags.length, 2);
+    assert.deepEqual(
+      aggOut.criteriaScores[0].flags.map((f) => [f.seatId, f.kind]),
+      [
+        ['seat-1', 'HIGH_SCORE_WITH_P0'],
+        ['seat-2', 'LOW_SCORE_ZERO_FINDINGS'],
+      ],
+    );
+    assert.equal(aggOut.recommendations[0].meanDisplay, '5.0');
+    assert.equal(aggOut.recommendations[0].recurringBadge, '[Recurring: 2 judges]');
   });
 });

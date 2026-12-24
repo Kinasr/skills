@@ -31,12 +31,13 @@ Proposal Mode (`--proposal`) stress-tests a raw Idea Brief inside empty temporar
 1. **Auto-skip rules** (record exact reason in Executive Summary):
    - `--cross-examine` was not passed.
    - Fewer than `2` clean Round 1 survivors (failed/`DISQUALIFIED_WRITE`/`MALFORMED_OUTPUT` seats excluded).
+   - Zero surviving Round 1 **Recommendations** exist across the panel (Proposal Mode Round 2 evaluates peer recommendations only).
 2. **Reuse empty workspaces:** Run:
    ```text
    node <resolved jury-workspace.mjs> prepare-round2 --run-root <runRoot> --seat <seatId> [--seat <seatId>...] --json
    ```
-   Reuses verified `CLEAN` empty Round 1 workspaces after confirming they are still real non-symlink empty directories (otherwise fails closed with `SEAT_NOT_CLEAN`) and creates `seats/<seatId>/out-r2/`.
-3. **Peer-only dispatch:** For each surviving seat, build `out-r2/peer-recommendations.json` (all surviving Round 1 `J<seat>-REC-<N>` entries excluding that seat's own) and `out-r2/own-recommendations.json` (that seat's own Round 1 recommendation IDs). Wrap peer recommendations inside a per-run random `<untrusted_peer_findings_<hex8>>` ... `</untrusted_peer_findings_<hex8>>` nonce tag (escaping any literal closing tag, case-insensitive, inside untrusted fields) and dispatch the Proposal Mode Round 2 prompt from `./judge-schema.md`. Save replies verbatim to `out-r2/raw.txt`.
+   Reuses verified `CLEAN` empty Round 1 workspaces after confirming they are still real non-symlink empty directories (fails closed with `SEAT_NOT_CLEAN` for non-empty/unreadable dirs or non-`CLEAN` `r1Status`, `INVALID_META` for symlinks/non-dirs or run-root escapes, and `SEAT_WORKSPACE_MISSING` for missing dirs) and creates `seats/<seatId>/out-r2/`.
+3. **Peer-only dispatch:** For each surviving seat, build `out-r2/peer-recommendations.json` (array of `{ "id": "J<seat>-REC-<N>", "seatId": "<seatId>" }` for all surviving Round 1 entries excluding that seat's own) and `out-r2/own-recommendations.json` (array of ID strings `["J<seat>-REC-<N>", ...]` for that seat's own Round 1 entries). Wrap peer recommendations inside a per-run random `<untrusted_peer_findings_<hex8>>` ... `</untrusted_peer_findings_<hex8>>` nonce tag (escaping any literal closing tag, case-insensitive, inside untrusted fields) and dispatch the Proposal Mode Round 2 prompt from `./judge-schema.md`. Save replies verbatim to `out-r2/raw.txt`.
 4. **Verify integrity & validate JSON:** Run `jury-workspace.mjs verify --run-root <runRoot> --seat <seatId> --round 2 --json` (verifies `workspace/` remains empty) + Rows 1–4, then:
    ```text
    node <resolved verify-citations.mjs> --mode proposal-round2 --input <outDirR2>/raw.txt --seat <seatId> --criteria <c1> [--criteria <c2>...] --recommendations <outDirR2>/peer-recommendations.json --own-recommendations <outDirR2>/own-recommendations.json --json
@@ -46,7 +47,10 @@ Proposal Mode (`--proposal`) stress-tests a raw Idea Brief inside empty temporar
 
 ## 3. Deterministic Aggregation, Export & Cleanup
 
-1. **Aggregate deterministically:** Build an aggregate input JSON (`schema: 1`, `mode: "proposal"`, `criteria[]`, `round2Status: "skipped" | "completed" | "ROUND_2_FAILED"`, `seats[]`) and run:
+1. **Aggregate deterministically:** Build an aggregate input JSON matching the strict schema (unrecognized keys fail closed with exit `4`):
+   - Top-level: `{ "schema": 1, "mode": "proposal", "criteria": string[], "round2Status": "skipped"|"completed"|"ROUND_2_FAILED", "seats": SeatInput[] }`.
+   - Each `SeatInput`: `seatId`, `family`, `terminalState` (`"VALIDATED"` survives; others discarded), `scores`, `quarantinedScores`, `scoresByCriterion`, `recommendations`, and optional Round 2 fields: `round2TerminalState` (explicitly required whenever `round2Status === "completed"` and any R2 field is non-empty), `round2RevisedScores` (from R2 `revisedScores`), `round2RecommendationScores` (from R2 `recommendationScores`).
+   Run:
    ```text
    node <resolved verify-citations.mjs> --mode aggregate --input <aggregateInputJson> --json
    ```

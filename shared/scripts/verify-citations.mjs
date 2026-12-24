@@ -74,6 +74,35 @@ const SURVIVING_SEAT_STATES = new Set([
 ]);
 const VALID_AGGREGATE_MODES = new Set(['git', 'nongit', 'proposal']);
 const VALID_ROUND2_STATUSES = new Set(['skipped', 'completed', 'ROUND_2_FAILED']);
+const ALLOWED_AGGREGATE_TOP_KEYS = new Set([
+  'schema',
+  'mode',
+  'criteria',
+  'round2Status',
+  'round1Claims',
+  'seats',
+]);
+const ALLOWED_AGGREGATE_SEAT_KEYS = new Set([
+  'seatId',
+  'family',
+  'terminalState',
+  'scores',
+  'quarantinedScores',
+  'scoresByCriterion',
+  'verifiedFindings',
+  'recommendations',
+  'round2TerminalState',
+  'round2RevisedScores',
+  'round2Evaluations',
+  'round2AgreedP0Criteria',
+  'round2RecommendationScores',
+]);
+const ROUND2_SEAT_DATA_KEYS = Object.freeze([
+  'round2RevisedScores',
+  'round2Evaluations',
+  'round2RecommendationScores',
+  'round2AgreedP0Criteria',
+]);
 
 const JSON_FENCE_OPEN_REGEX = /^```json[ \t]*$/gm;
 const JSON_FENCE_BLOCK_REGEX = /^```json[ \t]*\n([\s\S]*?)\n```[ \t]*$/gm;
@@ -469,10 +498,18 @@ function validateRecommendationScores(
 
   const ownRecIdsProvided = ownRecommendationIds !== undefined && ownRecommendationIds !== null;
   let ownRecIdsSet = new Set();
-  if (ownRecommendationIds instanceof Set) {
-    ownRecIdsSet = new Set([...ownRecommendationIds].filter((id) => isNonEmptyString(id)).map((id) => id.trim()));
-  } else if (Array.isArray(ownRecommendationIds)) {
-    ownRecIdsSet = new Set(ownRecommendationIds.filter((id) => isNonEmptyString(id)).map((id) => id.trim()));
+  if (ownRecommendationIds instanceof Set || Array.isArray(ownRecommendationIds)) {
+    const items = ownRecommendationIds instanceof Set ? [...ownRecommendationIds] : ownRecommendationIds;
+    for (let i = 0; i < items.length; i += 1) {
+      if (!isNonEmptyString(items[i])) {
+        throw new GuardError(
+          'INVALID_RECOMMENDATIONS',
+          `ownRecommendationIds entry at index ${i} must be a non-empty string ID, got ${JSON.stringify(items[i])}.`,
+          EXIT_CODES.ERROR,
+        );
+      }
+      ownRecIdsSet.add(items[i].trim());
+    }
   } else if (ownRecIdsProvided) {
     throw new GuardError(
       'INVALID_RECOMMENDATIONS',
@@ -1756,6 +1793,15 @@ export function aggregatePanel(input) {
   if (!Array.isArray(input.seats)) {
     throw malformedError('Aggregate input must include a "seats" array.');
   }
+  for (const key of Object.keys(input)) {
+    if (!ALLOWED_AGGREGATE_TOP_KEYS.has(key)) {
+      throw new GuardError(
+        'INVALID_ARGS',
+        `Unrecognized top-level field "${sanitizeSingleLine(key)}" in aggregate input. Allowed: ${[...ALLOWED_AGGREGATE_TOP_KEYS].join(', ')}.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+  }
 
   const normalizedCriteria = normalizeCriteria(input.criteria);
   const { criteria, lookup } = normalizedCriteria;
@@ -1770,6 +1816,15 @@ export function aggregatePanel(input) {
     if (!isPlainObject(seat) || !isNonEmptyString(seat.seatId)) {
       throw malformedError(`Aggregate seat at index ${i} must be an object with a non-empty seatId.`);
     }
+    for (const key of Object.keys(seat)) {
+      if (!ALLOWED_AGGREGATE_SEAT_KEYS.has(key)) {
+        throw new GuardError(
+          'INVALID_ARGS',
+          `Unrecognized field "${sanitizeSingleLine(key)}" on aggregate seat "${sanitizeSingleLine(seat.seatId)}". Allowed: ${[...ALLOWED_AGGREGATE_SEAT_KEYS].join(', ')}.`,
+          EXIT_CODES.ERROR,
+        );
+      }
+    }
     const sid = seat.seatId.trim();
     if (seenSeats.has(sid)) {
       throw new GuardError(
@@ -1780,8 +1835,26 @@ export function aggregatePanel(input) {
     }
     seenSeats.add(sid);
     const terminalState = isNonEmptyString(seat.terminalState) ? seat.terminalState.trim() : 'FAILED';
+    const r2TerminalState =
+      seat.round2TerminalState === undefined || seat.round2TerminalState === null
+        ? null
+        : isNonEmptyString(seat.round2TerminalState)
+          ? seat.round2TerminalState.trim()
+          : 'FAILED';
+    if (round2Status === 'completed' && r2TerminalState === null) {
+      const hasR2Data = ROUND2_SEAT_DATA_KEYS.some(
+        (key) => Array.isArray(seat[key]) && seat[key].length > 0,
+      );
+      if (hasR2Data) {
+        throw new GuardError(
+          'INVALID_ARGS',
+          `Seat "${sid}" includes Round 2 data without an explicit round2TerminalState.`,
+          EXIT_CODES.ERROR,
+        );
+      }
+    }
     if (SURVIVING_SEAT_STATES.has(terminalState)) {
-      survivingSeats.push({ ...seat, seatId: sid, terminalState });
+      survivingSeats.push({ ...seat, seatId: sid, terminalState, round2TerminalState: r2TerminalState });
     } else {
       discardedSeats.push({ seatId: sid, terminalState });
     }
@@ -1817,9 +1890,8 @@ export function aggregatePanel(input) {
 
   const isSeatR2Clean = (seat) =>
     round2Status === 'completed' &&
-    (seat.round2TerminalState === undefined ||
-      seat.round2TerminalState === null ||
-      SURVIVING_SEAT_STATES.has(seat.round2TerminalState));
+    typeof seat.round2TerminalState === 'string' &&
+    SURVIVING_SEAT_STATES.has(seat.round2TerminalState);
 
   const criteriaScores = [];
   for (const criterion of criteria) {
@@ -1881,13 +1953,15 @@ export function aggregatePanel(input) {
         }
       }
 
-      // Optional Round 2 score revision overlay.
+      // Optional Round 2 score revision overlay (excluded if Round 2 ended SURVIVED_ZERO_VERIFIED in Artifact Mode).
       const r2Clean = isSeatR2Clean(seat);
+      const applyR2Revision =
+        r2Clean && !(isArtifactMode && seat.round2TerminalState === 'SURVIVED_ZERO_VERIFIED');
       let revised = false;
       let r2Score = null;
       let r2Status = null;
       let r2Rationale = null;
-      if (r2Clean && Array.isArray(seat.round2RevisedScores)) {
+      if (applyR2Revision && Array.isArray(seat.round2RevisedScores)) {
         const revHit = seat.round2RevisedScores.find(
           (s) =>
             isPlainObject(s) &&
