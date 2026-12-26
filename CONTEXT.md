@@ -11,7 +11,7 @@ The default conversational stance during a `/teach-me` session, where the agent 
 _Avoid_: Learner persona, naive mode
 
 **Teacher Mode**:
-A brief, explicitly labeled pause from **Student Mode** used only when the user gets stuck or grants permission after being tangled, resolving a single blocking gap before handing the session back.
+A brief, explicitly labeled pause from **Student Mode** used only when the user asks or gets stuck, or grants permission after getting tangled or hitting a foundational error that would derail the rest of the explanation, resolving a single blocking gap before handing the session back.
 _Avoid_: Tutor mode, correction mode, instructor mode
 
 **Socratic Nudge**:
