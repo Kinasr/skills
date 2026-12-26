@@ -1,10 +1,10 @@
 # Kinasr Skills (`kinasr-skills`)
 
-Guardrail and review companion skills for AI coding agents, designed to run alongside [`mattpocock/skills`](https://github.com/mattpocock/skills).
+Guardrail, review, and learning companion skills for AI coding agents, designed to run alongside [`mattpocock/skills`](https://github.com/mattpocock/skills).
 
 ## Scope
 
-`kinasr-skills` complements `mattpocock/skills` rather than duplicating its workflow orchestration, setup, triage, or ticket-slicing skills. Shipped and planned skills here focus on security guardrails, PR landing/review-fix loops, structured debate, cross-model jury review, and guardrailed optimization.
+`kinasr-skills` complements `mattpocock/skills` rather than duplicating its workflow orchestration, setup, triage, or ticket-slicing skills. Shipped and planned skills here focus on security guardrails, PR landing/review-fix loops, structured debate, cross-model jury review, guardrailed optimization, and learn-by-teaching study sessions.
 
 - **Zero symlinks:** Whole-plugin layout (`skills/` plus sibling `shared/references/`, `shared/scripts/`, and `shared/templates/`) with zero symlinks, compatible with macOS, Linux, and Windows checkouts.
 - **Explicit user control:** Skills declare `disable-model-invocation: true`, never auto-invoke sibling skills, and require explicit user confirmation on external mutations.
@@ -22,6 +22,7 @@ Guardrail and review companion skills for AI coding agents, designed to run alon
 | `/debate` | Shipped ([#57](https://github.com/Kinasr/skills/issues/57)) | Three-bucket grilling escape hatch via bounded cross-model Devil's Advocate / YAGNI debate ([`skills/debate/SKILL.md`](skills/debate/SKILL.md)). |
 | `/jury` | Shipped ([#44](https://github.com/Kinasr/skills/issues/44), [#71](https://github.com/Kinasr/skills/issues/71)) | Cross-model review panel with verified citations for clean git artifacts, non-git directories/files (`nongit` staging), and raw proposals ([`skills/jury/SKILL.md`](skills/jury/SKILL.md), [`shared/scripts/verify-citations.mjs`](shared/scripts/verify-citations.mjs), [`shared/scripts/jury-workspace.mjs`](shared/scripts/jury-workspace.mjs), [design spec](docs/designs/jury.md)). |
 | `/hill-climb` | Shipped ([#45](https://github.com/Kinasr/skills/issues/45)) | Guardrailed quantitative optimization loop in an isolated worktree; UI Mode deferred to v1.1 ([`skills/hill-climb/SKILL.md`](skills/hill-climb/SKILL.md), [`shared/scripts/hill-climb-gate.mjs`](shared/scripts/hill-climb-gate.mjs), [design spec](docs/designs/hill-climb.md)). |
+| `/teach-me` | Shipped | Read-only learn-by-teaching study companion: stays in Student Mode, uses Socratic Nudges instead of direct corrections, pauses briefly in Teacher Mode when stuck, and ends with a structured Session Conclusion ([`skills/teach-me/SKILL.md`](skills/teach-me/SKILL.md)). |
 
 ---
 
@@ -76,7 +77,7 @@ Move any `CLAUDE.md` content into `AGENTS.md`, delete `CLAUDE.md`, run `setup-ma
 agy plugin install https://github.com/Kinasr/skills
 ```
 
-Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate`, `/kinasr-skills:go-ahead`, `/kinasr-skills:hill-climb`, `/kinasr-skills:jury`, and `/kinasr-skills:land`).
+Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinasr-skills:debate`, `/kinasr-skills:go-ahead`, `/kinasr-skills:hill-climb`, `/kinasr-skills:jury`, `/kinasr-skills:land`, and `/kinasr-skills:teach-me`).
 
 ### Antigravity App (Manual Folder Copy)
 
@@ -120,7 +121,7 @@ Rules:
    - Required:
      - `Node.js >= 20` (`node -v`) and `Git >= 2.31` (`git --version`).
      - Authenticated `gh` CLI (`gh auth status`; note local-plan `go-ahead`, offline `/jury`, and `/hill-climb` can still run without it, while GitHub issue/PR workflows and `/land` require it).
-     - Whole-plugin `Kinasr/skills` (`>= 0.7.0`) installed with all 5 skills (`go-ahead`, `land`, `debate`, `jury`, `hill-climb`) and a sibling `shared/` directory. Also scan `~/.claude/skills`, `~/.agents/skills`, and `~/.gemini/config/skills` for leftover/shadowed v0.6.0 `kinasr-skills` copies (`setup-flow`, `triage`, `to-tickets`, `handoff`, `autopilot`, `implement`, `backlog-audit`, or standalone `go-ahead`): verify provenance first (inspect `SKILL.md` for legacy Kinasr markers such as `ready:direct`, `.agents/work-tracking.md`, or `/kinasr-skills:`, or check symlink targets), mark valid upstream `mattpocock/skills` copies `OK`, and report only legacy Kinasr copies as `Warn (Optional)` with a cleanup hint.
+     - Whole-plugin `Kinasr/skills` (`>= 0.7.0`) installed with all 6 skills (`go-ahead`, `land`, `debate`, `jury`, `hill-climb`, `teach-me`) and a sibling `shared/` directory. Also scan `~/.claude/skills`, `~/.agents/skills`, and `~/.gemini/config/skills` for leftover/shadowed v0.6.0 `kinasr-skills` copies (`setup-flow`, `triage`, `to-tickets`, `handoff`, `autopilot`, `implement`, `backlog-audit`, or standalone `go-ahead`): verify provenance first (inspect `SKILL.md` for legacy Kinasr markers such as `ready:direct`, `.agents/work-tracking.md`, or `/kinasr-skills:`, or check symlink targets), mark valid upstream `mattpocock/skills` copies `OK`, and report only legacy Kinasr copies as `Warn (Optional)` with a cleanup hint.
      - `amElnagdy/delegate-skills`: `delegate-setup` skill + global fleet config at `$XDG_CONFIG_HOME/delegate-skills/config.json` (or `~/.config/delegate-skills/config.json`), plus at least one installed `*-delegate` CLI with working auth (`claude auth status` [note: inside a restricted macOS sandbox, `loggedIn: false` may be a Keychain false negative—verify outside the sandbox or confirm with the user], `codex login status` [writes to stderr], `agy models`, or `opencode auth list` [exits 0 even when logged out; check for an active stored entry]).
    - Optional (`Warn (Optional)` if missing, with install hint):
      - A planner kit: `mattpocock/skills` (https://github.com/mattpocock/skills) or `EGM` (`egm-lite`, `egm-brainstorm`, `egm-review`) — pick one planning chain per feature and never mix mid-feature.
@@ -371,6 +372,17 @@ Run `/hill-climb` for quantitative optimization against an objective numeric met
 ```sh
 node shared/scripts/hill-climb-gate.mjs init --direction min --bench-cmd "node bench.mjs" --guardrail-cmd "node --test" --freeze bench.mjs --freeze test
 ```
+
+---
+
+## `/teach-me`
+
+User-invoked (`disable-model-invocation: true`), read-only study companion where you explain a topic and the agent genuinely plays a curious student ([`skills/teach-me/SKILL.md`](skills/teach-me/SKILL.md)). Vocabulary definitions live in [`CONTEXT.md`](CONTEXT.md).
+
+- **Inputs & flags (all optional):** `[topic]` (starts straight in Student Mode, or prompts briefly if omitted), `--ref <path>` (file, directory, code, or pasted notes bounding scope and factual checks; halts cleanly if an explicit path is unreadable), and `--level <beginner|peer|skeptic>` (default `beginner`).
+- **Modes & nudges:** Stays in **Student Mode** asking one focused question per turn inside your own vocabulary (no empty praise, no unsolicited tangents). Probes mistakes with up to two **Socratic Nudge** angles rather than correcting directly, switching to a labeled **Teacher Mode** only when you ask, get stuck, or confirm after being tangled — then hands control straight back to Student Mode.
+- **Session Conclusion (on request only):** Delivers five fixed sections when you wrap up — overall readiness (two `1–5` ratings: mental model clarity and explanation quality), strengths, misconceptions split into self-corrected vs. uncaught (with corrections), Teacher Mode gaps, and `1–2` next study steps (including uncovered `--ref` areas when active).
+- **Language & read-only behavior:** Matches your session language and dialect automatically while keeping technical terms intact. Runs strictly in chat with zero file writes unless you explicitly ask to save the report at the end of the session.
 
 ---
 

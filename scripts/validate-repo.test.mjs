@@ -146,6 +146,14 @@ describe('positive assertions', () => {
     assert.equal(cli.stderr, '');
   });
 
+  it('passes validateSkillDir and CLI line budget on live skills/teach-me', () => {
+    const teachMeDir = path.resolve(THIS_DIR, '..', 'skills', 'teach-me');
+    assert.equal(validateSkillDir(teachMeDir).skillName, 'teach-me');
+    const cli = runCli(['--skill-dir', teachMeDir, '--warn-skill-lines', '120']);
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.equal(cli.stderr, '');
+  });
+
   it('passes --allow-missing-skills with absent skills/ and absent shared/', () => {
     const root = makeTempDir('allow-missing-');
     createValidManifests(root);
@@ -418,6 +426,15 @@ describe('path boundary, PLANNER_TERMS, --warn-skill-lines, and CLI assertions',
     createSkill(path.join(missingHillClimb, 'skills'), 'debate');
     createSkill(path.join(missingHillClimb, 'skills'), 'jury');
     assert.throws(() => validateRepo(missingHillClimb), /Missing required skill directory: skills\/hill-climb/);
+
+    const missingTeachMe = makeTempDir('missing-teach-me-');
+    createValidManifests(missingTeachMe);
+    createSkill(path.join(missingTeachMe, 'skills'), 'go-ahead');
+    createSkill(path.join(missingTeachMe, 'skills'), 'land');
+    createSkill(path.join(missingTeachMe, 'skills'), 'debate');
+    createSkill(path.join(missingTeachMe, 'skills'), 'jury');
+    createSkill(path.join(missingTeachMe, 'skills'), 'hill-climb');
+    assert.throws(() => validateRepo(missingTeachMe), /Missing required skill directory: skills\/teach-me/);
 
     const sharedFile = createFullValidRepo(makeTempDir('shared-file-'), { withShared: false });
     writeFile(path.join(sharedFile, 'shared'), 'not a dir');
