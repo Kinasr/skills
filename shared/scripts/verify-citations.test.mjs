@@ -7,13 +7,23 @@ import { afterEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
+  ARTIFACT_DEFAULT_CRITERIA,
+  COMMON_EXTRA_CRITERIA,
   DEFAULT_MAX_INPUT_BYTES,
+  MAX_CRITERIA,
   MAX_QUOTE_LENGTH,
+  MAX_RECOMMENDATIONS,
   MAX_ROUND2_CLAIMS,
+  MIN_CRITERIA,
+  PROPOSAL_DEFAULT_CRITERIA,
+  aggregatePanel,
   clusterFindings,
   extractJsonEnvelope,
+  normalizeCriteria,
   runCli,
   verifyCitation,
+  verifyProposalRound1Output,
+  verifyProposalRound2Output,
   verifyRound1Output,
   verifyRound2Output,
 } from './verify-citations.mjs';
@@ -71,7 +81,7 @@ function runSubprocess(argv) {
 function makeFinding(overrides = {}) {
   return {
     severity: 'P1',
-    category: 'bug',
+    criterion: 'Correctness',
     title: 'Sample bug finding',
     explanation: 'Concrete explanation of the defect.',
     citation: {
@@ -104,7 +114,7 @@ describe('extractJsonEnvelope', () => {
       findings: [
         {
           severity: 'P2',
-          category: 'bug',
+          criterion: 'Correctness',
           title: 'Uses ```inline``` ticks',
           explanation: 'Check fence parsing when ```js``` appears inside a JSON string.',
           citation: { path: 'src/a.mjs', startLine: 1, endLine: 1, quote: 'const x = 1;' },
@@ -505,6 +515,7 @@ describe('verifyRound1Output', () => {
     const res = verifyRound1Output(
       {
         schema: 1,
+        scores: [],
         findings: [
           // Index 0: bad severity AND bad path -> SCHEMA_INVALID (Schema before Citation).
           makeFinding({
@@ -520,7 +531,7 @@ describe('verifyRound1Output', () => {
         ],
       },
       dir,
-      { maxFindings: 2, seatId: 'seat-1' },
+      { maxFindings: 2, seatId: 'seat-1', criteria: ['Correctness'] },
     );
 
     assert.equal(res.counts.totalInput, 3);
@@ -543,12 +554,14 @@ describe('verifyRound1Output', () => {
     const res = verifyRound1Output(
       {
         schema: 1,
+        scores: [],
         findings: [
           makeFinding({ citation: { path: '', startLine: 1, endLine: 1, quote: 'const a = 1;' } }),
           makeFinding({ citation: { path: 'src/app.mjs', startLine: '1', endLine: 1, quote: 'const a = 1;' } }),
         ],
       },
       dir,
+      { criteria: ['Correctness'] },
     );
     assert.equal(res.counts.unverified, 2);
     assert.equal(res.counts.quarantined, 0);
@@ -566,11 +579,12 @@ describe('verifyRound1Output', () => {
         citation: { path: 'src/many.mjs', startLine: i + 1, endLine: i + 1, quote: lines[i] },
       }),
     );
-    const input = writeFile(dir, 'r1.json', JSON.stringify({ schema: 1, findings }));
+    const input = writeFile(dir, 'r1.json', JSON.stringify({ schema: 1, scores: [], findings }));
     const { exitCode, stdout, stderr } = runInProcess([
       '--mode', 'round1',
       '--root', dir,
       '--input', input,
+      '--criteria', 'Correctness',
       '--max-findings', '60',
       '--json',
     ]);
@@ -590,8 +604,14 @@ describe('verifyRound1Output', () => {
     const dir = makeTempDir();
     writeFile(dir, 'src/app.mjs', 'const a = 1;\n');
 
-    const emptyInput = writeFile(dir, 'empty.json', JSON.stringify({ schema: 1, findings: [] }));
-    const clean = runInProcess(['--mode', 'round1', '--root', dir, '--input', emptyInput, '--json']);
+    const emptyInput = writeFile(dir, 'empty.json', JSON.stringify({ schema: 1, scores: [], findings: [] }));
+    const clean = runInProcess([
+      '--mode', 'round1',
+      '--root', dir,
+      '--input', emptyInput,
+      '--criteria', 'Correctness',
+      '--json',
+    ]);
     assert.equal(clean.exitCode, EXIT_CODES.OK);
     assert.equal(JSON.parse(clean.stdout).status, 'CLEAN');
 
@@ -600,6 +620,7 @@ describe('verifyRound1Output', () => {
       'dropped.json',
       JSON.stringify({
         schema: 1,
+        scores: [],
         findings: [
           makeFinding({
             title: 'evil\nline\x1b[31m',
@@ -612,12 +633,18 @@ describe('verifyRound1Output', () => {
       '--mode', 'round1',
       '--root', dir,
       '--input', badTitleInput,
+      '--criteria', 'Correctness',
       '--json',
     ]);
     assert.equal(droppedJson.exitCode, EXIT_CODES.OK);
     assert.equal(JSON.parse(droppedJson.stdout).status, 'SURVIVED_ZERO_VERIFIED');
 
-    const droppedText = runInProcess(['--mode', 'round1', '--root', dir, '--input', badTitleInput]);
+    const droppedText = runInProcess([
+      '--mode', 'round1',
+      '--root', dir,
+      '--input', badTitleInput,
+      '--criteria', 'Correctness',
+    ]);
     assert.equal(droppedText.exitCode, EXIT_CODES.OK);
     assert.match(droppedText.stdout, /^STATUS: verify-citations — round1 SURVIVED_ZERO_VERIFIED/);
     assert.ok(droppedText.stdout.includes('unknown | src/nope.mjs:1 | FILE_NOT_FOUND | evil\\nline\\x1b[31m'));
@@ -799,6 +826,7 @@ describe('verifyRound2Output', () => {
       JSON.stringify({
         schema: 1,
         seatId: 'seat-9',
+        scores: [],
         findings: [
           makeFinding({
             citation: { path: 'src/guard.mjs', startLine: 1, endLine: 1, quote: 'const x = 1;' },
@@ -806,7 +834,13 @@ describe('verifyRound2Output', () => {
         ],
       }),
     );
-    const r1NoSeat = runInProcess(['--mode', 'round1', '--root', dir, '--input', r1Input, '--json']);
+    const r1NoSeat = runInProcess([
+      '--mode', 'round1',
+      '--root', dir,
+      '--input', r1Input,
+      '--criteria', 'Correctness',
+      '--json',
+    ]);
     assert.equal(r1NoSeat.exitCode, EXIT_CODES.OK);
     assert.equal(JSON.parse(r1NoSeat.stdout).verified[0].seatId, undefined);
 
@@ -814,6 +848,7 @@ describe('verifyRound2Output', () => {
       '--mode', 'round1',
       '--root', dir,
       '--input', r1Input,
+      '--criteria', 'Correctness',
       '--seat', 'seat-1',
       '--json',
     ]);
@@ -840,6 +875,7 @@ describe('verifyRound2Output', () => {
       '--mode', 'round2',
       '--root', dir,
       '--claims', claimsFile,
+      '--criteria', 'Correctness',
       '--input', r2Input,
       '--seat', 'seat-1',
       '--json',
@@ -895,6 +931,7 @@ describe('verifyRound2Output', () => {
       '--mode', 'round2',
       '--root', dir,
       '--claims', claimsFile,
+      '--criteria', 'Correctness',
       '--input', inputFile,
       '--json',
     ]);
@@ -1028,21 +1065,26 @@ describe('CLI contract and exit codes', () => {
 
   it('returns exit 4 on CLI/runtime errors and never exit 2', () => {
     const dir = makeTempDir();
-    const goodInput = writeFile(dir, 'in.json', JSON.stringify({ schema: 1, findings: [] }));
+    const goodInput = writeFile(dir, 'in.json', JSON.stringify({ schema: 1, scores: [], findings: [] }));
     const badClaims = writeFile(dir, 'bad-claims.json', '{oops');
 
     const cases = [
       [],
       ['--mode', 'bogus', '--input', goodInput],
-      ['--mode', 'round1', '--root', dir],
-      ['--mode', 'round1', '--input', goodInput],
-      ['--mode', 'round2', '--root', dir, '--input', goodInput],
+      ['--mode', 'round1', '--root', dir, '--criteria', 'Correctness'],
+      ['--mode', 'round1', '--input', goodInput, '--criteria', 'Correctness'],
+      ['--mode', 'round1', '--root', dir, '--input', goodInput],
+      ['--mode', 'round2', '--root', dir, '--input', goodInput, '--criteria', 'Correctness'],
       ['--mode', 'round2', '--root', dir, '--input', goodInput, '--claims', badClaims],
-      ['--mode', 'round1', '--root', dir, '--input', goodInput, '--max-findings', '0'],
-      ['--mode', 'round1', '--root', dir, '--input', goodInput, '--max-findings', '20abc'],
-      ['--mode', 'round1', '--root', path.join(dir, 'missing-root'), '--input', goodInput],
-      ['--mode', 'round1', '--root', dir, '--input', path.join(dir, 'missing.json')],
-      ['--mode', 'round1', '--root', dir, '--input', goodInput, 'extra-positional'],
+      ['--mode', 'round2', '--root', dir, '--input', goodInput, '--criteria', 'Correctness', '--claims', badClaims],
+      ['--mode', 'proposal-round1', '--input', goodInput],
+      ['--mode', 'proposal-round2', '--input', goodInput, '--criteria', 'Feasibility'],
+      ['--mode', 'proposal-round2', '--input', goodInput, '--recommendations', badClaims],
+      ['--mode', 'round1', '--root', dir, '--input', goodInput, '--criteria', 'Correctness', '--max-findings', '0'],
+      ['--mode', 'round1', '--root', dir, '--input', goodInput, '--criteria', 'Correctness', '--max-findings', '20abc'],
+      ['--mode', 'round1', '--root', path.join(dir, 'missing-root'), '--input', goodInput, '--criteria', 'Correctness'],
+      ['--mode', 'round1', '--root', dir, '--input', path.join(dir, 'missing.json'), '--criteria', 'Correctness'],
+      ['--mode', 'round1', '--root', dir, '--input', goodInput, '--criteria', 'Correctness', 'extra-positional'],
       ['--mode', 'cluster', '--input', goodInput],
       ['--mode', 'cluster', '--input', goodInput, '--surviving-judges', '0'],
       ['--unknown-flag'],
@@ -1059,7 +1101,7 @@ describe('CLI contract and exit codes', () => {
   it('runs end-to-end via subprocess with exact exit codes 0, 1, and 4', () => {
     const dir = makeTempDir();
     writeFile(dir, 'src/a.mjs', 'const x = 1;\n');
-    const okInput = writeFile(dir, 'ok.json', JSON.stringify({ schema: 1, findings: [] }));
+    const okInput = writeFile(dir, 'ok.json', JSON.stringify({ schema: 1, scores: [], findings: [] }));
     const badInput = writeFile(dir, 'bad.json', 'not json');
     const clusterInput = writeFile(
       dir,
@@ -1070,11 +1112,11 @@ describe('CLI contract and exit codes', () => {
       ]),
     );
 
-    const ok = runSubprocess(['--mode', 'round1', '--root', dir, '--input', okInput, '--json']);
+    const ok = runSubprocess(['--mode', 'round1', '--root', dir, '--input', okInput, '--criteria', 'Correctness', '--json']);
     assert.equal(ok.status, EXIT_CODES.OK);
     assert.equal(JSON.parse(ok.stdout).status, 'CLEAN');
 
-    const malformed = runSubprocess(['--mode', 'round1', '--root', dir, '--input', badInput, '--json']);
+    const malformed = runSubprocess(['--mode', 'round1', '--root', dir, '--input', badInput, '--criteria', 'Correctness', '--json']);
     assert.equal(malformed.status, EXIT_CODES.FAIL);
     const malEnv = JSON.parse(malformed.stdout);
     assert.equal(malEnv.status, 'MALFORMED_OUTPUT');
@@ -1124,5 +1166,814 @@ describe('CLI contract and exit codes', () => {
 
     const cliErr = runSubprocess(['--mode', 'invalid']);
     assert.equal(cliErr.status, EXIT_CODES.ERROR);
+  });
+});
+
+describe('normalizeCriteria', () => {
+  it('exports default/extra constants and normalizes whitespace with case-insensitive lookup', () => {
+    assert.equal(MIN_CRITERIA, 1);
+    assert.equal(MAX_CRITERIA, 6);
+    assert.equal(MAX_RECOMMENDATIONS, 3);
+    assert.deepEqual(ARTIFACT_DEFAULT_CRITERIA, ['Correctness', 'Security', 'Architecture', 'Maintainability']);
+    assert.deepEqual(PROPOSAL_DEFAULT_CRITERIA, ['Feasibility', 'Risks', 'Hidden Assumptions', 'Simplicity']);
+    assert.deepEqual(COMMON_EXTRA_CRITERIA, ['Usability', 'Accessibility', 'Performance', 'Scalability']);
+
+    const norm = normalizeCriteria(['  Security  ', 'Code   Quality', 'Accessibility']);
+    assert.deepEqual(norm.criteria, ['Security', 'Code Quality', 'Accessibility']);
+    assert.equal(norm.lookup.get('security'), 'Security');
+    assert.equal(norm.lookup.get('code quality'), 'Code Quality');
+  });
+
+  it('rejects empty/oversized lists, blanks, non-strings, duplicates, and reserved "other"', () => {
+    const badInputs = [
+      'Security',
+      [],
+      ['A', 'B', 'C', 'D', 'E', 'F', 'G'],
+      ['   '],
+      [42],
+      ['Security', '  security  '],
+      ['other'],
+      ['  OTHER '],
+    ];
+    for (const bad of badInputs) {
+      assert.throws(
+        () => normalizeCriteria(bad),
+        (err) => err.code === 'INVALID_CRITERIA' && err.exitCode === EXIT_CODES.ERROR,
+        `Expected INVALID_CRITERIA for ${JSON.stringify(bad)}`,
+      );
+    }
+  });
+});
+
+describe('verifyRound1Output — criteria, rubric scores, and recommendations', () => {
+  it('canonicalizes finding criterion case-insensitively, allows "other", and rejects unknown criteria', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const a = 1;\n');
+    const res = verifyRound1Output(
+      {
+        schema: 1,
+        criteria: ['ignored'],
+        scores: [
+          { criterion: '  security ', score: 4, rationale: 'No critical injection.' },
+          { criterion: 'correctness', score: 'n/a', rationale: 'Docs-only change.' },
+        ],
+        findings: [
+          makeFinding({
+            criterion: 'SECURITY',
+            citation: { path: 'src/a.mjs', startLine: 1, endLine: 1, quote: 'const a = 1;' },
+          }),
+          makeFinding({
+            criterion: '  OTHER  ',
+            citation: { path: 'src/a.mjs', startLine: 1, endLine: 1, quote: 'const a = 1;' },
+          }),
+          makeFinding({
+            criterion: 'Performance',
+            citation: { path: 'src/a.mjs', startLine: 1, endLine: 1, quote: 'const a = 1;' },
+          }),
+        ],
+      },
+      dir,
+      { seatId: 'seat-1', criteria: ['Correctness', 'Security'] },
+    );
+
+    assert.equal(res.counts.verified, 2);
+    assert.equal(res.verified[0].criterion, 'Security');
+    assert.equal(res.verified[1].criterion, 'other');
+    assert.equal(res.counts.quarantined, 1);
+    assert.equal(res.quarantined[0].reasonCode, 'SCHEMA_INVALID');
+    assert.deepEqual(res.scores, [
+      { seatId: 'seat-1', criterion: 'Security', score: 4, rationale: 'No critical injection.' },
+      { seatId: 'seat-1', criterion: 'Correctness', score: 'N/A', rationale: 'Docs-only change.' },
+    ]);
+  });
+
+  it('partially quarantines bad score entries, marks MISSING criteria, and throws MALFORMED_OUTPUT only on missing/non-array scores', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const a = 1;\n');
+
+    for (const badEnvelope of [
+      { schema: 1, findings: [] },
+      { schema: 1, findings: [], scores: { Security: 4 } },
+      { schema: 1, findings: [], scores: 'none' },
+    ]) {
+      assert.throws(
+        () => verifyRound1Output(badEnvelope, dir, { criteria: ['Security'] }),
+        (err) => err.code === 'MALFORMED_OUTPUT' && err.exitCode === EXIT_CODES.FAIL,
+      );
+    }
+
+    const res = verifyRound1Output(
+      {
+        schema: 1,
+        findings: [
+          makeFinding({
+            criterion: 'Security',
+            citation: { path: 'src/a.mjs', startLine: 1, endLine: 1, quote: 'const a = 1;' },
+          }),
+        ],
+        scores: [
+          'not-an-object',
+          { criterion: 'other', score: 4, rationale: 'Reserved criterion disallowed in scores.' },
+          { criterion: 'NonExistent', score: 4, rationale: 'Unknown.' },
+          { criterion: 'Security', score: 5, rationale: 'Valid score.' },
+          { criterion: 'security', score: 1, rationale: 'Duplicate criterion.' },
+          { criterion: 'Correctness', score: 6, rationale: 'Out of range.' },
+          { criterion: 'Correctness', score: 3, rationale: 'Duplicate after quarantined first entry.' },
+          { criterion: 'Architecture', score: 2.5, rationale: 'Non-integer.' },
+        ],
+      },
+      dir,
+      { seatId: 'seat-2', criteria: ['Security', 'Correctness', 'Architecture', 'Maintainability'] },
+    );
+
+    // Valid findings and sibling scores survive partial quarantine.
+    assert.equal(res.counts.verified, 1);
+    assert.equal(res.counts.scores, 1);
+    assert.equal(res.scores[0].criterion, 'Security');
+    assert.equal(res.scores[0].score, 5);
+    assert.equal(res.counts.quarantinedScores, 7);
+    assert.deepEqual(res.scoreReasonCounts, {
+      INVALID_SCORE_VALUE: 3,
+      UNKNOWN_CRITERION: 2,
+      DUPLICATE_CRITERION: 2,
+    });
+    assert.deepEqual(res.missingCriteria, ['Maintainability']);
+    assert.equal(res.scoresByCriterion.Security.status, 'SCORED');
+    assert.equal(res.scoresByCriterion.Correctness.status, 'QUARANTINED');
+    assert.equal(res.scoresByCriterion.Architecture.status, 'QUARANTINED');
+    assert.equal(res.scoresByCriterion.Maintainability.status, 'MISSING');
+  });
+
+  it('validates 0-3 Recommendations with real J<seat>-REC-<N> IDs, "general", quarantine, and cap enforcement', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const a = 1;\n');
+
+    const res = verifyRound1Output(
+      {
+        schema: 1,
+        findings: [],
+        scores: [{ criterion: 'Security', score: 4, rationale: 'Solid.' }],
+        recommendations: [
+          {
+            title: 'Extract helper',
+            criterion: 'security',
+            suggestion: 'Centralize token checks.',
+            rationale: 'Reduces drift.',
+          },
+          {
+            title: 'Bad other criterion',
+            criterion: 'other',
+            suggestion: 'Not allowed.',
+            rationale: 'Must use general.',
+          },
+          {
+            title: 'Add runbook',
+            criterion: 'GENERAL',
+            suggestion: 'Document rotation.',
+            rationale: 'Speeds incident response.',
+          },
+          {
+            title: 'Fourth recommendation exceeds cap',
+            criterion: 'general',
+            suggestion: 'Trim this.',
+            rationale: 'Over 3 cap.',
+          },
+        ],
+      },
+      dir,
+      { seatId: 'seat-2', criteria: ['Security'] },
+    );
+
+    assert.equal(res.counts.recommendations, 2);
+    assert.equal(res.counts.quarantinedRecommendations, 2);
+    assert.deepEqual(res.recommendations.map((r) => [r.id, r.criterion, r.title]), [
+      ['Jseat-2-REC-1', 'Security', 'Extract helper'],
+      ['Jseat-2-REC-2', 'general', 'Add runbook'],
+    ]);
+    assert.equal(res.quarantinedRecommendations[0].reasonCode, 'SCHEMA_INVALID');
+    assert.equal(res.quarantinedRecommendations[1].reasonCode, 'RECOMMENDATION_CAP_EXCEEDED');
+
+    // Non-array recommendations quarantines cleanly without failing valid scores.
+    const nonArray = verifyRound1Output(
+      {
+        schema: 1,
+        findings: [],
+        scores: [{ criterion: 'Security', score: 5, rationale: 'Clean.' }],
+        recommendations: 'not-an-array',
+      },
+      dir,
+      { seatId: 'seat-1', criteria: ['Security'] },
+    );
+    assert.equal(nonArray.counts.scores, 1);
+    assert.equal(nonArray.counts.recommendations, 0);
+    assert.equal(nonArray.counts.quarantinedRecommendations, 1);
+    assert.equal(nonArray.quarantinedRecommendations[0].reasonCode, 'SCHEMA_INVALID');
+  });
+});
+
+describe('verifyProposalRound1Output', () => {
+  it('validates structured Proposal JSON across 4 critique buckets, scores, and recommendations with zero citation checks', () => {
+    const res = verifyProposalRound1Output(
+      {
+        schema: 1,
+        scores: [
+          { criterion: 'feasibility', score: 3, rationale: 'Depends on external API limits.' },
+          { criterion: 'Risks', score: 9, rationale: 'Bad score quarantined.' },
+        ],
+        critiques: {
+          flaws: [{ criterion: 'FEASIBILITY', title: 'Rate limit bottleneck', detail: 'Batch hits 429.' }],
+          hiddenAssumptions: [{ criterion: 'other', title: 'Always online', detail: 'Assumes steady network.' }],
+          risks: [{ criterion: 'Unknown', title: 'Bad criterion', detail: 'Quarantined.' }],
+          simplerAlternatives: [{ criterion: 'Simplicity', title: 'Cron job', detail: 'Avoid queue overhead.' }],
+        },
+        recommendations: [
+          {
+            title: 'Prototype rate limits first',
+            criterion: 'general',
+            suggestion: 'Run a 1-day load check.',
+            rationale: 'De-risks feasibility early.',
+          },
+        ],
+      },
+      { seatId: 'seat-1', criteria: ['Feasibility', 'Risks', 'Hidden Assumptions', 'Simplicity'] },
+    );
+
+    assert.equal(res.counts.critiques, 3);
+    assert.equal(res.counts.quarantinedCritiques, 1);
+    assert.equal(res.critiques.flaws[0].criterion, 'Feasibility');
+    assert.equal(res.critiques.hiddenAssumptions[0].criterion, 'other');
+    assert.equal(res.critiques.risks.length, 0);
+    assert.equal(res.critiques.simplerAlternatives[0].criterion, 'Simplicity');
+    assert.equal(res.counts.scores, 1);
+    assert.equal(res.counts.quarantinedScores, 1);
+    assert.deepEqual(res.missingCriteria, ['Hidden Assumptions', 'Simplicity']);
+    assert.equal(res.recommendations[0].id, 'Jseat-1-REC-1');
+
+    // Whole-seat MALFORMED_OUTPUT on missing buckets or missing/non-array scores.
+    for (const bad of [
+      { schema: 1, scores: [] },
+      { schema: 1, scores: [], critiques: { flaws: [], hiddenAssumptions: [], risks: [] } },
+      { schema: 1, critiques: { flaws: [], hiddenAssumptions: [], risks: [], simplerAlternatives: [] } },
+    ]) {
+      assert.throws(
+        () => verifyProposalRound1Output(bad, { criteria: ['Feasibility'] }),
+        (err) => err.code === 'MALFORMED_OUTPUT' && err.exitCode === EXIT_CODES.FAIL,
+      );
+    }
+
+    // Enforce global cap across critique buckets.
+    const capped = verifyProposalRound1Output(
+      {
+        schema: 1,
+        scores: [],
+        critiques: {
+          flaws: [
+            { criterion: 'Feasibility', title: 'F1', detail: 'D1' },
+            { criterion: 'Feasibility', title: 'F2', detail: 'D2' },
+          ],
+          hiddenAssumptions: [{ criterion: 'Feasibility', title: 'H1', detail: 'D3' }],
+          risks: [],
+          simplerAlternatives: [],
+        },
+      },
+      { maxFindings: 2, criteria: ['Feasibility'] },
+    );
+    assert.equal(capped.counts.critiques, 2);
+    assert.equal(capped.counts.quarantinedCritiques, 1);
+    assert.equal(capped.quarantinedCritiques[0].reasonCode, 'FINDING_CAP_EXCEEDED');
+  });
+
+  it('runs proposal-round1 end-to-end via CLI', () => {
+    const dir = makeTempDir();
+    const file = writeFile(
+      dir,
+      'p1.json',
+      JSON.stringify({
+        schema: 1,
+        scores: [{ criterion: 'Feasibility', score: 4, rationale: 'Straightforward scope.' }],
+        critiques: {
+          flaws: [],
+          hiddenAssumptions: [],
+          risks: [{ criterion: 'Risks', title: 'Scope creep', detail: 'Unbounded backlog.' }],
+          simplerAlternatives: [],
+        },
+        recommendations: [
+          { title: 'Add exit criteria', criterion: 'general', suggestion: 'Define done.', rationale: 'Prevents drift.' },
+        ],
+      }),
+    );
+    const res = runInProcess([
+      '--mode', 'proposal-round1',
+      '--input', file,
+      '--seat', 'seat-3',
+      '--criteria', 'Feasibility',
+      '--criteria', 'Risks',
+      '--json',
+    ]);
+    assert.equal(res.exitCode, EXIT_CODES.OK);
+    const env = JSON.parse(res.stdout);
+    assert.equal(env.status, 'VALIDATED');
+    assert.equal(env.counts.critiques, 1);
+    assert.equal(env.recommendations[0].id, 'Jseat-3-REC-1');
+  });
+});
+
+describe('Round 2 revisedScores and peer recommendationScores (Artifact & Proposal)', () => {
+  it('validates revisedScores and recommendationScores with partial quarantine and self-scoring rejection', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const a = 1;\n');
+
+    const peerRecs = [
+      { id: 'Jseat-2-REC-1', seatId: 'seat-2' },
+      { id: 'Jseat-3-REC-1', seatId: 'seat-3' },
+    ];
+    const ownRecIds = ['Jseat-1-REC-1'];
+
+    const r2 = verifyRound2Output(
+      {
+        schema: 1,
+        revisedScores: [
+          { criterion: 'security', score: 2, rationale: 'Lowered after peer P0.' },
+          { criterion: 'Unknown', score: 3, rationale: 'Bad criterion.' },
+          { criterion: 'Security', score: 5, rationale: 'Duplicate revision.' },
+          { criterion: 'Correctness', score: 0, rationale: 'Out of bounds.' },
+        ],
+        recommendationScores: [
+          { recId: 'Jseat-2-REC-1', score: 5, rationale: 'Must-consider.', overlapsWith: 'Jseat-1-REC-1' },
+          { recId: 'Jseat-1-REC-1', score: 5, rationale: 'Self-score attempt.' },
+          { recId: 'Jseat-2-REC-1', score: 2, rationale: 'Duplicate rec score.' },
+          { recId: 'Jseat-9-REC-1', score: 4, rationale: 'Unknown recId.' },
+          { recId: 'Jseat-3-REC-1', score: 'N/A', rationale: 'N/A disallowed for rec scores.' },
+        ],
+      },
+      dir,
+      [],
+      {
+        seatId: 'seat-1',
+        criteria: ['Security', 'Correctness'],
+        peerRecommendations: peerRecs,
+        ownRecommendationIds: ownRecIds,
+      },
+    );
+
+    assert.equal(r2.counts.revisedScores, 1);
+    assert.equal(r2.revisedScores[0].criterion, 'Security');
+    assert.equal(r2.revisedScores[0].score, 2);
+    assert.equal(r2.counts.quarantinedRevisedScores, 3);
+    assert.deepEqual(r2.revisedScoreReasonCounts, {
+      UNKNOWN_CRITERION: 1,
+      DUPLICATE_CRITERION: 1,
+      INVALID_SCORE_VALUE: 1,
+    });
+
+    assert.equal(r2.counts.recommendationScores, 1);
+    assert.equal(r2.recommendationScores[0].overlapsWith, 'Jseat-1-REC-1');
+    assert.equal(r2.counts.quarantinedRecommendationScores, 4);
+    assert.deepEqual(r2.recommendationScoreReasonCounts, {
+      SELF_SCORING_REJECTED: 1,
+      DUPLICATE_RECOMMENDATION: 1,
+      UNKNOWN_RECOMMENDATION: 1,
+      INVALID_SCORE_VALUE: 1,
+    });
+
+    // Reject overlapsWith pointing to a peer recommendation ID.
+    const badOverlap = verifyProposalRound2Output(
+      {
+        schema: 1,
+        recommendationScores: [
+          { recId: 'Jseat-2-REC-1', score: 4, rationale: 'Good.', overlapsWith: 'Jseat-3-REC-1' },
+        ],
+      },
+      {
+        seatId: 'seat-1',
+        criteria: ['Feasibility'],
+        peerRecommendations: peerRecs,
+        ownRecommendationIds: ownRecIds,
+      },
+    );
+    assert.equal(badOverlap.counts.recommendationScores, 0);
+    assert.equal(badOverlap.quarantinedRecommendationScores[0].reasonCode, 'INVALID_OVERLAP_ID');
+  });
+
+  it('supports CLI --mode round2 without --claims and --mode proposal-round2', () => {
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const a = 1;\n');
+    const peerRecsFile = writeFile(
+      dir,
+      'peer-recs.json',
+      JSON.stringify([{ id: 'Jseat-2-REC-1', seatId: 'seat-2' }]),
+    );
+    const ownRecsFile = writeFile(dir, 'own-recs.json', JSON.stringify(['Jseat-1-REC-1']));
+    const r2File = writeFile(
+      dir,
+      'r2.json',
+      JSON.stringify({
+        schema: 1,
+        revisedScores: [{ criterion: 'Security', score: 4, rationale: 'Confirmed.' }],
+        recommendationScores: [
+          { recId: 'Jseat-2-REC-1', score: 4, rationale: 'Helpful.', overlapsWith: 'Jseat-1-REC-1' },
+        ],
+      }),
+    );
+
+    const artRes = runInProcess([
+      '--mode', 'round2',
+      '--root', dir,
+      '--input', r2File,
+      '--recommendations', peerRecsFile,
+      '--own-recommendations', ownRecsFile,
+      '--seat', 'seat-1',
+      '--criteria', 'Security',
+      '--json',
+    ]);
+    assert.equal(artRes.exitCode, EXIT_CODES.OK);
+    const artEnv = JSON.parse(artRes.stdout);
+    assert.equal(artEnv.status, 'CLEAN');
+    assert.equal(artEnv.counts.recommendationScores, 1);
+
+    const propRes = runInProcess([
+      '--mode', 'proposal-round2',
+      '--input', r2File,
+      '--recommendations', peerRecsFile,
+      '--own-recommendations', ownRecsFile,
+      '--seat', 'seat-1',
+      '--criteria', 'Security',
+      '--json',
+    ]);
+    assert.equal(propRes.exitCode, EXIT_CODES.OK);
+    const propEnv = JSON.parse(propRes.stdout);
+    assert.equal(propEnv.status, 'VALIDATED');
+    assert.equal(propEnv.counts.revisedScores, 1);
+    assert.equal(propEnv.counts.recommendationScores, 1);
+
+    // Reject non-string entries (e.g. recommendation objects) in ownRecommendationIds.
+    const badOwnFile = writeFile(
+      dir,
+      'own-objects.json',
+      JSON.stringify([{ id: 'Jseat-1-REC-1', seatId: 'seat-1' }]),
+    );
+    const badOwnRes = runInProcess([
+      '--mode', 'proposal-round2',
+      '--input', r2File,
+      '--recommendations', peerRecsFile,
+      '--own-recommendations', badOwnFile,
+      '--seat', 'seat-1',
+      '--criteria', 'Security',
+      '--json',
+    ]);
+    assert.equal(badOwnRes.exitCode, EXIT_CODES.ERROR);
+    assert.equal(JSON.parse(badOwnRes.stdout).error.code, 'INVALID_RECOMMENDATIONS');
+  });
+});
+
+describe('aggregatePanel', () => {
+  it('computes Median/Range edge cases, excludes SURVIVED_ZERO_VERIFIED and discarded seats, and flags SCORE_EVIDENCE_TENSION', () => {
+    const agg = aggregatePanel({
+      schema: 1,
+      mode: 'git',
+      criteria: ['Security', 'Correctness', 'Architecture', 'Maintainability'],
+      round2Status: 'completed',
+      round1Claims: [
+        { id: 'Jseat-2-R1-1', severity: 'P0', criterion: 'Security' },
+      ],
+      seats: [
+        {
+          seatId: 'seat-1',
+          family: 'anthropic',
+          terminalState: 'VERIFIED',
+          round2TerminalState: 'VERIFIED',
+          scores: [
+            { criterion: 'Security', score: 4, rationale: 'Initially looked fine.' },
+            { criterion: 'Correctness', score: 2, rationale: 'Feels fragile.' },
+            { criterion: 'Architecture', score: 3, rationale: 'Adequate.' },
+            { criterion: 'Maintainability', score: 'N/A', rationale: 'Not applicable.' },
+          ],
+          verifiedFindings: [
+            { id: 'Jseat-1-R1-1', severity: 'P0', criterion: 'Security' },
+          ],
+          // Keeps Security at 4 -> HIGH_SCORE_WITH_P0 (own P0 + R2 agreed peer P0).
+          round2Evaluations: [
+            { claimId: 'Jseat-2-R1-1', verdict: 'AGREE' },
+          ],
+          recommendations: [
+            { id: 'Jseat-1-REC-1', title: 'Add CSP', criterion: 'Security', suggestion: 'Set header.', rationale: 'Hardens XSS.' },
+          ],
+          round2RecommendationScores: [
+            { recId: 'Jseat-2-REC-1', score: 4, rationale: 'High value.', overlapsWith: 'Jseat-1-REC-1' },
+          ],
+        },
+        {
+          seatId: 'seat-2',
+          family: 'openai',
+          terminalState: 'VERIFIED',
+          round2TerminalState: 'VERIFIED',
+          scores: [
+            { criterion: 'Security', score: 3, rationale: 'Moderate concern.' },
+            { criterion: 'Correctness', score: 5, rationale: 'Solid.' },
+            { criterion: 'Architecture', score: 4, rationale: 'Good boundaries.' },
+            { criterion: 'Maintainability', score: 'N/A', rationale: 'Not applicable.' },
+          ],
+          verifiedFindings: [
+            { id: 'Jseat-2-R1-1', severity: 'P0', criterion: 'Security' },
+          ],
+          round2RevisedScores: [
+            { criterion: 'Security', score: 1, rationale: 'Revised down after confirming P0.' },
+          ],
+          recommendations: [
+            { id: 'Jseat-2-REC-1', title: 'Strict CSP header', criterion: 'Security', suggestion: 'Enforce policy.', rationale: 'Blocks inline scripts.' },
+            { id: 'Jseat-2-REC-2', title: 'Low value nit', criterion: 'general', suggestion: 'Rename helper.', rationale: 'Minor taste.' },
+          ],
+          round2RecommendationScores: [
+            { recId: 'Jseat-1-REC-1', score: 5, rationale: 'Must-consider.', overlapsWith: 'Jseat-2-REC-1' },
+          ],
+        },
+        {
+          seatId: 'seat-3',
+          family: 'google',
+          terminalState: 'SURVIVED_ZERO_VERIFIED',
+          round2TerminalState: 'SURVIVED_ZERO_VERIFIED',
+          scores: [
+            { criterion: 'Security', score: 5, rationale: 'Zero verified citations.' },
+            { criterion: 'Correctness', score: 5, rationale: 'Zero verified citations.' },
+            { criterion: 'Architecture', score: 5, rationale: 'Zero verified citations.' },
+          ],
+          recommendations: [],
+          round2RecommendationScores: [
+            { recId: 'Jseat-2-REC-2', score: 5, rationale: 'Excluded zero-verified rating.' },
+          ],
+        },
+        {
+          seatId: 'seat-4',
+          family: 'mistral',
+          terminalState: 'DISQUALIFIED_WRITE',
+          scores: [{ criterion: 'Security', score: 1, rationale: 'Must be discarded.' }],
+          recommendations: [
+            { id: 'Jseat-4-REC-1', title: 'Discarded rec', criterion: 'general', suggestion: 'Drop.', rationale: 'Disqualified.' },
+          ],
+        },
+      ],
+    });
+
+    assert.equal(agg.survivingJudges, 3);
+    assert.deepEqual(agg.discardedSeats, [{ seatId: 'seat-4', terminalState: 'DISQUALIFIED_WRITE' }]);
+
+    const byCrit = Object.fromEntries(agg.criteriaScores.map((c) => [c.criterion, c]));
+
+    // Security: seat-1=4 (raw never altered!), seat-2=3->1, seat-3=5 excluded -> median [1, 4] = 2.5, range 1–4.
+    assert.equal(byCrit.Security.median, 2.5);
+    assert.equal(byCrit.Security.medianDisplay, '2.5');
+    assert.equal(byCrit.Security.rangeDisplay, '1–4');
+    assert.equal(byCrit.Security.perJudge[0].finalScore, 4);
+    assert.equal(byCrit.Security.perJudge[1].display, '3 -> 1');
+    assert.equal(byCrit.Security.perJudge[2].excludedFromAggregation, true);
+    assert.equal(byCrit.Security.perJudge[2].excludedReason, 'SURVIVED_ZERO_VERIFIED');
+    assert.ok(byCrit.Security.flags.some((f) => f.kind === 'HIGH_SCORE_WITH_P0' && f.seatId === 'seat-1'));
+
+    // Correctness: seat-1=2 with 0 verified findings -> LOW_SCORE_ZERO_FINDINGS.
+    assert.equal(byCrit.Correctness.median, 3.5);
+    assert.ok(byCrit.Correctness.flags.some((f) => f.kind === 'LOW_SCORE_ZERO_FINDINGS' && f.seatId === 'seat-1'));
+
+    // Architecture: seat-3 excluded -> [3, 4] => 3.5.
+    assert.equal(byCrit.Architecture.median, 3.5);
+
+    // Maintainability: zero numeric scores -> N/A.
+    assert.equal(byCrit.Maintainability.median, null);
+    assert.equal(byCrit.Maintainability.medianDisplay, 'N/A');
+
+    // Discarded seat recommendation is gone.
+    assert.equal(agg.recommendations.some((r) => r.id === 'Jseat-4-REC-1'), false);
+
+    // Recommendations sorted DESC by Mean; Jseat-1-REC-1 (5.0) before Jseat-2-REC-1 (4.0) before Jseat-2-REC-2 (N/A, only excluded zero-verified rating).
+    assert.deepEqual(
+      agg.recommendations.map((r) => [r.id, r.meanDisplay, r.recurringBadge]),
+      [
+        ['Jseat-1-REC-1', '5.0', '[Recurring: 2 judges]'],
+        ['Jseat-2-REC-1', '4.0', '[Recurring: 2 judges]'],
+        ['Jseat-2-REC-2', 'N/A', null],
+      ],
+    );
+    assert.equal(agg.recommendations[2].peerRatings.length, 1);
+    assert.equal(agg.recommendations[2].peerRatings[0].excludedFromMean, true);
+    assert.equal(agg.recommendations[2].peerRatings[0].excludedReason, 'SURVIVED_ZERO_VERIFIED');
+  });
+
+  it('flags HIGH_SCORE_WITH_P0 solely from Round 2 AGREE to a peer P0 and tags single-judge medians', () => {
+    const agg = aggregatePanel({
+      schema: 1,
+      mode: 'nongit',
+      criteria: ['Security'],
+      round2Status: 'completed',
+      round1Claims: [
+        { id: 'Jseat-2-R1-1', severity: 'P0', criterion: 'Security' },
+      ],
+      seats: [
+        {
+          seatId: 'seat-1',
+          terminalState: 'CLEAN',
+          round2TerminalState: 'VERIFIED',
+          scores: [{ criterion: 'Security', score: 4, rationale: 'Missed peer P0 in R1.' }],
+          verifiedFindings: [],
+          round2Evaluations: [{ claimId: 'Jseat-2-R1-1', verdict: 'AGREE' }],
+        },
+        {
+          seatId: 'seat-2',
+          terminalState: 'VERIFIED',
+          round2TerminalState: 'CLEAN',
+          scores: [{ criterion: 'Security', score: 'N/A', rationale: 'Unsure.' }],
+          verifiedFindings: [{ id: 'Jseat-2-R1-1', severity: 'P0', criterion: 'Security' }],
+        },
+      ],
+    });
+
+    const sec = agg.criteriaScores[0];
+    assert.equal(sec.median, 4);
+    assert.equal(sec.medianDisplay, '4 (1/2 — single judge)');
+    assert.equal(sec.flags.length, 1);
+    assert.equal(sec.flags[0].kind, 'HIGH_SCORE_WITH_P0');
+    assert.equal(sec.flags[0].ownP0Count, 0);
+    assert.equal(sec.flags[0].agreedPeerP0Count, 1);
+  });
+
+  it('falls back to Round 1 scores on ROUND_2_FAILED and runs CLI --mode aggregate', () => {
+    const dir = makeTempDir();
+    const payload = {
+      schema: 1,
+      mode: 'proposal',
+      criteria: ['Feasibility'],
+      round2Status: 'ROUND_2_FAILED',
+      seats: [
+        {
+          seatId: 'seat-1',
+          terminalState: 'VALIDATED',
+          scores: [{ criterion: 'Feasibility', score: 4, rationale: 'R1 score.' }],
+          round2RevisedScores: [{ criterion: 'Feasibility', score: 1, rationale: 'Must be ignored.' }],
+          recommendations: [
+            { id: 'Jseat-1-REC-1', title: 'R1 rec', criterion: 'general', suggestion: 'Keep.', rationale: 'Useful.' },
+          ],
+          round2RecommendationScores: [
+            { recId: 'Jseat-2-REC-1', score: 5, rationale: 'Must be ignored.' },
+          ],
+        },
+        {
+          seatId: 'seat-2',
+          terminalState: 'VALIDATED',
+          scores: [{ criterion: 'Feasibility', score: 2, rationale: 'R1 score.' }],
+          recommendations: [
+            { id: 'Jseat-2-REC-1', title: 'R2 rec', criterion: 'general', suggestion: 'Keep.', rationale: 'Useful.' },
+          ],
+        },
+      ],
+    };
+    const file = writeFile(dir, 'agg.json', JSON.stringify(payload));
+    const cli = runInProcess(['--mode', 'aggregate', '--input', file, '--json']);
+    assert.equal(cli.exitCode, EXIT_CODES.OK);
+    const out = JSON.parse(cli.stdout);
+    assert.equal(out.schema, 1);
+    assert.equal(out.status, 'AGGREGATED');
+    assert.equal(out.criteriaScores[0].median, 3);
+    assert.equal(out.criteriaScores[0].perJudge[0].display, '4');
+    assert.equal(out.criteriaScores[0].flags.length, 0);
+    assert.equal(out.criteriaScores[0].verifiedFindingsCount, undefined);
+    assert.equal(out.recommendations[0].meanDisplay, 'N/A');
+  });
+
+  it('rejects unrecognized keys and missing round2TerminalState with R2 data, ignores DISQUALIFIED_WRITE and SURVIVED_ZERO_VERIFIED R2 revisions, and maps real round1/round2 CLI outputs', () => {
+    // Unrecognized key (e.g. forwarding raw verifier key "verified" instead of "verifiedFindings") fails closed.
+    assert.throws(
+      () => aggregatePanel({
+        schema: 1,
+        mode: 'git',
+        criteria: ['Security'],
+        round2Status: 'skipped',
+        seats: [{ seatId: 'seat-1', terminalState: 'VERIFIED', scores: [], verified: [] }],
+      }),
+      (err) => err.code === 'INVALID_ARGS' && err.exitCode === EXIT_CODES.ERROR,
+    );
+
+    // Missing round2TerminalState alongside non-empty Round 2 data fails closed.
+    assert.throws(
+      () => aggregatePanel({
+        schema: 1,
+        mode: 'git',
+        criteria: ['Security'],
+        round2Status: 'completed',
+        seats: [{
+          seatId: 'seat-1',
+          terminalState: 'VERIFIED',
+          scores: [{ criterion: 'Security', score: 4, rationale: 'R1.' }],
+          round2RevisedScores: [{ criterion: 'Security', score: 1, rationale: 'Missing R2 status.' }],
+        }],
+      }),
+      (err) => err.code === 'INVALID_ARGS' && err.exitCode === EXIT_CODES.ERROR,
+    );
+
+    // DISQUALIFIED_WRITE or SURVIVED_ZERO_VERIFIED in Round 2 keeps Round 1 scores and excludes R2 ratings.
+    const r2Guards = aggregatePanel({
+      schema: 1,
+      mode: 'git',
+      criteria: ['Security'],
+      round2Status: 'completed',
+      seats: [
+        {
+          seatId: 'seat-1',
+          terminalState: 'VERIFIED',
+          round2TerminalState: 'DISQUALIFIED_WRITE',
+          scores: [{ criterion: 'Security', score: 4, rationale: 'R1 clean.' }],
+          round2RevisedScores: [{ criterion: 'Security', score: 1, rationale: 'Drop.' }],
+          recommendations: [{ id: 'Jseat-1-REC-1', title: 'R1 rec', criterion: 'Security', suggestion: 'Keep.', rationale: 'Ok.' }],
+        },
+        {
+          seatId: 'seat-2',
+          terminalState: 'VERIFIED',
+          round2TerminalState: 'SURVIVED_ZERO_VERIFIED',
+          scores: [{ criterion: 'Security', score: 3, rationale: 'R1 clean.' }],
+          round2RevisedScores: [{ criterion: 'Security', score: 1, rationale: 'Drop unverified R2.' }],
+          round2RecommendationScores: [{ recId: 'Jseat-1-REC-1', score: 5, rationale: 'Excluded.' }],
+        },
+      ],
+    });
+    assert.equal(r2Guards.criteriaScores[0].perJudge[0].finalScore, 4);
+    assert.equal(r2Guards.criteriaScores[0].perJudge[1].finalScore, 3);
+    assert.equal(r2Guards.criteriaScores[0].median, 3.5);
+    assert.equal(r2Guards.recommendations[0].meanDisplay, 'N/A');
+
+    // Full CLI pipeline: round1 -> round2 (0 claims, omitted --max-findings) -> aggregate using documented mapping.
+    const dir = makeTempDir();
+    writeFile(dir, 'src/a.mjs', 'const ok = true;\n');
+    const s1File = writeFile(dir, 's1-r1.json', JSON.stringify({
+      schema: 1,
+      scores: [{ criterion: 'Security', score: 4, rationale: 'Clean.' }],
+      findings: [{
+        severity: 'P0',
+        criterion: 'Security',
+        title: 'Issue',
+        explanation: 'Detail.',
+        citation: { path: 'src/a.mjs', startLine: 1, endLine: 1, quote: 'const ok = true;' },
+      }],
+      recommendations: [{ title: 'Rec 1', criterion: 'Security', suggestion: 'Do X.', rationale: 'Helps.' }],
+    }));
+    const s2File = writeFile(dir, 's2-r1.json', JSON.stringify({
+      schema: 1,
+      scores: [{ criterion: 'Security', score: 3, rationale: 'Fair.' }],
+      findings: [],
+      recommendations: [{ title: 'Rec 2', criterion: 'general', suggestion: 'Do Y.', rationale: 'Helps.' }],
+    }));
+    const r1s1 = JSON.parse(runInProcess(['--mode', 'round1', '--root', dir, '--input', s1File, '--seat', 'seat-1', '--criteria', 'Security', '--json']).stdout);
+    const r1s2 = JSON.parse(runInProcess(['--mode', 'round1', '--root', dir, '--input', s2File, '--seat', 'seat-2', '--criteria', 'Security', '--json']).stdout);
+    const peerRecsFile = writeFile(dir, 'peer-recs.json', JSON.stringify(r1s1.recommendations.map((r) => ({ id: r.id, seatId: r.seatId }))));
+    const ownRecsFile = writeFile(dir, 'own-recs.json', JSON.stringify(r1s2.recommendations.map((r) => r.id)));
+    const s2r2File = writeFile(dir, 's2-r2.json', JSON.stringify({
+      schema: 1,
+      revisedScores: [{ criterion: 'Security', score: 2, rationale: 'Re-evaluated.' }],
+      recommendationScores: [{ recId: 'Jseat-1-REC-1', score: 5, rationale: 'Great.', overlapsWith: 'Jseat-2-REC-1' }],
+    }));
+    const r2s2 = JSON.parse(runInProcess(['--mode', 'round2', '--root', dir, '--input', s2r2File, '--seat', 'seat-2', '--criteria', 'Security', '--recommendations', peerRecsFile, '--own-recommendations', ownRecsFile, '--json']).stdout);
+    const aggFile = writeFile(dir, 'agg-in.json', JSON.stringify({
+      schema: 1,
+      mode: 'git',
+      criteria: ['Security'],
+      round2Status: 'completed',
+      round1Claims: r1s1.verified.map((f, idx) => ({ id: `Jseat-1-R1-${idx + 1}`, severity: f.severity, criterion: f.criterion })),
+      seats: [
+        {
+          seatId: 'seat-1',
+          terminalState: r1s1.status,
+          round2TerminalState: 'CLEAN',
+          scores: r1s1.scores,
+          quarantinedScores: r1s1.quarantinedScores,
+          scoresByCriterion: r1s1.scoresByCriterion,
+          verifiedFindings: r1s1.verified.map((f, idx) => ({ ...f, id: `Jseat-1-R1-${idx + 1}` })),
+          recommendations: r1s1.recommendations,
+        },
+        {
+          seatId: 'seat-2',
+          terminalState: r1s2.status,
+          round2TerminalState: r2s2.status,
+          scores: r1s2.scores,
+          quarantinedScores: r1s2.quarantinedScores,
+          scoresByCriterion: r1s2.scoresByCriterion,
+          verifiedFindings: r1s2.verified,
+          recommendations: r1s2.recommendations,
+          round2RevisedScores: r2s2.revisedScores,
+          round2Evaluations: r2s2.evaluations,
+          round2RecommendationScores: r2s2.recommendationScores,
+        },
+      ],
+    }));
+    const aggRes = runInProcess(['--mode', 'aggregate', '--input', aggFile, '--json']);
+    assert.equal(aggRes.exitCode, EXIT_CODES.OK);
+    const aggOut = JSON.parse(aggRes.stdout);
+    assert.equal(aggOut.criteriaScores[0].median, 3);
+    assert.equal(aggOut.criteriaScores[0].perJudge[1].display, '3 -> 2');
+    assert.equal(aggOut.criteriaScores[0].flags.length, 2);
+    assert.deepEqual(
+      aggOut.criteriaScores[0].flags.map((f) => [f.seatId, f.kind]),
+      [
+        ['seat-1', 'HIGH_SCORE_WITH_P0'],
+        ['seat-2', 'LOW_SCORE_ZERO_FINDINGS'],
+      ],
+    );
+    assert.equal(aggOut.recommendations[0].meanDisplay, '5.0');
+    assert.equal(aggOut.recommendations[0].recurringBadge, '[Recurring: 2 judges]');
   });
 });
