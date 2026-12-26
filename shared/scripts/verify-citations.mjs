@@ -23,21 +23,86 @@ export const DEFAULT_MAX_FINDINGS = 20;
 export const MAX_ROUND2_CLAIMS = 30;
 export const MAX_SPAN_LINES = 3;
 export const MAX_QUOTE_LENGTH = 4096;
+export const MIN_CRITERIA = 1;
+export const MAX_CRITERIA = 6;
+export const MAX_RECOMMENDATIONS = 3;
+export const RESERVED_CRITERION = 'other';
+export const GENERAL_RECOMMENDATION_CRITERION = 'general';
+export const ARTIFACT_DEFAULT_CRITERIA = Object.freeze([
+  'Correctness',
+  'Security',
+  'Architecture',
+  'Maintainability',
+]);
+export const PROPOSAL_DEFAULT_CRITERIA = Object.freeze([
+  'Feasibility',
+  'Risks',
+  'Hidden Assumptions',
+  'Simplicity',
+]);
+export const COMMON_EXTRA_CRITERIA = Object.freeze([
+  'Usability',
+  'Accessibility',
+  'Performance',
+  'Scalability',
+]);
+export const PROPOSAL_CRITIQUE_BUCKETS = Object.freeze([
+  'flaws',
+  'hiddenAssumptions',
+  'risks',
+  'simplerAlternatives',
+]);
 const BINARY_SNIFF_BYTES = 8192;
 const MAX_CLUSTER_INPUT_BYTES = MAX_TEXT_BLOB_BYTES;
 
 const SEVERITIES = Object.freeze(['P0', 'P1', 'P2', 'P3']);
 const SEVERITY_RANK = Object.freeze({ P0: 0, P1: 1, P2: 2, P3: 3 });
-const CATEGORIES = new Set([
-  'bug',
-  'security',
-  'architecture',
-  'performance',
-  'maintainability',
-  'test',
-]);
 const ROUND2_VERDICTS = new Set(['AGREE', 'DOWNGRADE', 'FALSE_POSITIVE']);
-const VALID_MODES = new Set(['round1', 'round2', 'cluster']);
+const VALID_MODES = new Set([
+  'round1',
+  'round2',
+  'proposal-round1',
+  'proposal-round2',
+  'cluster',
+  'aggregate',
+]);
+const SURVIVING_SEAT_STATES = new Set([
+  'VERIFIED',
+  'CLEAN',
+  'SURVIVED_ZERO_VERIFIED',
+  'VALIDATED',
+]);
+const VALID_AGGREGATE_MODES = new Set(['git', 'nongit', 'proposal']);
+const VALID_ROUND2_STATUSES = new Set(['skipped', 'completed', 'ROUND_2_FAILED']);
+const ALLOWED_AGGREGATE_TOP_KEYS = new Set([
+  'schema',
+  'mode',
+  'criteria',
+  'round2Status',
+  'round1Claims',
+  'seats',
+]);
+const ALLOWED_AGGREGATE_SEAT_KEYS = new Set([
+  'seatId',
+  'family',
+  'terminalState',
+  'scores',
+  'quarantinedScores',
+  'scoresByCriterion',
+  'verifiedFindings',
+  'recommendations',
+  'round2TerminalState',
+  'round2RevisedScores',
+  'round2Evaluations',
+  'round2AgreedP0Criteria',
+  'round2RecommendationScores',
+]);
+const ROUND2_SEAT_DATA_KEYS = Object.freeze([
+  'round2RevisedScores',
+  'round2Evaluations',
+  'round2RecommendationScores',
+  'round2AgreedP0Criteria',
+]);
 
 const JSON_FENCE_OPEN_REGEX = /^```json[ \t]*$/gm;
 const JSON_FENCE_BLOCK_REGEX = /^```json[ \t]*\n([\s\S]*?)\n```[ \t]*$/gm;
@@ -75,6 +140,503 @@ function incrementReason(reasonCounts, code) {
 
 function malformedError(message) {
   return new GuardError('MALFORMED_OUTPUT', message, EXIT_CODES.FAIL);
+}
+
+function collapseWhitespace(value) {
+  return value.trim().replace(/\s+/g, ' ');
+}
+
+export function normalizeCriteria(rawCriteria) {
+  if (!Array.isArray(rawCriteria)) {
+    throw new GuardError(
+      'INVALID_CRITERIA',
+      'Criteria must be an array of 1 to 6 non-empty strings.',
+      EXIT_CODES.ERROR,
+    );
+  }
+  if (rawCriteria.length < MIN_CRITERIA || rawCriteria.length > MAX_CRITERIA) {
+    throw new GuardError(
+      'INVALID_CRITERIA',
+      `Expected ${MIN_CRITERIA}..${MAX_CRITERIA} criteria, got ${rawCriteria.length}.`,
+      EXIT_CODES.ERROR,
+    );
+  }
+  const criteria = [];
+  const lookup = new Map();
+  for (let i = 0; i < rawCriteria.length; i += 1) {
+    const raw = rawCriteria[i];
+    if (typeof raw !== 'string') {
+      throw new GuardError(
+        'INVALID_CRITERIA',
+        `Criterion at index ${i} must be a non-empty string.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+    const cleaned = collapseWhitespace(raw);
+    if (!cleaned) {
+      throw new GuardError(
+        'INVALID_CRITERIA',
+        `Criterion at index ${i} must not be empty.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+    const key = cleaned.toLowerCase();
+    if (key === RESERVED_CRITERION) {
+      throw new GuardError(
+        'INVALID_CRITERIA',
+        `Criterion "${RESERVED_CRITERION}" is reserved and cannot be selected.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+    if (lookup.has(key)) {
+      throw new GuardError(
+        'INVALID_CRITERIA',
+        `Duplicate criterion "${cleaned}" (conflicts with "${lookup.get(key)}").`,
+        EXIT_CODES.ERROR,
+      );
+    }
+    lookup.set(key, cleaned);
+    criteria.push(cleaned);
+  }
+  return { criteria, lookup };
+}
+
+function resolveCriterion(rawValue, criteriaLookup, { allowOther = false, allowGeneral = false } = {}) {
+  if (typeof rawValue !== 'string') return null;
+  const cleaned = collapseWhitespace(rawValue);
+  if (!cleaned) return null;
+  const key = cleaned.toLowerCase();
+  if (criteriaLookup.has(key)) {
+    return criteriaLookup.get(key);
+  }
+  if (allowOther && key === RESERVED_CRITERION) {
+    return RESERVED_CRITERION;
+  }
+  if (allowGeneral && key === GENERAL_RECOMMENDATION_CRITERION) {
+    return GENERAL_RECOMMENDATION_CRITERION;
+  }
+  return null;
+}
+
+function validateScoreEntries(
+  rawScores,
+  criteriaLookup,
+  { seatId = null, markMissing = true, canonicalCriteria = [] } = {},
+) {
+  const resolvedSeatId = isNonEmptyString(seatId) ? seatId.trim() : null;
+  const scores = [];
+  const quarantinedScores = [];
+  const reasonCounts = {};
+  const seenCriteria = new Set();
+  const scoresByCriterion = {};
+
+  for (let index = 0; index < rawScores.length; index += 1) {
+    const entry = rawScores[index];
+    const quarantine = (reasonCode, message, criterion = null) => {
+      incrementReason(reasonCounts, reasonCode);
+      quarantinedScores.push({
+        index,
+        ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+        reasonCode,
+        criterion,
+        message,
+      });
+    };
+
+    if (!isPlainObject(entry)) {
+      quarantine('INVALID_SCORE_VALUE', 'Score entry must be an object.');
+      continue;
+    }
+
+    const canonical = resolveCriterion(entry.criterion, criteriaLookup, {
+      allowOther: false,
+      allowGeneral: false,
+    });
+    if (!canonical) {
+      quarantine(
+        'UNKNOWN_CRITERION',
+        `Unknown criterion in score entry: ${JSON.stringify(entry.criterion)}.`,
+        typeof entry.criterion === 'string' ? entry.criterion : null,
+      );
+      continue;
+    }
+
+    if (seenCriteria.has(canonical)) {
+      quarantine(
+        'DUPLICATE_CRITERION',
+        `Duplicate score entry for criterion "${canonical}".`,
+        canonical,
+      );
+      continue;
+    }
+    seenCriteria.add(canonical);
+
+    let normalizedScore = null;
+    if (Number.isInteger(entry.score) && entry.score >= 1 && entry.score <= 5) {
+      normalizedScore = entry.score;
+    } else if (typeof entry.score === 'string' && entry.score.trim().toUpperCase() === 'N/A') {
+      normalizedScore = 'N/A';
+    } else {
+      quarantine(
+        'INVALID_SCORE_VALUE',
+        `Invalid score value for "${canonical}": expected integer 1..5 or "N/A", got ${JSON.stringify(entry.score)}.`,
+        canonical,
+      );
+      if (markMissing) {
+        scoresByCriterion[canonical] = {
+          criterion: canonical,
+          status: 'QUARANTINED',
+          score: null,
+          rationale: null,
+        };
+      }
+      continue;
+    }
+
+    if (!isNonEmptyString(entry.rationale)) {
+      quarantine(
+        'INVALID_SCORE_VALUE',
+        `Score entry for "${canonical}" must include a non-empty rationale.`,
+        canonical,
+      );
+      if (markMissing) {
+        scoresByCriterion[canonical] = {
+          criterion: canonical,
+          status: 'QUARANTINED',
+          score: null,
+          rationale: null,
+        };
+      }
+      continue;
+    }
+
+    const rationale = entry.rationale.trim();
+    scores.push({
+      ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+      criterion: canonical,
+      score: normalizedScore,
+      rationale,
+    });
+    if (markMissing) {
+      scoresByCriterion[canonical] = {
+        criterion: canonical,
+        status: normalizedScore === 'N/A' ? 'NA' : 'SCORED',
+        score: normalizedScore,
+        rationale,
+      };
+    }
+  }
+
+  const missingCriteria = [];
+  if (markMissing) {
+    for (const criterion of canonicalCriteria) {
+      if (!Object.hasOwn(scoresByCriterion, criterion)) {
+        missingCriteria.push(criterion);
+        scoresByCriterion[criterion] = {
+          criterion,
+          status: 'MISSING',
+          score: null,
+          rationale: null,
+        };
+      }
+    }
+  }
+
+  return { scores, quarantinedScores, missingCriteria, scoresByCriterion, reasonCounts };
+}
+
+function validateRecommendations(
+  rawRecs,
+  criteriaLookup,
+  { seatId = null, maxRecommendations = MAX_RECOMMENDATIONS } = {},
+) {
+  const resolvedSeatId = isNonEmptyString(seatId) ? seatId.trim() : null;
+  const recommendations = [];
+  const quarantinedRecommendations = [];
+  const reasonCounts = {};
+
+  if (rawRecs === undefined) {
+    return { recommendations, quarantinedRecommendations, reasonCounts };
+  }
+  if (!Array.isArray(rawRecs)) {
+    incrementReason(reasonCounts, 'SCHEMA_INVALID');
+    quarantinedRecommendations.push({
+      index: 0,
+      ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+      reasonCode: 'SCHEMA_INVALID',
+      title: null,
+      message: 'recommendations field must be an array.',
+    });
+    return { recommendations, quarantinedRecommendations, reasonCounts };
+  }
+
+  let nextNum = 1;
+  for (let index = 0; index < rawRecs.length; index += 1) {
+    const item = rawRecs[index];
+    const titlePreview = isPlainObject(item) && typeof item.title === 'string' ? item.title : null;
+    if (index >= maxRecommendations) {
+      incrementReason(reasonCounts, 'RECOMMENDATION_CAP_EXCEEDED');
+      quarantinedRecommendations.push({
+        index,
+        ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+        reasonCode: 'RECOMMENDATION_CAP_EXCEEDED',
+        title: titlePreview,
+        message: `Recommendation index ${index} exceeds maxRecommendations (${maxRecommendations}).`,
+      });
+      continue;
+    }
+
+    const quarantine = (message) => {
+      incrementReason(reasonCounts, 'SCHEMA_INVALID');
+      quarantinedRecommendations.push({
+        index,
+        ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+        reasonCode: 'SCHEMA_INVALID',
+        title: titlePreview,
+        message,
+      });
+    };
+
+    if (!isPlainObject(item)) {
+      quarantine('Recommendation must be an object.');
+      continue;
+    }
+    if (!isNonEmptyString(item.title)) {
+      quarantine('Recommendation title must be a non-empty string.');
+      continue;
+    }
+    const criterion = resolveCriterion(item.criterion, criteriaLookup, {
+      allowOther: false,
+      allowGeneral: true,
+    });
+    if (!criterion) {
+      quarantine(
+        `Recommendation criterion must match a selected criterion or "${GENERAL_RECOMMENDATION_CRITERION}", got ${JSON.stringify(item.criterion)}.`,
+      );
+      continue;
+    }
+    if (!isNonEmptyString(item.suggestion)) {
+      quarantine('Recommendation suggestion must be a non-empty string.');
+      continue;
+    }
+    if (!isNonEmptyString(item.rationale)) {
+      quarantine('Recommendation rationale must be a non-empty string.');
+      continue;
+    }
+
+    const id = resolvedSeatId ? `J${resolvedSeatId}-REC-${nextNum}` : `REC-${nextNum}`;
+    nextNum += 1;
+    recommendations.push({
+      id,
+      index,
+      ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+      title: item.title.trim(),
+      criterion,
+      suggestion: item.suggestion.trim(),
+      rationale: item.rationale.trim(),
+    });
+  }
+
+  return { recommendations, quarantinedRecommendations, reasonCounts };
+}
+
+function buildPeerRecommendationsMap(peerRecommendations) {
+  if (peerRecommendations === undefined || peerRecommendations === null) {
+    return new Map();
+  }
+  if (!Array.isArray(peerRecommendations)) {
+    throw new GuardError(
+      'INVALID_RECOMMENDATIONS',
+      'Peer recommendations must be a JSON array.',
+      EXIT_CODES.ERROR,
+    );
+  }
+  const map = new Map();
+  for (let i = 0; i < peerRecommendations.length; i += 1) {
+    const rec = peerRecommendations[i];
+    if (!isPlainObject(rec)) {
+      throw new GuardError(
+        'INVALID_RECOMMENDATIONS',
+        `Peer recommendation at index ${i} must be a plain object.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+    const id = isNonEmptyString(rec.id)
+      ? rec.id.trim()
+      : isNonEmptyString(rec.recId)
+        ? rec.recId.trim()
+        : null;
+    if (!id) {
+      throw new GuardError(
+        'INVALID_RECOMMENDATIONS',
+        `Peer recommendation at index ${i} must include a non-empty "id" string.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+    map.set(id, {
+      id,
+      seatId: isNonEmptyString(rec.seatId) ? rec.seatId.trim() : null,
+    });
+  }
+  return map;
+}
+
+function validateRecommendationScores(
+  rawRecScores,
+  peerRecsMap,
+  ownRecommendationIds,
+  { seatId = null } = {},
+) {
+  const resolvedSeatId = isNonEmptyString(seatId) ? seatId.trim() : null;
+  const recommendationScores = [];
+  const quarantinedRecommendationScores = [];
+  const reasonCounts = {};
+
+  if (rawRecScores === undefined) {
+    return { recommendationScores, quarantinedRecommendationScores, reasonCounts };
+  }
+
+  const ownRecIdsProvided = ownRecommendationIds !== undefined && ownRecommendationIds !== null;
+  let ownRecIdsSet = new Set();
+  if (ownRecommendationIds instanceof Set || Array.isArray(ownRecommendationIds)) {
+    const items = ownRecommendationIds instanceof Set ? [...ownRecommendationIds] : ownRecommendationIds;
+    for (let i = 0; i < items.length; i += 1) {
+      if (!isNonEmptyString(items[i])) {
+        throw new GuardError(
+          'INVALID_RECOMMENDATIONS',
+          `ownRecommendationIds entry at index ${i} must be a non-empty string ID, got ${JSON.stringify(items[i])}.`,
+          EXIT_CODES.ERROR,
+        );
+      }
+      ownRecIdsSet.add(items[i].trim());
+    }
+  } else if (ownRecIdsProvided) {
+    throw new GuardError(
+      'INVALID_RECOMMENDATIONS',
+      'ownRecommendationIds must be an array or Set of strings.',
+      EXIT_CODES.ERROR,
+    );
+  }
+
+  const seenRecIds = new Set();
+  for (let index = 0; index < rawRecScores.length; index += 1) {
+    const entry = rawRecScores[index];
+    const quarantine = (reasonCode, message, recId = null) => {
+      incrementReason(reasonCounts, reasonCode);
+      quarantinedRecommendationScores.push({
+        index,
+        ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+        reasonCode,
+        recId,
+        message,
+      });
+    };
+
+    if (!isPlainObject(entry)) {
+      quarantine('SCHEMA_INVALID', 'Recommendation score entry must be an object.');
+      continue;
+    }
+
+    const recId = isNonEmptyString(entry.recId) ? entry.recId.trim() : null;
+    if (!recId) {
+      quarantine(
+        'UNKNOWN_RECOMMENDATION',
+        `Missing or invalid recId: ${JSON.stringify(entry.recId)}.`,
+        typeof entry.recId === 'string' ? entry.recId : null,
+      );
+      continue;
+    }
+
+    const peerRec = peerRecsMap.get(recId) ?? null;
+    if (
+      ownRecIdsSet.has(recId) ||
+      (resolvedSeatId !== null &&
+        ((peerRec !== null && peerRec.seatId !== null && peerRec.seatId === resolvedSeatId) ||
+          recId.startsWith(`J${resolvedSeatId}-REC-`)))
+    ) {
+      quarantine(
+        'SELF_SCORING_REJECTED',
+        `Self-scoring is not allowed for recommendation "${recId}".`,
+        recId,
+      );
+      continue;
+    }
+
+    if (!peerRec) {
+      quarantine(
+        'UNKNOWN_RECOMMENDATION',
+        `Unknown peer recommendation ID "${recId}".`,
+        recId,
+      );
+      continue;
+    }
+
+    if (seenRecIds.has(recId)) {
+      quarantine(
+        'DUPLICATE_RECOMMENDATION',
+        `Duplicate score for recommendation "${recId}".`,
+        recId,
+      );
+      continue;
+    }
+    seenRecIds.add(recId);
+
+    if (!Number.isInteger(entry.score) || entry.score < 1 || entry.score > 5) {
+      quarantine(
+        'INVALID_SCORE_VALUE',
+        `Invalid recommendation score for "${recId}": expected integer 1..5, got ${JSON.stringify(entry.score)}.`,
+        recId,
+      );
+      continue;
+    }
+
+    if (!isNonEmptyString(entry.rationale)) {
+      quarantine(
+        'SCHEMA_INVALID',
+        `Recommendation score for "${recId}" must include a non-empty rationale.`,
+        recId,
+      );
+      continue;
+    }
+
+    let overlapsWith = null;
+    if (entry.overlapsWith !== undefined && entry.overlapsWith !== null) {
+      if (!isNonEmptyString(entry.overlapsWith)) {
+        quarantine(
+          'INVALID_OVERLAP_ID',
+          `overlapsWith for "${recId}" must be a non-empty recommendation ID string.`,
+          recId,
+        );
+        continue;
+      }
+      const candidate = entry.overlapsWith.trim();
+      const validOwn = ownRecIdsProvided
+        ? ownRecIdsSet.has(candidate)
+        : resolvedSeatId !== null &&
+          candidate.startsWith(`J${resolvedSeatId}-REC-`) &&
+          !peerRecsMap.has(candidate);
+      if (!validOwn) {
+        quarantine(
+          'INVALID_OVERLAP_ID',
+          `overlapsWith "${candidate}" must reference one of this seat's own Round 1 recommendation IDs.`,
+          recId,
+        );
+        continue;
+      }
+      overlapsWith = candidate;
+    }
+
+    recommendationScores.push({
+      index,
+      ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+      recId,
+      score: entry.score,
+      rationale: entry.rationale.trim(),
+      overlapsWith,
+    });
+  }
+
+  return { recommendationScores, quarantinedRecommendationScores, reasonCounts };
 }
 
 function readUtf8WithCap(filePath, maxBytes, label) {
@@ -461,23 +1023,34 @@ export function verifyCitation(citation, rootDir) {
   };
 }
 
-function validateRound1Schema(item) {
-  if (!isPlainObject(item)) return 'Finding must be an object.';
+function validateRound1Schema(item, criteriaLookup) {
+  if (!isPlainObject(item)) return { error: 'Finding must be an object.', criterion: null };
   if (!SEVERITIES.includes(item.severity)) {
-    return `Invalid severity: ${JSON.stringify(item.severity)}.`;
+    return { error: `Invalid severity: ${JSON.stringify(item.severity)}.`, criterion: null };
   }
-  if (!CATEGORIES.has(item.category)) {
-    return `Invalid category: ${JSON.stringify(item.category)}.`;
+  const canonicalCriterion = resolveCriterion(item.criterion, criteriaLookup, {
+    allowOther: true,
+    allowGeneral: false,
+  });
+  if (!canonicalCriterion) {
+    return {
+      error: `Invalid criterion: ${JSON.stringify(item.criterion)}.`,
+      criterion: null,
+    };
   }
-  if (!isNonEmptyString(item.title)) return 'Finding title must be a non-empty string.';
+  if (!isNonEmptyString(item.title)) {
+    return { error: 'Finding title must be a non-empty string.', criterion: null };
+  }
   if (!isNonEmptyString(item.explanation)) {
-    return 'Finding explanation must be a non-empty string.';
+    return { error: 'Finding explanation must be a non-empty string.', criterion: null };
   }
-  if (!isPlainObject(item.citation)) return 'Finding citation must be an object.';
+  if (!isPlainObject(item.citation)) {
+    return { error: 'Finding citation must be an object.', criterion: null };
+  }
   if (typeof item.citation.quote !== 'string') {
-    return 'Finding citation.quote must be a string.';
+    return { error: 'Finding citation.quote must be a string.', criterion: null };
   }
-  return null;
+  return { error: null, criterion: canonicalCriterion };
 }
 
 function citationPreview(citation) {
@@ -492,13 +1065,26 @@ function citationPreview(citation) {
 export function verifyRound1Output(
   envelope,
   rootDir,
-  { maxFindings = DEFAULT_MAX_FINDINGS, seatId = null } = {},
+  {
+    maxFindings = DEFAULT_MAX_FINDINGS,
+    seatId = null,
+    criteria = ARTIFACT_DEFAULT_CRITERIA,
+    maxRecommendations = MAX_RECOMMENDATIONS,
+  } = {},
 ) {
   const realRoot = resolveRealRoot(rootDir);
+  const normalizedCriteria = normalizeCriteria(criteria);
   if (!Number.isInteger(maxFindings) || maxFindings < 1) {
     throw new GuardError(
       'INVALID_ARGS',
       'maxFindings must be a positive integer.',
+      EXIT_CODES.ERROR,
+    );
+  }
+  if (!Number.isInteger(maxRecommendations) || maxRecommendations < 1) {
+    throw new GuardError(
+      'INVALID_ARGS',
+      'maxRecommendations must be a positive integer.',
       EXIT_CODES.ERROR,
     );
   }
@@ -512,6 +1098,9 @@ export function verifyRound1Output(
   }
   if (!Array.isArray(envelope.findings)) {
     throw malformedError('Round 1 output must include a "findings" array.');
+  }
+  if (!Array.isArray(envelope.scores)) {
+    throw malformedError('Round 1 output must include a "scores" array.');
   }
 
   const verified = [];
@@ -539,14 +1128,14 @@ export function verifyRound1Output(
     }
 
     // Step B: Schema
-    const schemaErr = validateRound1Schema(item);
-    if (schemaErr) {
+    const schemaCheck = validateRound1Schema(item, normalizedCriteria.lookup);
+    if (schemaCheck.error) {
       incrementReason(reasonCounts, 'SCHEMA_INVALID');
       quarantined.push({
         index,
         ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
         reasonCode: 'SCHEMA_INVALID',
-        message: schemaErr,
+        message: schemaCheck.error,
         title: isPlainObject(item) && typeof item.title === 'string' ? item.title : null,
         citation: isPlainObject(item) ? citationPreview(item.citation) : null,
       });
@@ -561,7 +1150,7 @@ export function verifyRound1Output(
         index,
         ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
         severity: item.severity,
-        category: item.category,
+        criterion: schemaCheck.criterion,
         title: item.title,
         explanation: item.explanation,
         citation: {
@@ -580,7 +1169,7 @@ export function verifyRound1Output(
       index,
       ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
       severity: item.severity,
-      category: item.category,
+      criterion: schemaCheck.criterion,
       title: item.title,
       explanation: item.explanation,
       citation: {
@@ -592,16 +1181,198 @@ export function verifyRound1Output(
     });
   }
 
+  const scoreRes = validateScoreEntries(envelope.scores, normalizedCriteria.lookup, {
+    seatId: resolvedSeatId,
+    markMissing: true,
+    canonicalCriteria: normalizedCriteria.criteria,
+  });
+  const recRes = validateRecommendations(envelope.recommendations, normalizedCriteria.lookup, {
+    seatId: resolvedSeatId,
+    maxRecommendations,
+  });
+
   return {
     mode: 'round1',
+    criteria: normalizedCriteria.criteria,
     verified,
     unverified,
     quarantined,
+    scores: scoreRes.scores,
+    quarantinedScores: scoreRes.quarantinedScores,
+    missingCriteria: scoreRes.missingCriteria,
+    scoresByCriterion: scoreRes.scoresByCriterion,
+    scoreReasonCounts: scoreRes.reasonCounts,
+    recommendations: recRes.recommendations,
+    quarantinedRecommendations: recRes.quarantinedRecommendations,
+    recommendationReasonCounts: recRes.reasonCounts,
     counts: {
       verified: verified.length,
       unverified: unverified.length,
       quarantined: quarantined.length,
       totalInput,
+      scores: scoreRes.scores.length,
+      quarantinedScores: scoreRes.quarantinedScores.length,
+      missingCriteria: scoreRes.missingCriteria.length,
+      recommendations: recRes.recommendations.length,
+      quarantinedRecommendations: recRes.quarantinedRecommendations.length,
+    },
+    reasonCounts,
+  };
+}
+
+export function verifyProposalRound1Output(
+  envelope,
+  {
+    maxFindings = DEFAULT_MAX_FINDINGS,
+    seatId = null,
+    criteria = PROPOSAL_DEFAULT_CRITERIA,
+    maxRecommendations = MAX_RECOMMENDATIONS,
+  } = {},
+) {
+  const normalizedCriteria = normalizeCriteria(criteria);
+  if (!Number.isInteger(maxFindings) || maxFindings < 1) {
+    throw new GuardError(
+      'INVALID_ARGS',
+      'maxFindings must be a positive integer.',
+      EXIT_CODES.ERROR,
+    );
+  }
+  if (!Number.isInteger(maxRecommendations) || maxRecommendations < 1) {
+    throw new GuardError(
+      'INVALID_ARGS',
+      'maxRecommendations must be a positive integer.',
+      EXIT_CODES.ERROR,
+    );
+  }
+  if (!isPlainObject(envelope)) {
+    throw malformedError('Proposal Round 1 output must be a plain JSON object.');
+  }
+  if (envelope.schema !== SCHEMA_VERSION) {
+    throw malformedError(
+      `Unsupported or missing schema version: expected ${SCHEMA_VERSION}, got ${JSON.stringify(envelope.schema)}.`,
+    );
+  }
+  if (!isPlainObject(envelope.critiques)) {
+    throw malformedError('Proposal Round 1 output must include a "critiques" object.');
+  }
+  for (const bucket of PROPOSAL_CRITIQUE_BUCKETS) {
+    if (!Array.isArray(envelope.critiques[bucket])) {
+      throw malformedError(`Proposal Round 1 critiques.${bucket} must be an array.`);
+    }
+  }
+  if (!Array.isArray(envelope.scores)) {
+    throw malformedError('Proposal Round 1 output must include a "scores" array.');
+  }
+
+  const resolvedSeatId = isNonEmptyString(seatId) ? seatId.trim() : null;
+  const critiques = {
+    flaws: [],
+    hiddenAssumptions: [],
+    risks: [],
+    simplerAlternatives: [],
+  };
+  const quarantinedCritiques = [];
+  const reasonCounts = {};
+  let totalInputCritiques = 0;
+  let validCritiques = 0;
+
+  for (const bucket of PROPOSAL_CRITIQUE_BUCKETS) {
+    const bucketItems = envelope.critiques[bucket];
+    for (let index = 0; index < bucketItems.length; index += 1) {
+      const item = bucketItems[index];
+      const globalIndex = totalInputCritiques;
+      totalInputCritiques += 1;
+      const titlePreview = isPlainObject(item) && typeof item.title === 'string' ? item.title : null;
+
+      if (globalIndex >= maxFindings) {
+        incrementReason(reasonCounts, 'FINDING_CAP_EXCEEDED');
+        quarantinedCritiques.push({
+          bucket,
+          index,
+          ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+          reasonCode: 'FINDING_CAP_EXCEEDED',
+          title: titlePreview,
+          message: `Critique index ${globalIndex} exceeds maxFindings (${maxFindings}).`,
+        });
+        continue;
+      }
+
+      const quarantine = (message) => {
+        incrementReason(reasonCounts, 'SCHEMA_INVALID');
+        quarantinedCritiques.push({
+          bucket,
+          index,
+          ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+          reasonCode: 'SCHEMA_INVALID',
+          title: titlePreview,
+          message,
+        });
+      };
+
+      if (!isPlainObject(item)) {
+        quarantine('Critique item must be an object.');
+        continue;
+      }
+      const canonicalCriterion = resolveCriterion(item.criterion, normalizedCriteria.lookup, {
+        allowOther: true,
+        allowGeneral: false,
+      });
+      if (!canonicalCriterion) {
+        quarantine(`Invalid critique criterion: ${JSON.stringify(item.criterion)}.`);
+        continue;
+      }
+      if (!isNonEmptyString(item.title)) {
+        quarantine('Critique title must be a non-empty string.');
+        continue;
+      }
+      if (!isNonEmptyString(item.detail)) {
+        quarantine('Critique detail must be a non-empty string.');
+        continue;
+      }
+
+      validCritiques += 1;
+      critiques[bucket].push({
+        ...(resolvedSeatId ? { seatId: resolvedSeatId } : {}),
+        bucket,
+        criterion: canonicalCriterion,
+        title: item.title.trim(),
+        detail: item.detail.trim(),
+      });
+    }
+  }
+
+  const scoreRes = validateScoreEntries(envelope.scores, normalizedCriteria.lookup, {
+    seatId: resolvedSeatId,
+    markMissing: true,
+    canonicalCriteria: normalizedCriteria.criteria,
+  });
+  const recRes = validateRecommendations(envelope.recommendations, normalizedCriteria.lookup, {
+    seatId: resolvedSeatId,
+    maxRecommendations,
+  });
+
+  return {
+    mode: 'proposal-round1',
+    criteria: normalizedCriteria.criteria,
+    critiques,
+    quarantinedCritiques,
+    scores: scoreRes.scores,
+    quarantinedScores: scoreRes.quarantinedScores,
+    missingCriteria: scoreRes.missingCriteria,
+    scoresByCriterion: scoreRes.scoresByCriterion,
+    scoreReasonCounts: scoreRes.reasonCounts,
+    recommendations: recRes.recommendations,
+    quarantinedRecommendations: recRes.quarantinedRecommendations,
+    recommendationReasonCounts: recRes.reasonCounts,
+    counts: {
+      critiques: validCritiques,
+      quarantinedCritiques: quarantinedCritiques.length,
+      totalInputCritiques,
+      scores: scoreRes.scores.length,
+      quarantinedScores: scoreRes.quarantinedScores.length,
+      missingCriteria: scoreRes.missingCriteria.length,
+      recommendations: recRes.recommendations.length,
+      quarantinedRecommendations: recRes.quarantinedRecommendations.length,
     },
     reasonCounts,
   };
@@ -653,10 +1424,18 @@ export function verifyRound2Output(
   envelope,
   rootDir,
   claims,
-  { maxFindings, seatId = null } = {},
+  {
+    maxFindings,
+    seatId = null,
+    criteria = ARTIFACT_DEFAULT_CRITERIA,
+    peerRecommendations = [],
+    ownRecommendationIds,
+  } = {},
 ) {
   const realRoot = resolveRealRoot(rootDir);
+  const normalizedCriteria = normalizeCriteria(criteria);
   const claimsMap = buildClaimsMap(claims);
+  const peerRecsMap = buildPeerRecommendationsMap(peerRecommendations);
   const effectiveMax =
     maxFindings !== undefined
       ? maxFindings
@@ -679,8 +1458,23 @@ export function verifyRound2Output(
       `Unsupported or missing schema version: expected ${SCHEMA_VERSION}, got ${JSON.stringify(envelope.schema)}.`,
     );
   }
-  if (!Array.isArray(envelope.evaluations)) {
-    throw malformedError('Round 2 output must include an "evaluations" array.');
+  let rawEvaluations = [];
+  if (claims.length > 0) {
+    if (!Array.isArray(envelope.evaluations)) {
+      throw malformedError('Round 2 output must include an "evaluations" array.');
+    }
+    rawEvaluations = envelope.evaluations;
+  } else if (envelope.evaluations !== undefined) {
+    if (!Array.isArray(envelope.evaluations)) {
+      throw malformedError('Round 2 "evaluations" field must be an array when provided.');
+    }
+    rawEvaluations = envelope.evaluations;
+  }
+  if (envelope.revisedScores !== undefined && !Array.isArray(envelope.revisedScores)) {
+    throw malformedError('Round 2 "revisedScores" field must be an array when provided.');
+  }
+  if (envelope.recommendationScores !== undefined && !Array.isArray(envelope.recommendationScores)) {
+    throw malformedError('Round 2 "recommendationScores" field must be an array when provided.');
   }
 
   const evaluations = [];
@@ -689,12 +1483,12 @@ export function verifyRound2Output(
   const reasonCounts = {};
   let verifiedRebuttals = 0;
   let agreed = 0;
-  const totalInput = envelope.evaluations.length;
+  const totalInput = rawEvaluations.length;
   const reviewerSeat = isNonEmptyString(seatId) ? seatId.trim() : null;
   const seenClaimIds = new Set();
 
   for (let index = 0; index < totalInput; index += 1) {
-    const item = envelope.evaluations[index];
+    const item = rawEvaluations[index];
 
     // Step A: Cap
     if (index >= effectiveMax) {
@@ -861,19 +1655,610 @@ export function verifyRound2Output(
     });
   }
 
+  const revisedRes = envelope.revisedScores !== undefined
+    ? validateScoreEntries(envelope.revisedScores, normalizedCriteria.lookup, {
+        seatId: reviewerSeat,
+        markMissing: false,
+        canonicalCriteria: normalizedCriteria.criteria,
+      })
+    : { scores: [], quarantinedScores: [], reasonCounts: {} };
+  const recScoreRes = validateRecommendationScores(
+    envelope.recommendationScores,
+    peerRecsMap,
+    ownRecommendationIds,
+    { seatId: reviewerSeat },
+  );
+
   return {
     mode: 'round2',
+    criteria: normalizedCriteria.criteria,
     evaluations,
     unverifiedRebuttals,
     quarantined,
+    revisedScores: revisedRes.scores,
+    quarantinedRevisedScores: revisedRes.quarantinedScores,
+    revisedScoreReasonCounts: revisedRes.reasonCounts,
+    recommendationScores: recScoreRes.recommendationScores,
+    quarantinedRecommendationScores: recScoreRes.quarantinedRecommendationScores,
+    recommendationScoreReasonCounts: recScoreRes.reasonCounts,
     counts: {
       verifiedRebuttals,
       agreed,
       unverifiedRebuttals: unverifiedRebuttals.length,
       quarantined: quarantined.length,
       totalInput,
+      revisedScores: revisedRes.scores.length,
+      quarantinedRevisedScores: revisedRes.quarantinedScores.length,
+      recommendationScores: recScoreRes.recommendationScores.length,
+      quarantinedRecommendationScores: recScoreRes.quarantinedRecommendationScores.length,
     },
     reasonCounts,
+  };
+}
+
+export function verifyProposalRound2Output(
+  envelope,
+  {
+    seatId = null,
+    criteria = PROPOSAL_DEFAULT_CRITERIA,
+    peerRecommendations = [],
+    ownRecommendationIds,
+  } = {},
+) {
+  const normalizedCriteria = normalizeCriteria(criteria);
+  const peerRecsMap = buildPeerRecommendationsMap(peerRecommendations);
+  if (!isPlainObject(envelope)) {
+    throw malformedError('Proposal Round 2 output must be a plain JSON object.');
+  }
+  if (envelope.schema !== SCHEMA_VERSION) {
+    throw malformedError(
+      `Unsupported or missing schema version: expected ${SCHEMA_VERSION}, got ${JSON.stringify(envelope.schema)}.`,
+    );
+  }
+  if (envelope.revisedScores !== undefined && !Array.isArray(envelope.revisedScores)) {
+    throw malformedError('Proposal Round 2 "revisedScores" field must be an array when provided.');
+  }
+  if (envelope.recommendationScores !== undefined && !Array.isArray(envelope.recommendationScores)) {
+    throw malformedError('Proposal Round 2 "recommendationScores" field must be an array when provided.');
+  }
+
+  const reviewerSeat = isNonEmptyString(seatId) ? seatId.trim() : null;
+  const revisedRes = envelope.revisedScores !== undefined
+    ? validateScoreEntries(envelope.revisedScores, normalizedCriteria.lookup, {
+        seatId: reviewerSeat,
+        markMissing: false,
+        canonicalCriteria: normalizedCriteria.criteria,
+      })
+    : { scores: [], quarantinedScores: [], reasonCounts: {} };
+  const recScoreRes = validateRecommendationScores(
+    envelope.recommendationScores,
+    peerRecsMap,
+    ownRecommendationIds,
+    { seatId: reviewerSeat },
+  );
+
+  return {
+    mode: 'proposal-round2',
+    criteria: normalizedCriteria.criteria,
+    revisedScores: revisedRes.scores,
+    quarantinedRevisedScores: revisedRes.quarantinedScores,
+    revisedScoreReasonCounts: revisedRes.reasonCounts,
+    recommendationScores: recScoreRes.recommendationScores,
+    quarantinedRecommendationScores: recScoreRes.quarantinedRecommendationScores,
+    recommendationScoreReasonCounts: recScoreRes.reasonCounts,
+    counts: {
+      revisedScores: revisedRes.scores.length,
+      quarantinedRevisedScores: revisedRes.quarantinedScores.length,
+      recommendationScores: recScoreRes.recommendationScores.length,
+      quarantinedRecommendationScores: recScoreRes.quarantinedRecommendationScores.length,
+    },
+  };
+}
+
+function formatScoreNumber(n) {
+  return Number.isInteger(n) ? String(n) : n.toFixed(1);
+}
+
+function formatScoreToken(score, status) {
+  if (status === 'SCORED' && typeof score === 'number') return String(score);
+  if (status === 'NA' || score === 'N/A') return 'N/A';
+  if (status === 'QUARANTINED') return 'QUARANTINED';
+  return 'MISSING';
+}
+
+export function aggregatePanel(input) {
+  if (!isPlainObject(input)) {
+    throw malformedError('Aggregate input must be a plain JSON object.');
+  }
+  if (input.schema !== SCHEMA_VERSION) {
+    throw malformedError(
+      `Unsupported or missing schema version: expected ${SCHEMA_VERSION}, got ${JSON.stringify(input.schema)}.`,
+    );
+  }
+  if (!VALID_AGGREGATE_MODES.has(input.mode)) {
+    throw new GuardError(
+      'INVALID_ARGS',
+      `Aggregate mode must be one of git, nongit, proposal; got ${JSON.stringify(input.mode)}.`,
+      EXIT_CODES.ERROR,
+    );
+  }
+  const round2Status = input.round2Status ?? 'skipped';
+  if (!VALID_ROUND2_STATUSES.has(round2Status)) {
+    throw new GuardError(
+      'INVALID_ARGS',
+      `Aggregate round2Status must be one of skipped, completed, ROUND_2_FAILED; got ${JSON.stringify(round2Status)}.`,
+      EXIT_CODES.ERROR,
+    );
+  }
+  if (!Array.isArray(input.seats)) {
+    throw malformedError('Aggregate input must include a "seats" array.');
+  }
+  for (const key of Object.keys(input)) {
+    if (!ALLOWED_AGGREGATE_TOP_KEYS.has(key)) {
+      throw new GuardError(
+        'INVALID_ARGS',
+        `Unrecognized top-level field "${sanitizeSingleLine(key)}" in aggregate input. Allowed: ${[...ALLOWED_AGGREGATE_TOP_KEYS].join(', ')}.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+  }
+
+  const normalizedCriteria = normalizeCriteria(input.criteria);
+  const { criteria, lookup } = normalizedCriteria;
+  const isArtifactMode = input.mode !== 'proposal';
+
+  const survivingSeats = [];
+  const discardedSeats = [];
+  const seenSeats = new Set();
+
+  for (let i = 0; i < input.seats.length; i += 1) {
+    const seat = input.seats[i];
+    if (!isPlainObject(seat) || !isNonEmptyString(seat.seatId)) {
+      throw malformedError(`Aggregate seat at index ${i} must be an object with a non-empty seatId.`);
+    }
+    for (const key of Object.keys(seat)) {
+      if (!ALLOWED_AGGREGATE_SEAT_KEYS.has(key)) {
+        throw new GuardError(
+          'INVALID_ARGS',
+          `Unrecognized field "${sanitizeSingleLine(key)}" on aggregate seat "${sanitizeSingleLine(seat.seatId)}". Allowed: ${[...ALLOWED_AGGREGATE_SEAT_KEYS].join(', ')}.`,
+          EXIT_CODES.ERROR,
+        );
+      }
+    }
+    const sid = seat.seatId.trim();
+    if (seenSeats.has(sid)) {
+      throw new GuardError(
+        'INVALID_ARGS',
+        `Duplicate seatId "${sid}" in aggregate input.`,
+        EXIT_CODES.ERROR,
+      );
+    }
+    seenSeats.add(sid);
+    const terminalState = isNonEmptyString(seat.terminalState) ? seat.terminalState.trim() : 'FAILED';
+    const r2TerminalState =
+      seat.round2TerminalState === undefined || seat.round2TerminalState === null
+        ? null
+        : isNonEmptyString(seat.round2TerminalState)
+          ? seat.round2TerminalState.trim()
+          : 'FAILED';
+    if (round2Status === 'completed' && r2TerminalState === null) {
+      const hasR2Data = ROUND2_SEAT_DATA_KEYS.some(
+        (key) => Array.isArray(seat[key]) && seat[key].length > 0,
+      );
+      if (hasR2Data) {
+        throw new GuardError(
+          'INVALID_ARGS',
+          `Seat "${sid}" includes Round 2 data without an explicit round2TerminalState.`,
+          EXIT_CODES.ERROR,
+        );
+      }
+    }
+    if (SURVIVING_SEAT_STATES.has(terminalState)) {
+      survivingSeats.push({ ...seat, seatId: sid, terminalState, round2TerminalState: r2TerminalState });
+    } else {
+      discardedSeats.push({ seatId: sid, terminalState });
+    }
+  }
+
+  // Build claim lookup so Round 2 AGREE evaluations can resolve peer severity & criterion.
+  const claimLookup = new Map();
+  const registerClaim = (claim) => {
+    if (!isPlainObject(claim)) return;
+    const id = isNonEmptyString(claim.id)
+      ? claim.id.trim()
+      : isNonEmptyString(claim.claimId)
+        ? claim.claimId.trim()
+        : null;
+    if (!id) return;
+    const severity = SEVERITIES.includes(claim.severity) ? claim.severity : null;
+    const criterion = resolveCriterion(claim.criterion, lookup, {
+      allowOther: true,
+      allowGeneral: false,
+    });
+    if (severity && criterion) {
+      claimLookup.set(id, { id, severity, criterion });
+    }
+  };
+  if (Array.isArray(input.round1Claims)) {
+    for (const c of input.round1Claims) registerClaim(c);
+  }
+  for (const seat of survivingSeats) {
+    if (Array.isArray(seat.verifiedFindings)) {
+      for (const f of seat.verifiedFindings) registerClaim(f);
+    }
+  }
+
+  const isSeatR2Clean = (seat) =>
+    round2Status === 'completed' &&
+    typeof seat.round2TerminalState === 'string' &&
+    SURVIVING_SEAT_STATES.has(seat.round2TerminalState);
+
+  const criteriaScores = [];
+  for (const criterion of criteria) {
+    const perJudge = [];
+    const numericForMedian = [];
+    const bySeverity = { P0: 0, P1: 0, P2: 0, P3: 0 };
+    let verifiedFindingsCount = 0;
+    const flags = [];
+
+    for (const seat of survivingSeats) {
+      const r1Excluded = isArtifactMode && seat.terminalState === 'SURVIVED_ZERO_VERIFIED';
+
+      // Resolve Round 1 score.
+      let r1Status = 'MISSING';
+      let r1Score = null;
+      let r1Rationale = null;
+
+      if (Array.isArray(seat.scores)) {
+        const hit = seat.scores.find(
+          (s) =>
+            isPlainObject(s) &&
+            resolveCriterion(s.criterion, lookup, { allowOther: false, allowGeneral: false }) === criterion,
+        );
+        if (hit) {
+          if (Number.isInteger(hit.score) && hit.score >= 1 && hit.score <= 5) {
+            r1Status = 'SCORED';
+            r1Score = hit.score;
+          } else if (typeof hit.score === 'string' && hit.score.trim().toUpperCase() === 'N/A') {
+            r1Status = 'NA';
+            r1Score = 'N/A';
+          }
+          r1Rationale = isNonEmptyString(hit.rationale) ? hit.rationale.trim() : null;
+        }
+      }
+      if (r1Status === 'MISSING' && Array.isArray(seat.quarantinedScores)) {
+        const qHit = seat.quarantinedScores.find(
+          (q) =>
+            isPlainObject(q) &&
+            resolveCriterion(q.criterion, lookup, { allowOther: false, allowGeneral: false }) === criterion,
+        );
+        if (qHit) {
+          r1Status = 'QUARANTINED';
+        }
+      }
+      if (r1Status === 'MISSING' && isPlainObject(seat.scoresByCriterion)) {
+        const bc = seat.scoresByCriterion[criterion];
+        if (isPlainObject(bc)) {
+          if (bc.status === 'SCORED' && Number.isInteger(bc.score) && bc.score >= 1 && bc.score <= 5) {
+            r1Status = 'SCORED';
+            r1Score = bc.score;
+            r1Rationale = isNonEmptyString(bc.rationale) ? bc.rationale.trim() : null;
+          } else if (bc.status === 'NA' || bc.score === 'N/A') {
+            r1Status = 'NA';
+            r1Score = 'N/A';
+            r1Rationale = isNonEmptyString(bc.rationale) ? bc.rationale.trim() : null;
+          } else if (bc.status === 'QUARANTINED') {
+            r1Status = 'QUARANTINED';
+          }
+        }
+      }
+
+      // Optional Round 2 score revision overlay (excluded if Round 2 ended SURVIVED_ZERO_VERIFIED in Artifact Mode).
+      const r2Clean = isSeatR2Clean(seat);
+      const applyR2Revision =
+        r2Clean && !(isArtifactMode && seat.round2TerminalState === 'SURVIVED_ZERO_VERIFIED');
+      let revised = false;
+      let r2Score = null;
+      let r2Status = null;
+      let r2Rationale = null;
+      if (applyR2Revision && Array.isArray(seat.round2RevisedScores)) {
+        const revHit = seat.round2RevisedScores.find(
+          (s) =>
+            isPlainObject(s) &&
+            resolveCriterion(s.criterion, lookup, { allowOther: false, allowGeneral: false }) === criterion,
+        );
+        if (revHit) {
+          if (Number.isInteger(revHit.score) && revHit.score >= 1 && revHit.score <= 5) {
+            revised = true;
+            r2Score = revHit.score;
+            r2Status = 'SCORED';
+            r2Rationale = isNonEmptyString(revHit.rationale) ? revHit.rationale.trim() : null;
+          } else if (typeof revHit.score === 'string' && revHit.score.trim().toUpperCase() === 'N/A') {
+            revised = true;
+            r2Score = 'N/A';
+            r2Status = 'NA';
+            r2Rationale = isNonEmptyString(revHit.rationale) ? revHit.rationale.trim() : null;
+          }
+        }
+      }
+
+      const finalScore = revised ? r2Score : r1Score;
+      const finalStatus = revised ? r2Status : r1Status;
+      const changed = revised && r1Score !== r2Score;
+      const r1Token = formatScoreToken(r1Score, r1Status);
+      const finalToken = formatScoreToken(finalScore, finalStatus);
+      const display = changed ? `${r1Token} -> ${finalToken}` : finalToken;
+
+      if (finalStatus === 'SCORED' && typeof finalScore === 'number' && !r1Excluded) {
+        numericForMedian.push(finalScore);
+      }
+
+      let ownVerifiedCount = 0;
+      let ownP0Count = 0;
+      let agreedPeerVerifiedCount = 0;
+      let agreedPeerP0Count = 0;
+
+      if (isArtifactMode) {
+        if (Array.isArray(seat.verifiedFindings)) {
+          for (const f of seat.verifiedFindings) {
+            if (!isPlainObject(f)) continue;
+            const fc = resolveCriterion(f.criterion, lookup, { allowOther: true, allowGeneral: false });
+            if (fc !== criterion) continue;
+            ownVerifiedCount += 1;
+            verifiedFindingsCount += 1;
+            if (SEVERITIES.includes(f.severity)) {
+              bySeverity[f.severity] += 1;
+              if (f.severity === 'P0') ownP0Count += 1;
+            }
+          }
+        }
+
+        if (r2Clean) {
+          if (Array.isArray(seat.round2Evaluations)) {
+            for (const ev of seat.round2Evaluations) {
+              if (!isPlainObject(ev) || ev.verdict !== 'AGREE' || !isNonEmptyString(ev.claimId)) continue;
+              const claim = claimLookup.get(ev.claimId.trim());
+              if (!claim || claim.criterion !== criterion) continue;
+              agreedPeerVerifiedCount += 1;
+              if (claim.severity === 'P0') agreedPeerP0Count += 1;
+            }
+          }
+          if (Array.isArray(seat.round2AgreedP0Criteria) && agreedPeerP0Count === 0) {
+            const matched = seat.round2AgreedP0Criteria.some(
+              (c) => resolveCriterion(c, lookup, { allowOther: false, allowGeneral: false }) === criterion,
+            );
+            if (matched) {
+              agreedPeerP0Count += 1;
+              agreedPeerVerifiedCount += 1;
+            }
+          }
+        }
+
+        if (finalStatus === 'SCORED' && typeof finalScore === 'number') {
+          if (finalScore >= 4 && (ownP0Count > 0 || agreedPeerP0Count > 0)) {
+            flags.push({
+              code: 'SCORE_EVIDENCE_TENSION',
+              kind: 'HIGH_SCORE_WITH_P0',
+              seatId: seat.seatId,
+              criterion,
+              score: finalScore,
+              ownP0Count,
+              agreedPeerP0Count,
+              message: `${seat.seatId} scored ${finalScore} on "${criterion}" despite verified P0 finding(s) (own: ${ownP0Count}, R2 agreed: ${agreedPeerP0Count}).`,
+            });
+          } else if (finalScore <= 2 && ownVerifiedCount === 0 && agreedPeerVerifiedCount === 0) {
+            flags.push({
+              code: 'SCORE_EVIDENCE_TENSION',
+              kind: 'LOW_SCORE_ZERO_FINDINGS',
+              seatId: seat.seatId,
+              criterion,
+              score: finalScore,
+              ownVerifiedCount: 0,
+              agreedPeerVerifiedCount: 0,
+              message: `${seat.seatId} scored ${finalScore} on "${criterion}" with 0 verified findings.`,
+            });
+          }
+        }
+      }
+
+      perJudge.push({
+        seatId: seat.seatId,
+        family: isNonEmptyString(seat.family) ? seat.family.trim() : null,
+        terminalState: seat.terminalState,
+        round1Status: r1Status,
+        round1Score: r1Score,
+        round1Rationale: r1Rationale,
+        revised,
+        changed,
+        round2Score: revised ? r2Score : null,
+        round2Rationale: revised ? r2Rationale : null,
+        finalStatus,
+        finalScore,
+        display,
+        excludedFromAggregation: r1Excluded,
+        excludedReason: r1Excluded ? 'SURVIVED_ZERO_VERIFIED' : null,
+        ...(isArtifactMode
+          ? {
+              ownVerifiedCount,
+              ownP0Count,
+              agreedPeerVerifiedCount,
+              agreedPeerP0Count,
+            }
+          : {}),
+      });
+    }
+
+    numericForMedian.sort((a, b) => a - b);
+    let median = null;
+    let medianDisplay = 'N/A';
+    let singleJudgeNote = null;
+    let range = null;
+    let rangeDisplay = 'N/A';
+
+    if (numericForMedian.length === 1) {
+      median = numericForMedian[0];
+      singleJudgeNote = `(1/${survivingSeats.length} — single judge)`;
+      medianDisplay = `${formatScoreNumber(median)} ${singleJudgeNote}`;
+      range = { min: median, max: median };
+      rangeDisplay = String(median);
+    } else if (numericForMedian.length > 1) {
+      const len = numericForMedian.length;
+      if (len % 2 === 1) {
+        median = numericForMedian[(len - 1) / 2];
+      } else {
+        median = Math.round(((numericForMedian[len / 2 - 1] + numericForMedian[len / 2]) / 2) * 10) / 10;
+      }
+      range = { min: numericForMedian[0], max: numericForMedian[len - 1] };
+      rangeDisplay = range.min === range.max ? String(range.min) : `${range.min}–${range.max}`;
+      medianDisplay = formatScoreNumber(median);
+    }
+
+    criteriaScores.push({
+      criterion,
+      median,
+      medianDisplay,
+      singleJudgeNote,
+      includedCount: numericForMedian.length,
+      range,
+      rangeDisplay,
+      perJudge,
+      ...(isArtifactMode ? { verifiedFindingsCount, bySeverity } : {}),
+      flags,
+    });
+  }
+
+  // Recommendation aggregation + peer scoring + overlapsWith recurrence.
+  const recEntries = [];
+  const recById = new Map();
+  for (const seat of survivingSeats) {
+    if (!Array.isArray(seat.recommendations)) continue;
+    for (const rec of seat.recommendations) {
+      if (!isPlainObject(rec) || !isNonEmptyString(rec.id)) continue;
+      const id = rec.id.trim();
+      if (recById.has(id)) continue;
+      const entry = {
+        id,
+        seatId: seat.seatId,
+        family: isNonEmptyString(seat.family) ? seat.family.trim() : null,
+        title: isNonEmptyString(rec.title) ? rec.title.trim() : '',
+        criterion: resolveCriterion(rec.criterion, lookup, { allowOther: false, allowGeneral: true }) ?? GENERAL_RECOMMENDATION_CRITERION,
+        suggestion: isNonEmptyString(rec.suggestion) ? rec.suggestion.trim() : '',
+        rationale: isNonEmptyString(rec.rationale) ? rec.rationale.trim() : '',
+        peerRatings: [],
+        mean: null,
+        meanDisplay: 'N/A',
+        includedRatingCount: 0,
+        recurringCount: 1,
+        recurringBadge: null,
+        relatedRecIds: [],
+      };
+      recById.set(id, entry);
+      recEntries.push(entry);
+    }
+  }
+
+  const recParent = new Map(recEntries.map((r) => [r.id, r.id]));
+  const findRec = (id) => {
+    let cur = id;
+    while (recParent.get(cur) !== cur) {
+      const next = recParent.get(cur);
+      recParent.set(cur, recParent.get(next));
+      cur = next;
+    }
+    return cur;
+  };
+  const unionRecs = (a, b) => {
+    const ra = findRec(a);
+    const rb = findRec(b);
+    if (ra !== rb) recParent.set(rb, ra);
+  };
+
+  if (round2Status === 'completed') {
+    const seenRatings = new Set();
+    for (const seat of survivingSeats) {
+      if (!isSeatR2Clean(seat) || !Array.isArray(seat.round2RecommendationScores)) continue;
+      const r2Excluded =
+        isArtifactMode &&
+        (seat.terminalState === 'SURVIVED_ZERO_VERIFIED' ||
+          seat.round2TerminalState === 'SURVIVED_ZERO_VERIFIED');
+      for (const rs of seat.round2RecommendationScores) {
+        if (!isPlainObject(rs) || !isNonEmptyString(rs.recId)) continue;
+        const target = recById.get(rs.recId.trim());
+        if (!target || target.seatId === seat.seatId) continue;
+        const pairKey = `${target.id}::${seat.seatId}`;
+        if (seenRatings.has(pairKey)) continue;
+        if (!Number.isInteger(rs.score) || rs.score < 1 || rs.score > 5) continue;
+        seenRatings.add(pairKey);
+
+        const overlapsWith = isNonEmptyString(rs.overlapsWith) ? rs.overlapsWith.trim() : null;
+        target.peerRatings.push({
+          seatId: seat.seatId,
+          family: isNonEmptyString(seat.family) ? seat.family.trim() : null,
+          score: rs.score,
+          rationale: isNonEmptyString(rs.rationale) ? rs.rationale.trim() : null,
+          overlapsWith,
+          excludedFromMean: r2Excluded,
+          excludedReason: r2Excluded ? 'SURVIVED_ZERO_VERIFIED' : null,
+        });
+
+        if (overlapsWith && recById.has(overlapsWith) && recById.get(overlapsWith).seatId === seat.seatId) {
+          unionRecs(target.id, overlapsWith);
+        }
+      }
+    }
+  }
+
+  const components = new Map();
+  for (const rec of recEntries) {
+    const root = findRec(rec.id);
+    if (!components.has(root)) components.set(root, []);
+    components.get(root).push(rec);
+  }
+
+  for (const rec of recEntries) {
+    rec.peerRatings.sort((a, b) => cmpStr(a.seatId, b.seatId));
+    const included = rec.peerRatings.filter((r) => !r.excludedFromMean && Number.isInteger(r.score));
+    rec.includedRatingCount = included.length;
+    if (included.length > 0) {
+      const mean = Math.round((included.reduce((s, r) => s + r.score, 0) / included.length) * 10) / 10;
+      rec.mean = mean;
+      rec.meanDisplay = mean.toFixed(1);
+    }
+
+    const comp = components.get(findRec(rec.id)) ?? [rec];
+    const distinctJudges = new Set(comp.map((item) => item.seatId));
+    rec.recurringCount = distinctJudges.size;
+    rec.recurringBadge = distinctJudges.size >= 2 ? `[Recurring: ${distinctJudges.size} judges]` : null;
+    rec.relatedRecIds = comp
+      .map((item) => item.id)
+      .filter((id) => id !== rec.id)
+      .sort(cmpStr);
+  }
+
+  recEntries.sort((a, b) => {
+    const aHas = a.mean !== null ? 0 : 1;
+    const bHas = b.mean !== null ? 0 : 1;
+    if (aHas !== bHas) return aHas - bHas;
+    if (a.mean !== null && b.mean !== null && b.mean !== a.mean) return b.mean - a.mean;
+    if (b.recurringCount !== a.recurringCount) return b.recurringCount - a.recurringCount;
+    return cmpStr(a.id, b.id);
+  });
+
+  return {
+    schema: SCHEMA_VERSION,
+    mode: input.mode,
+    criteria,
+    round2Status,
+    survivingJudges: survivingSeats.length,
+    survivingSeats: survivingSeats.map((s) => ({
+      seatId: s.seatId,
+      family: isNonEmptyString(s.family) ? s.family.trim() : null,
+      terminalState: s.terminalState,
+      ...(s.round2TerminalState !== undefined ? { round2TerminalState: s.round2TerminalState } : {}),
+    })),
+    discardedSeats,
+    criteriaScores,
+    recommendations: recEntries,
   };
 }
 
@@ -1622,19 +3007,22 @@ function formatLocation(citation) {
 
 function formatHelp() {
   return [
-    'Usage: node verify-citations.mjs --mode round1|round2|cluster [--root <dir>] --input <file> [--claims <json>] [--round2 <json>...] [--max-findings <n>] [--json]',
+    'Usage: node verify-citations.mjs --mode round1|round2|proposal-round1|proposal-round2|cluster|aggregate [options]',
     '',
     'Options:',
-    '  --mode <mode>          Verification mode: round1, round2, or cluster (required)',
-    '  --root <dir>           Root directory of standalone clone (required for round1, round2)',
-    '  --input <file>         Input JSON or single ```json fenced output file (required)',
-    '  --claims <json>          JSON file of peer Round 1 claims (required for round2)',
-    '  --round2 <json>          Round 2 verify-citations --mode round2 --json output (repeatable; cluster only)',
-    '  --seat <seatId>          Authoritative reviewer seat ID (round1, round2)',
-    '  --surviving-judges <n>   Total clean surviving judges (required for cluster)',
-    '  --max-findings <n>       Positive integer item cap (default: 20 for round1; claims length/30 for round2)',
-    '  --json                 Emit schema: 1 JSON envelope to stdout',
-    '  --help, -h             Show this help message and exit 0',
+    '  --mode <mode>                  Mode: round1, round2, proposal-round1, proposal-round2, cluster, or aggregate (required)',
+    '  --root <dir>                   Root directory of standalone clone (required for round1, round2)',
+    '  --input <file>                 Input JSON or single ```json fenced output file (required)',
+    '  --criteria <name>              Repeatable criterion label (1..6; required for round1, round2, proposal-round1, proposal-round2)',
+    '  --claims <json>                JSON file of peer Round 1 claims (round2; required unless --recommendations is supplied)',
+    '  --round2 <json>                Round 2 verify-citations --mode round2 --json output (repeatable; cluster only)',
+    '  --recommendations <json>       JSON file of peer Round 1 recommendations (required for proposal-round2; optional for round2)',
+    '  --own-recommendations <json>   JSON file of this seat\'s own Round 1 recommendation IDs (optional for round2, proposal-round2)',
+    '  --seat <seatId>                Authoritative reviewer seat ID (round1, round2, proposal-round1, proposal-round2)',
+    '  --surviving-judges <n>         Total clean surviving judges (required for cluster)',
+    '  --max-findings <n>             Positive integer item cap (default: 20 for round1/proposal-round1; claims length/30 for round2)',
+    '  --json                         Emit schema: 1 JSON envelope to stdout',
+    '  --help, -h                     Show this help message and exit 0',
     '',
     'Exit codes:',
     '  0  Processed successfully',
@@ -1700,6 +3088,19 @@ function emitMalformedError(err, { json, stdout, stderr }) {
   return EXIT_CODES.FAIL;
 }
 
+function readJsonFileWithCap(filePath, label, errorCode) {
+  const raw = readUtf8WithCap(filePath, MAX_CLUSTER_INPUT_BYTES, label);
+  try {
+    return JSON.parse(stripLeadingBom(raw));
+  } catch (err) {
+    throw new GuardError(
+      errorCode,
+      `${label} is not valid JSON: ${err.message}`,
+      errorCode === 'MALFORMED_OUTPUT' ? EXIT_CODES.FAIL : EXIT_CODES.ERROR,
+    );
+  }
+}
+
 export function runCli(argv, { stdout = process.stdout, stderr = process.stderr } = {}) {
   if (hasHelpFlag(argv)) {
     stdout.write(`${formatHelp()}\n`);
@@ -1710,8 +3111,18 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
   try {
     const { flags } = parseArgs(argv, {
       booleanFlags: ['json', 'help'],
-      valueFlags: ['mode', 'root', 'input', 'claims', 'seat', 'surviving-judges', 'max-findings'],
-      repeatableFlags: ['round2'],
+      valueFlags: [
+        'mode',
+        'root',
+        'input',
+        'claims',
+        'recommendations',
+        'own-recommendations',
+        'seat',
+        'surviving-judges',
+        'max-findings',
+      ],
+      repeatableFlags: ['criteria', 'round2'],
       aliases: { '-h': '--help' },
       allowPositionals: false,
     });
@@ -1720,7 +3131,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
     if (!flags.mode || !VALID_MODES.has(flags.mode)) {
       throw new GuardError(
         'INVALID_ARGS',
-        `Flag --mode is required and must be one of round1, round2, cluster.`,
+        `Flag --mode is required and must be one of round1, round2, proposal-round1, proposal-round2, cluster, aggregate.`,
         EXIT_CODES.ERROR,
       );
     }
@@ -1748,10 +3159,18 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
           EXIT_CODES.ERROR,
         );
       }
+      if (flags.criteria.length === 0) {
+        throw new GuardError(
+          'INVALID_ARGS',
+          'At least one --criteria <name> is required for --mode round1.',
+          EXIT_CODES.ERROR,
+        );
+      }
       const envelope = extractJsonEnvelope(flags.input);
       const extra = verifyRound1Output(envelope, flags.root, {
         maxFindings: maxFindings ?? DEFAULT_MAX_FINDINGS,
         seatId: flags.seat ?? null,
+        criteria: flags.criteria,
       });
       const status =
         extra.counts.verified > 0
@@ -1759,7 +3178,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
           : extra.counts.unverified + extra.counts.quarantined > 0
             ? 'SURVIVED_ZERO_VERIFIED'
             : 'CLEAN';
-      const summary = `round1 ${status} (${extra.counts.verified} verified, ${extra.counts.unverified} unverified, ${extra.counts.quarantined} quarantined)`;
+      const summary = `round1 ${status} (${extra.counts.verified} verified, ${extra.counts.unverified} unverified, ${extra.counts.quarantined} quarantined, ${extra.counts.scores} scored, ${extra.counts.recommendations} recommendations)`;
       const payload = buildJsonEnvelope({
         check: CHECK_NAME,
         status,
@@ -1776,6 +3195,34 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
       return EXIT_CODES.OK;
     }
 
+    if (flags.mode === 'proposal-round1') {
+      if (flags.criteria.length === 0) {
+        throw new GuardError(
+          'INVALID_ARGS',
+          'At least one --criteria <name> is required for --mode proposal-round1.',
+          EXIT_CODES.ERROR,
+        );
+      }
+      const envelope = extractJsonEnvelope(flags.input);
+      const extra = verifyProposalRound1Output(envelope, {
+        maxFindings: maxFindings ?? DEFAULT_MAX_FINDINGS,
+        seatId: flags.seat ?? null,
+        criteria: flags.criteria,
+      });
+      const status = 'VALIDATED';
+      const summary = `proposal-round1 ${status} (${extra.counts.critiques} critiques, ${extra.counts.quarantinedCritiques} quarantined, ${extra.counts.scores} scored, ${extra.counts.recommendations} recommendations)`;
+      const payload = buildJsonEnvelope({
+        check: CHECK_NAME,
+        status,
+        summary,
+        findings: [],
+        extra,
+      });
+      const humanText = formatHumanReport(summary, extra.quarantinedCritiques, 'title');
+      emitResult(payload, { json, humanText, stdout, stderr });
+      return EXIT_CODES.OK;
+    }
+
     if (flags.mode === 'round2') {
       if (!isNonEmptyString(flags.root)) {
         throw new GuardError(
@@ -1784,28 +3231,40 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
           EXIT_CODES.ERROR,
         );
       }
-      if (!isNonEmptyString(flags.claims)) {
+      if (flags.criteria.length === 0) {
         throw new GuardError(
           'INVALID_ARGS',
-          'Flag --claims is required for --mode round2.',
+          'At least one --criteria <name> is required for --mode round2.',
           EXIT_CODES.ERROR,
         );
       }
-      const rawClaims = readUtf8WithCap(flags.claims, MAX_CLUSTER_INPUT_BYTES, 'Claims file');
-      let claims;
-      try {
-        claims = JSON.parse(stripLeadingBom(rawClaims));
-      } catch (err) {
+      if (!isNonEmptyString(flags.claims) && !isNonEmptyString(flags.recommendations)) {
         throw new GuardError(
-          'INVALID_CLAIMS',
-          `Claims file is not valid JSON: ${err.message}`,
+          'INVALID_ARGS',
+          'At least one of --claims or --recommendations is required for --mode round2.',
           EXIT_CODES.ERROR,
         );
       }
+      const claims = isNonEmptyString(flags.claims)
+        ? readJsonFileWithCap(flags.claims, 'Claims file', 'INVALID_CLAIMS')
+        : [];
+      const peerRecommendations = isNonEmptyString(flags.recommendations)
+        ? readJsonFileWithCap(flags.recommendations, 'Recommendations file', 'INVALID_RECOMMENDATIONS')
+        : [];
+      const ownRecommendationIds = isNonEmptyString(flags['own-recommendations'])
+        ? readJsonFileWithCap(
+            flags['own-recommendations'],
+            'Own recommendations file',
+            'INVALID_RECOMMENDATIONS',
+          )
+        : undefined;
       const envelope = extractJsonEnvelope(flags.input);
       const extra = verifyRound2Output(envelope, flags.root, claims, {
         maxFindings,
         seatId: flags.seat ?? null,
+        criteria: flags.criteria,
+        peerRecommendations,
+        ownRecommendationIds,
       });
       const status =
         extra.counts.totalInput === 0
@@ -1813,7 +3272,7 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
           : extra.counts.agreed + extra.counts.verifiedRebuttals > 0
             ? 'VERIFIED'
             : 'SURVIVED_ZERO_VERIFIED';
-      const summary = `round2 ${status} (${extra.counts.agreed} agreed, ${extra.counts.verifiedRebuttals} verified rebuttals, ${extra.counts.unverifiedRebuttals} unverified rebuttals, ${extra.counts.quarantined} quarantined)`;
+      const summary = `round2 ${status} (${extra.counts.agreed} agreed, ${extra.counts.verifiedRebuttals} verified rebuttals, ${extra.counts.unverifiedRebuttals} unverified rebuttals, ${extra.counts.quarantined} quarantined, ${extra.counts.revisedScores} revised scores, ${extra.counts.recommendationScores} recommendation scores)`;
       const payload = buildJsonEnvelope({
         check: CHECK_NAME,
         status,
@@ -1830,6 +3289,75 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
       return EXIT_CODES.OK;
     }
 
+    if (flags.mode === 'proposal-round2') {
+      if (flags.criteria.length === 0) {
+        throw new GuardError(
+          'INVALID_ARGS',
+          'At least one --criteria <name> is required for --mode proposal-round2.',
+          EXIT_CODES.ERROR,
+        );
+      }
+      if (!isNonEmptyString(flags.recommendations)) {
+        throw new GuardError(
+          'INVALID_ARGS',
+          'Flag --recommendations is required for --mode proposal-round2.',
+          EXIT_CODES.ERROR,
+        );
+      }
+      const peerRecommendations = readJsonFileWithCap(
+        flags.recommendations,
+        'Recommendations file',
+        'INVALID_RECOMMENDATIONS',
+      );
+      const ownRecommendationIds = isNonEmptyString(flags['own-recommendations'])
+        ? readJsonFileWithCap(
+            flags['own-recommendations'],
+            'Own recommendations file',
+            'INVALID_RECOMMENDATIONS',
+          )
+        : undefined;
+      const envelope = extractJsonEnvelope(flags.input);
+      const extra = verifyProposalRound2Output(envelope, {
+        seatId: flags.seat ?? null,
+        criteria: flags.criteria,
+        peerRecommendations,
+        ownRecommendationIds,
+      });
+      const status = 'VALIDATED';
+      const summary = `proposal-round2 ${status} (${extra.counts.revisedScores} revised scores, ${extra.counts.recommendationScores} recommendation scores)`;
+      const payload = buildJsonEnvelope({
+        check: CHECK_NAME,
+        status,
+        summary,
+        findings: [],
+        extra,
+      });
+      const humanText = formatHumanReport(summary, [], 'title');
+      emitResult(payload, { json, humanText, stdout, stderr });
+      return EXIT_CODES.OK;
+    }
+
+    if (flags.mode === 'aggregate') {
+      const parsedAggregate = readJsonFileWithCap(
+        flags.input,
+        'Aggregate input file',
+        'MALFORMED_OUTPUT',
+      );
+      const extra = aggregatePanel(parsedAggregate);
+      const status = 'AGGREGATED';
+      const summary = `aggregate ${status} (${extra.criteriaScores.length} criteria, ${extra.recommendations.length} recommendations, ${extra.survivingJudges} surviving judges)`;
+      const payload = buildJsonEnvelope({
+        check: CHECK_NAME,
+        status,
+        summary,
+        findings: [],
+        extra,
+      });
+      const humanText = formatHumanReport(summary, [], 'title');
+      emitResult(payload, { json, humanText, stdout, stderr });
+      return EXIT_CODES.OK;
+    }
+
     // flags.mode === 'cluster'
     if (flags['surviving-judges'] === undefined) {
       throw new GuardError(
@@ -1839,13 +3367,11 @@ export function runCli(argv, { stdout = process.stdout, stderr = process.stderr 
       );
     }
     const survivingJudges = parsePositiveIntFlag(flags['surviving-judges'], 'surviving-judges');
-    const rawCluster = readUtf8WithCap(flags.input, MAX_CLUSTER_INPUT_BYTES, 'Cluster input file');
-    let parsedFindings;
-    try {
-      parsedFindings = JSON.parse(stripLeadingBom(rawCluster));
-    } catch (err) {
-      throw malformedError(`Cluster input is not valid JSON: ${err.message}`);
-    }
+    const parsedFindings = readJsonFileWithCap(
+      flags.input,
+      'Cluster input file',
+      'MALFORMED_OUTPUT',
+    );
     let extra = clusterFindings(parsedFindings, { survivingJudges });
     if (flags.round2.length > 0) {
       const round2Payloads = flags.round2.map((round2Path) => {

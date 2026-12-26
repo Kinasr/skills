@@ -17,6 +17,34 @@
 * **Host subagents (CUJ 3):** A choice for any number of seats instead of a fallback. Their serial, read-only, and disclosure rules are unchanged.
 * **Halts:** The run stops before any workspace exists when the host cannot ask, fewer than `2` seats can be formed, or a chosen CLI is missing or logged out. Nothing is substituted.
 
+## Evaluation Flow Addendum (Criteria, Rubric Scores & Recommendations)
+
+Supersedes the `#44` `zero numeric scores` ban and fixed 6-category finding enum while keeping the `#44` record below historical. Vocabulary follows [CONTEXT.md](../../CONTEXT.md), and the scoring trade-off is recorded in [ADR-0001](../adr/0001-jury-anchored-rubric-scores.md).
+
+* **Modes scope:** Applies to both Artifact Mode (`git` and `nongit`, keeping deterministic citation verification) and Proposal Mode (`--proposal`, citation-free).
+* **Criteria selection & CLI:**
+  * Add repeatable `--criteria <name>` (`1`–`6` criteria) while keeping `--focus <text>` for free-form scope guidance.
+  * When `--criteria` is omitted, `/jury` asks explicitly before the Pre-Dispatch Gate, offering mode-appropriate starter defaults (Artifact: `Correctness, Security, Architecture, Maintainability`; Proposal: `Feasibility, Risks, Hidden Assumptions, Simplicity`), common extras (`Usability, Accessibility, Performance, Scalability`), and free-form custom input.
+  * Normalization: trim and collapse whitespace, reject case-insensitive duplicates and the reserved `"other"` name, match judge outputs case-insensitively, and canonicalize back to the user's labels.
+* **Anchored Rubric Scores (always-on, per-Criterion only):**
+  * Integer `1`–`5` anchored scale (`1` Critical/Unacceptable, `2` Weak/Major Gaps, `3` Adequate/Notable Issues, `4` Strong/Minor Issues, `5` Solid/No Significant Issues) plus `N/A` (excluded from Median/Range). Always-on with no `--no-scores` flag.
+  * Per-Criterion only: deterministic Median (exact midpoint rounded to max 1 decimal for even counts; `1` numeric score tagged `(1/N — single judge)`; `0` numeric scores -> `N/A`), Range, and per-judge scores. Zero composite overall score and zero host chairperson verdict.
+* **Finding mapping, partial quarantine & evidence integrity (Artifact Mode):**
+  * Replace the fixed 6-value `category` enum in `verify-citations.mjs` with `criterion`, validated against the run's `--criteria` list plus `"other"` as an escape hatch for out-of-scope defects.
+  * Partial score quarantine (`INVALID_SCORE_VALUE`, `UNKNOWN_CRITERION`, `DUPLICATE_CRITERION`) and `MISSING` for omitted criteria preserve valid findings and sibling scores; whole-seat `MALFORMED_OUTPUT` triggers only on unparseable JSON or a missing/non-array top-level `scores` field.
+  * Raw judge scores are never altered or capped. `DISQUALIFIED_WRITE` and failed seats drop both findings and scores. `SURVIVED_ZERO_VERIFIED` seats are excluded from Artifact Mode Median/Range (raw scores displayed with a warning tag).
+  * Deterministic `SCORE_EVIDENCE_TENSION` flags trigger on two conditions: (a) score `>= 4` with an own verified (or Round 2 agreed) `P0` on that criterion; (b) score `<= 2` with `0` verified findings on that criterion.
+* **Round 2 score revision (`--cross-examine`):** Accept optional `revisedScores[]` with rationale; the report shows `R1 -> R2` when changed and computes final Median/Range on post-Round 2 scores.
+* **Proposal Mode structured output:** Judges emit structured JSON (`schema: 1`) validated deterministically (schema, `1`–`5` scores, and Median/Range; zero citation checks), retaining the 4 steel-man "Strongest Case Against" critique buckets (`Flaws`, `Hidden Assumptions`, `Risks`, `Simpler Alternatives`) with each item tagged by `criterion`.
+* **Recommendations & Round 2 peer scoring:**
+  * Round 1 always includes a fixed open-ended improvement prompt (`0`–`3` Recommendations per judge: `title`, `criterion` or `"general"`, `suggestion`, `rationale`; no required `file:line` citation), rendered in a dedicated `## Recommendations (For Human Review)` section separate from Findings (never counted as issues or `P0`–`P3`).
+  * `--cross-examine` is enabled in both Artifact and Proposal modes (`jury-workspace.mjs` `prepare-round2` and `verify --round 2` extend to support `proposal` mode; Artifact Mode Round 2 no longer auto-skips on `0` contested findings when peer recommendations exist).
+  * In Round 2, peers score each other's `J<seat>-REC-<N>` recommendations `1`–`5` (`1` Low value/YAGNI .. `5` Must-consider; no self-scoring; wrapped in `<untrusted_peer_findings_<hex8>>` nonce framing) with optional `overlapsWith` pointing to their own Round 1 recommendation ID. The verifier deterministically computes Mean (1 decimal, sorted DESC, excluding `SURVIVED_ZERO_VERIFIED` in Artifact Mode) and highlights `[Recurring: K judges]`. When Round 2 does not run, the host may add a non-binding `Recurring Themes` note while keeping every raw entry intact.
+* **Report layout & stateless `--out` export:**
+  * Place `## Criteria Scores` directly after `## Executive Summary` (`Criterion | Median | Range | Per-Judge | Verified Findings | Flags` in Artifact Mode; without `Verified Findings` in Proposal Mode).
+  * Default Concise Inline Digest renders compact tables only; `--full-inline` and `<out>/report.md` also include per-judge score and recommendation rationales plus `R1 -> R2` notes.
+  * `--out <dir>` also writes `<out>/scores.json` (`schema: 1`) containing aggregated criteria scores and the recommendations summary.
+
 ## Overview
 
 `/jury` is a user-invoked, tracker-optional, planner-agnostic skill (`skills/jury/SKILL.md`, `<= 120` lines, `disable-model-invocation: true`, plus `artifact-mode.md` and `judge-schema.md`) backed by two Node.js 20+ CLI helpers with zero external (npm) dependencies (`shared/scripts/verify-citations.mjs` and `shared/scripts/jury-workspace.mjs`, with cross-OS unit tests) in `Kinasr/skills`. It dispatches `2` to `5` independent fresh-context judges (default `3`) in parallel to review a committed git artifact or stress-test a raw idea, returning findings grounded in deterministic citation verification and transparent agreement counts—with zero numeric scores and no host merit ruling.

@@ -1,12 +1,12 @@
 {
   "name": "kinasr-skills",
   "displayName": "Kinasr Skills",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "license": "MIT",
   "author": {
     "name": "kinasr"
   },
-  "description": "Guardrail and review companion skills for AI coding agents, designed to run alongside mattpocock/skills.",
+  "description": "Guardrail, review, and learning companion skills for AI coding agents, designed to run alongside mattpocock/skills.",
   "homepage": "https://github.com/Kinasr/skills",
   "repository": "https://github.com/Kinasr/skills",
   "keywords": [
@@ -17,7 +17,9 @@
     "debate",
     "jury",
     "hill-climb",
-    "optimization"
+    "optimization",
+    "teach-me",
+    "feynman"
   ],
   "documentationUrl": "https://github.com/Kinasr/skills#readme",
   "supportUrl": "https://github.com/Kinasr/skills/issues"

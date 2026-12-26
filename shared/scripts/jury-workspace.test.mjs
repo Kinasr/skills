@@ -742,6 +742,73 @@ describe('jury-workspace: proposal mode', () => {
     assert.equal(cleaned.exitCode, EXIT_CODES.OK);
     assert.equal(cleaned.payload.status, 'CLEANED');
   });
+
+  it('reuses clean empty workspaces in proposal Round 2 and rejects dirty or non-CLEAN seats', async () => {
+    const repo = initRepo();
+    const prep = await prepareRun({ mode: 'proposal', seats: 3, cwd: repo });
+    const { runRoot } = prep.payload;
+    trackRunRoot(runRoot);
+
+    const seat1Ws = path.join(runRoot, 'seats', 'seat-1', 'workspace');
+    const seat2Ws = path.join(runRoot, 'seats', 'seat-2', 'workspace');
+    const seat3Ws = path.join(runRoot, 'seats', 'seat-3', 'workspace');
+
+    const r1v1 = await verifySeat({ runRoot, seatId: 'seat-1', round: 1 });
+    const r1v2 = await verifySeat({ runRoot, seatId: 'seat-2', round: 1 });
+    writeFile(seat3Ws, 'r1-stray.txt', 'disqualified in r1\n');
+    const r1v3 = await verifySeat({ runRoot, seatId: 'seat-3', round: 1 });
+    assert.equal(r1v1.payload.status, 'CLEAN');
+    assert.equal(r1v2.payload.status, 'CLEAN');
+    assert.equal(r1v3.payload.status, 'DISQUALIFIED_WRITE');
+
+    // Reject seat-3 (DISQUALIFIED_WRITE in Round 1).
+    await assert.rejects(
+      () => prepareRound2Run({ runRoot, seatIds: ['seat-1', 'seat-3'] }),
+      (err) => err.code === 'SEAT_NOT_CLEAN' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    // Reject seat-2 if a stray file appeared between Round 1 verify and prepare-round2.
+    writeFile(seat2Ws, 'between-rounds.txt', 'tampered\n');
+    await assert.rejects(
+      () => prepareRound2Run({ runRoot, seatIds: ['seat-2'] }),
+      (err) => err.code === 'SEAT_NOT_CLEAN' && err.exitCode === EXIT_CODES.FAIL,
+    );
+    fs.rmSync(path.join(seat2Ws, 'between-rounds.txt'));
+
+    // Prepare Round 2 for both clean empty seats.
+    const r2Prep = await prepareRound2Run({ runRoot, seatIds: ['seat-1', 'seat-2'] });
+    assert.equal(r2Prep.exitCode, EXIT_CODES.OK);
+    assert.equal(r2Prep.payload.status, 'PREPARED_ROUND2');
+    assert.match(r2Prep.payload.summary, /empty workspaces/);
+    assert.ok(fs.existsSync(path.join(runRoot, 'seats', 'seat-1', 'out-r2')));
+    assert.ok(fs.existsSync(path.join(runRoot, 'seats', 'seat-2', 'out-r2')));
+
+    const metaAfter = JSON.parse(fs.readFileSync(path.join(runRoot, 'meta.json'), 'utf8'));
+    assert.equal(metaAfter.seats[0].r2SnapshotPath, null);
+    assert.equal(metaAfter.seats[0].r2ManifestPath, null);
+    assert.equal(metaAfter.seats[0].r2Status, 'PENDING');
+
+    // Duplicate prepare-round2 rejected.
+    await assert.rejects(
+      () => prepareRound2Run({ runRoot, seatIds: ['seat-1'] }),
+      (err) => err.code === 'ALREADY_PREPARED_R2' && err.exitCode === EXIT_CODES.FAIL,
+    );
+
+    // Verify Round 2: seat-1 remains empty (CLEAN), seat-2 writes a file (DISQUALIFIED_WRITE).
+    writeFile(seat2Ws, 'r2-stray.md', 'bad write in r2\n');
+    const r2v1 = await verifySeat({ runRoot, seatId: 'seat-1', round: 2 });
+    const r2v2 = await verifySeat({ runRoot, seatId: 'seat-2', round: 2 });
+    assert.equal(r2v1.exitCode, EXIT_CODES.OK);
+    assert.equal(r2v1.payload.status, 'CLEAN');
+    assert.equal(r2v2.exitCode, EXIT_CODES.FAIL);
+    assert.equal(r2v2.payload.status, 'DISQUALIFIED_WRITE');
+    assert.deepEqual(r2v2.payload.guardFindings, ['PROPOSAL_DIR_NOT_EMPTY']);
+    assert.ok(fs.existsSync(seat1Ws));
+
+    const cleaned = await cleanupRun({ runRoot });
+    assert.equal(cleaned.exitCode, EXIT_CODES.OK);
+    assert.equal(cleaned.payload.status, 'CLEANED');
+  });
 });
 
 describe('jury-workspace: cleanup and cleanupSnapshotDir guards', () => {
@@ -1297,10 +1364,13 @@ describe('jury-workspace: nongit mode', () => {
     const citeRes = verifyRound1Output(
       {
         schema: 1,
+        scores: [
+          { criterion: 'Correctness', score: 3, rationale: 'Missing input validation.' },
+        ],
         findings: [
           {
             severity: 'P2',
-            category: 'bug',
+            criterion: 'Correctness',
             title: 'Unvalidated input',
             explanation: 'Non-numeric x yields NaN.',
             citation: {
@@ -1313,7 +1383,7 @@ describe('jury-workspace: nongit mode', () => {
         ],
       },
       ws1,
-      { seatId: 'seat-1' },
+      { seatId: 'seat-1', criteria: ['Correctness'] },
     );
     assert.equal(citeRes.counts.verified, 1);
     assert.equal(citeRes.counts.unverified, 0);
