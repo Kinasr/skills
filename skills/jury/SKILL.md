@@ -7,7 +7,7 @@ disable-model-invocation: true
 
 # `/jury` — Cross-Model Review Panel
 
-User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fresh-context judges chosen on every run. Supports **Artifact Mode** (`git` clones or `nongit` `0700` staged copies + deterministic citation verification) and **Proposal Mode** (`--proposal`, empty temp dirs, structured JSON "Strongest Case Against"). Every review is **text/code-only — no UI screenshots**, with always-on per-**Criterion** anchored `1`–`5` (+ `N/A`) **Rubric Scores**, `0`–`3` citation-free **Recommendations**, zero composite overall score, and no host chairperson verdict.
+User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fresh-context judges chosen on every run. Supports **Artifact Mode** (`git` clones or `nongit` `0700` staged copies + deterministic citation verification) and **Proposal Mode** (`--proposal`, empty temp dirs, structured JSON "Strongest Case Against"). Every review is **text/code-only — no UI screenshots**, with always-on per-**Criterion** anchored `1`–`5` (+ `N/A`) **Rubric Scores**, `0`–`3` citation-free **Recommendations**, zero composite overall score, and no host approve/reject verdict (the host edits the inline digest for readability and adds clearly labeled `Host take` notes without overriding judge findings, scores, or recommendations).
 
 ## CLI Inputs & Flags
 
@@ -22,8 +22,8 @@ User-invoked, tracker-optional, planner-agnostic panel of `2–5` independent fr
 | `--cross-examine` | boolean (`false`) | Opt-in Round 2 in Artifact and Proposal modes: score revisions (`revisedScores[]`), peer **Recommendation** scoring (`1`–`5` + `overlapsWith`), and (Artifact) peer **Finding** cross-exam (`<= 30`). |
 | `--focus <text>` | optional string | Free-form scope guidance alongside `--criteria`. |
 | `--timeout <sec>` | int `30..1800` (`360`) | Per-seat wall-clock timeout enforced by host process-group kill. |
-| `--out <dir>` | optional path | Exports `report.md`, `scores.json` (`schema: 1`), `r1/<seatId>/`, and optional `r2/<seatId>/` to a validated out-of-repo dir; chat shows the concise digest unless `--full-inline` is set. |
-| `--full-inline` | boolean (`false`) | Print full verbatim report (including per-judge score, revision, and peer rationales) inline instead of the default concise digest. |
+| `--out <dir>` | optional path | Exports `report.md`, `scores.json` (`schema: 1`), `r1/<seatId>/`, and optional `r2/<seatId>/` to a validated out-of-repo dir; chat shows the host-edited inline digest unless `--full-inline` is set. |
+| `--full-inline` | boolean (`false`) | Print full verbatim report (including per-judge score, revision, and peer rationales) inline instead of the default host-edited inline digest. |
 | `--help`, `-h` | boolean | Handled **first**, before `allowPositionals` validation. |
 
 **Bare `/jury` routing (no flags, no targets):**
@@ -68,7 +68,7 @@ Before calling `prepare` or dispatching any judge, ask for any missing panel or 
 | **Criteria, Focus & Rubric** | Normalized `1`–`6` **Criteria** (always-on `1`–`5` + `N/A` anchored **Rubric Scores**, no composite overall score, no `--no-scores`, `0`–`3` **Recommendations**), plus optional `--focus` |
 | **Panel Seats & Diversity** | `seatId`, runner, lane/delegate, requested model & effort (or CLI default), family, diversity badge, shared/unknown family warning, and `git` host-subagent warnings if present |
 | **Session, Timeout & Disk** | `N` sessions (up to `2N` with `--cross-examine`), `--timeout <sec>`, and temp disk (`N × repo` in `git`, `N × <= 10 MiB` in `nongit`) |
-| **Output Path** | Concise inline digest (default), full verbatim report (`--full-inline`), or validated `--out <dir>` (`report.md` + `scores.json`) |
+| **Output Path** | Host-edited inline digest (default), full verbatim report (`--full-inline`), or validated `--out <dir>` (`report.md` + `scores.json`; chat shows host-edited inline digest unless `--full-inline`) |
 
 ## Execution
 

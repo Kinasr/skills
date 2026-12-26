@@ -70,19 +70,18 @@ Proposal Mode (`--proposal`) stress-tests a raw Idea Brief inside empty temporar
 
 ## 4. Proposal Mode Report Template
 
-*(No composite overall score, no host chairperson verdict. Default inline chat omits verbose rationales unless `--full-inline` is set; `<out>/report.md` and `--full-inline` include per-judge score rationales, `R1 -> R2` revision rationales, and peer recommendation rationales. When Round 2 did not run, the host may add a non-binding `Recurring Themes` note at the top of `## Recommendations (For Human Review)` while keeping every raw **Recommendation** intact.)*
+*(No composite overall score, no host approve/reject verdict. Default inline chat uses the host-edited digest layout below and omits verbose rationales unless `--full-inline` is set; `<out>/report.md` and `--full-inline` include per-judge score rationales, `R1 -> R2` revision rationales, peer recommendation rationales, and the full `Panel Status` table with `effort`. When Round 2 did not run, the host may add a non-binding `Recurring Themes` note at the top of `## Recommendations (For Human Review)` while keeping every raw **Recommendation** intact.)*
 
 ```markdown
-## Executive Summary
-| Field | Value |
-| --- | --- |
-| Mode / Media | Proposal / text/code-only — no UI screenshots |
-| Idea Brief | <short summary> |
-| Criteria | <c1, c2, ...> |
-| Diversity / Survivors | <badge> / <K/N> |
-| Integrity / Cleanup | empty-dir-check / `<CLEANED or CLEANUP_INCOMPLETE>` |
-| Round 2 Status | `skipped (<reason>)`, `completed`, or `ROUND_2_FAILED` |
-| Saved Report / Scores | `<out>/report.md`, `<out>/scores.json` *(when `--out <dir>` was passed)* |
+## Verdict Summary (TL;DR)
+- <3–5 concise bullets highlighting the biggest risks, hidden assumptions, and simpler alternatives; no composite overall score or approve/reject verdict>
+
+## Panel
+| Seat | Runner | Model & Effort | Family | Outcome |
+| --- | --- | --- | --- | --- |
+| seat-1 | `<runner>` | `<requested model + effort, or CLI default>` | `<family>` | `VALIDATED` / `TIMEOUT (excluded)` / `DISQUALIFIED_WRITE` |
+
+Run Info: Proposal · `<Idea Brief summary>` · Criteria: `<c1, c2, ...>` · `<diversity badge>` · Survivors: `<K/N>` · Round 2: `<completed | skipped (<reason>) | ROUND_2_FAILED>` · Integrity: `empty-dir-check` · Cleanup: `<CLEANED | CLEANUP_INCOMPLETE>` · Saved Report / Scores: `<out>/report.md`, `<out>/scores.json` *(when `--out <dir>` was passed)*
 
 ## Criteria Scores
 | Criterion | Median | Range | Per-Judge | Flags |
@@ -93,13 +92,14 @@ Proposal Mode (`--proposal`) stress-tests a raw Idea Brief inside empty temporar
 
 ## Critiques
 ### Flaws
-- **<seatId> (<family>) · `<criterion>` — <title>:** <concrete failure mode>
+- **<seatId>/<model> (<family>) · `<criterion>` — <title>:** <concrete failure mode>
+  > Host take: <optional brief synthesis; never drop or alter judge critiques>
 ### Hidden Assumptions
-- **<seatId> (<family>) · `<criterion>` — <title>:** <unstated assumption and break condition>
+- **<seatId>/<model> (<family>) · `<criterion>` — <title>:** <unstated assumption and break condition>
 ### Risks
-- **<seatId> (<family>) · `<criterion>` — <title>:** <risk and consequence>
+- **<seatId>/<model> (<family>) · `<criterion>` — <title>:** <risk and consequence>
 ### Simpler Alternatives
-- **<seatId> (<family>) · `<criterion>` — <title>:** <simpler option>
+- **<seatId>/<model> (<family>) · `<criterion>` — <title>:** <simpler option>
 
 ## Recommendations (For Human Review)
 *(Isolated from Critiques — never counted as issues or assigned `P0`–`P3`. When Round 2 did not run, include an optional non-binding `Recurring Themes` note above the raw entries.)*
@@ -108,9 +108,9 @@ Proposal Mode (`--proposal`) stress-tests a raw Idea Brief inside empty temporar
   - Rationale: <rationale>
   - Peer Scores *(when Round 2 completed)*: `<peerSeatId>: <score>` *(include peer rationales in `--full-inline` and `<out>/report.md`)*
 
-## Panel Status
-| seatId | round | runner | requested | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | notes |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+## Panel Status *(included in `--full-inline` and `<out>/report.md`)*
+| seatId | round | runner | requested | effort | resolvedModel | family | terminalState | exitCode | duration | guardStatus/codes | deniedTool | notes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 ```
 
-*(Note below Panel Status: `resolvedModel` may reflect the requested alias/flag rather than a server-resolved model version.)*
+*(Note below Panel / Panel Status: `resolvedModel` in `<out>/report.md` may reflect the requested alias/flag rather than a server-resolved model version.)*
