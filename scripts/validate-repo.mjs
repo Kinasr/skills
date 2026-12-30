@@ -27,6 +27,7 @@ const BARE_DIR_TAIL = /^(?![A-Za-z0-9_/\\<*|-]|\.(?=[A-Za-z0-9._/\\-]))/;
 const SKILL_REF_TOKEN_REGEX = /\.\/references\/([^\s)`"',:;!?]+)/g;
 const SKILL_REF_VALID_REGEX = /^([A-Za-z0-9._/-]+\.md)(?:\.)?$/;
 const LEFT_DELIM_REGEX = /[\s(`"']/;
+const LOGO_REL_PATH_REGEX = /^(?!\/)(?!\.\.?\/)(?!.*(?:^|\/)\.\.?(?:\/|$))(?!.*\\)(?!.*:\/\/)[A-Za-z0-9._/-]+\.(?:png|svg|jpg|jpeg|webp)$/i;
 
 const EXPECTED_PLUGIN_NAME = 'kinasr-skills';
 const EXPECTED_DISPLAY_NAME = 'Kinasr Skills';
@@ -153,6 +154,46 @@ function readJsonObject(filePath, label) {
   return parsed;
 }
 
+function assertNonEmptyAssetFile(rootDir, relPath, label) {
+  if (!LOGO_REL_PATH_REGEX.test(relPath)) {
+    throw new Error(`Invalid relative logo path "${relPath}" in ${label}`);
+  }
+  const parts = relPath.split('/');
+  let current = rootDir;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    current = path.join(current, parts[i]);
+    let dirStat;
+    try {
+      dirStat = fs.lstatSync(current);
+    } catch (err) {
+      if (err?.code === 'ENOENT') throw new Error(`Missing required asset ${label}: ${path.join(rootDir, ...parts)}`);
+      throw err;
+    }
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw new Error(`Expected directory (not symlink) for ${label}: ${current}`);
+    }
+  }
+  const targetPath = path.join(current, parts[parts.length - 1]);
+  let stat;
+  try {
+    stat = fs.lstatSync(targetPath);
+  } catch (err) {
+    if (err?.code === 'ENOENT') throw new Error(`Missing required asset ${label}: ${targetPath}`);
+    throw err;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`Expected regular file for ${label}: ${targetPath}`);
+  }
+  if (stat.size === 0) {
+    throw new Error(`Asset file ${label} must not be empty: ${targetPath}`);
+  }
+  const realRoot = fs.realpathSync(rootDir) + path.sep;
+  const realTarget = fs.realpathSync(targetPath);
+  if (!realTarget.startsWith(realRoot)) {
+    throw new Error(`Asset path "${relPath}" escapes ${rootDir} in ${label}`);
+  }
+}
+
 function validateManifests(rootDir) {
   const root = readJsonObject(path.join(rootDir, 'plugin.json'), 'plugin.json');
   const claude = readJsonObject(path.join(rootDir, '.claude-plugin', 'plugin.json'), '.claude-plugin/plugin.json');
@@ -170,6 +211,12 @@ function validateManifests(rootDir) {
     const r = assertNonEmptyString(root[field], `plugin.json:${field}`);
     const c = assertNonEmptyString(claude[field], `.claude-plugin/plugin.json:${field}`);
     if (r !== c) throw new Error(`Manifest field "${field}" mismatch between plugin.json and .claude-plugin/plugin.json`);
+  }
+  const rootLogo = assertNonEmptyString(root.logo, 'plugin.json:logo');
+  assertNonEmptyAssetFile(rootDir, rootLogo, 'plugin.json:logo');
+  const claudeIcon = assertNonEmptyString(claude.icon, '.claude-plugin/plugin.json:icon');
+  if (claudeIcon !== `./${rootLogo}`) {
+    throw new Error(`.claude-plugin/plugin.json:icon ("${claudeIcon}") must equal "./${rootLogo}"`);
   }
   const rootAuthor = assertNonEmptyString(root.author?.name, 'plugin.json:author.name');
   if (rootAuthor !== assertNonEmptyString(claude.author?.name, '.claude-plugin/plugin.json:author.name')) {
