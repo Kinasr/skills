@@ -81,7 +81,7 @@ Invoke shipped skills manually using `/kinasr-skills:<skill>` (currently `/kinas
 
 ### Antigravity App (Manual Folder Copy)
 
-Copy `plugin.json`, `README.md`, `LICENSE`, `skills/`, and `shared/` into your local Antigravity plugins directory, keeping `skills/` and `shared/` as siblings (`<dest>/skills/<name>/...`, `<dest>/shared/references/...`, `<dest>/shared/scripts/...`, and `<dest>/shared/templates/...`) so `../../shared/` links resolve:
+Copy `plugin.json`, `README.md`, `LICENSE`, `assets/`, `skills/`, and `shared/` into your local Antigravity plugins directory, keeping `skills/` and `shared/` as siblings (`<dest>/skills/<name>/...`, `<dest>/shared/references/...`, `<dest>/shared/scripts/...`, and `<dest>/shared/templates/...`) so `../../shared/` links resolve:
 
 - **macOS / Linux:** `~/.gemini/config/plugins/kinasr-skills/`
 - **Windows:** `%USERPROFILE%\.gemini\config\plugins\kinasr-skills\`

@@ -36,6 +36,8 @@ function createValidManifests(rootDir) {
   const description = 'Guardrail and review companion skills for AI coding agents.';
   writeFile(path.join(rootDir, 'LICENSE'), 'MIT License\n\nCopyright (c) 2026 kinasr\n');
   writeFile(path.join(rootDir, 'README.md'), '# Kinasr Skills\n\nCompanion toolkit.\n');
+  fs.mkdirSync(path.join(rootDir, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(rootDir, 'assets', 'logo.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
   writeFile(path.join(rootDir, 'plugin.json'), JSON.stringify({
     name: 'kinasr-skills',
     displayName: 'Kinasr Skills',
@@ -43,6 +45,7 @@ function createValidManifests(rootDir) {
     license: 'MIT',
     author: { name: 'kinasr' },
     description,
+    logo: 'assets/logo.png',
     homepage: 'https://github.com/Kinasr/skills',
     repository: 'https://github.com/Kinasr/skills',
   }, null, 2));
@@ -53,6 +56,7 @@ function createValidManifests(rootDir) {
     license: 'MIT',
     author: { name: 'kinasr' },
     description,
+    icon: './assets/logo.png',
     homepage: 'https://github.com/Kinasr/skills',
     repository: 'https://github.com/Kinasr/skills',
     keywords: ['agent-skills', 'guardrails'],
@@ -336,6 +340,18 @@ describe('static files and manifest parity negative assertions', () => {
       ['.claude-plugin/marketplace.json', (d) => { d.plugins[0].name = 'wrong'; }, /plugins\[0\]\.name/],
       ['.claude-plugin/marketplace.json', (d) => { d.plugins[0].source = './skills'; }, /plugins\[0\]\.source/],
       ['.claude-plugin/marketplace.json', (d) => { d.plugins[0].description = 'wrong'; }, /plugins\[0\]\.description/],
+      ['plugin.json', (d) => { delete d.logo; }, /plugin\.json:logo/],
+      ['plugin.json', (d) => { d.logo = ''; }, /plugin\.json:logo/],
+      ['plugin.json', (d) => { d.logo = './assets/logo.png'; }, /Invalid relative logo path/],
+      ['plugin.json', (d) => { d.logo = '/assets/logo.png'; }, /Invalid relative logo path/],
+      ['plugin.json', (d) => { d.logo = 'https://example.com/logo.png'; }, /Invalid relative logo path/],
+      ['plugin.json', (d) => { d.logo = '../logo.png'; }, /Invalid relative logo path/],
+      ['plugin.json', (d) => { d.logo = 'assets\\logo.png'; }, /Invalid relative logo path/],
+      ['plugin.json', (d) => { d.logo = 'assets/logo.gif'; }, /Invalid relative logo path/],
+      ['.claude-plugin/plugin.json', (d) => { delete d.icon; }, /\.claude-plugin\/plugin\.json:icon/],
+      ['.claude-plugin/plugin.json', (d) => { d.icon = ''; }, /\.claude-plugin\/plugin\.json:icon/],
+      ['.claude-plugin/plugin.json', (d) => { d.icon = 'assets/logo.png'; }, /must equal "\.\/assets\/logo\.png"/],
+      ['.claude-plugin/plugin.json', (d) => { d.icon = './assets/other.png'; }, /must equal "\.\/assets\/logo\.png"/],
     ];
     for (const [rel, mutate, err] of cases) {
       const root = createFullValidRepo(makeTempDir());
@@ -345,6 +361,14 @@ describe('static files and manifest parity negative assertions', () => {
       writeFile(p, JSON.stringify(data));
       assert.throws(() => validateRepo(root), err, rel);
     }
+
+    const missingLogo = createFullValidRepo(makeTempDir());
+    fs.rmSync(path.join(missingLogo, 'assets', 'logo.png'));
+    assert.throws(() => validateRepo(missingLogo), /Missing required asset plugin\.json:logo/);
+
+    const emptyLogo = createFullValidRepo(makeTempDir());
+    fs.writeFileSync(path.join(emptyLogo, 'assets', 'logo.png'), Buffer.alloc(0));
+    assert.throws(() => validateRepo(emptyLogo), /Asset file plugin\.json:logo must not be empty/);
   });
 });
 
